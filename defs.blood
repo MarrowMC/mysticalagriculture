@@ -1,0 +1,614 @@
+namespace mysticalagriculture
+
+// Declarative `MCNT` v1 content registration for all 210 blocks, 593 items,
+// 2 enchantments, 3 custom block-state properties, and 1 creative tab.
+// Exports `build_mysticalagriculture_mcnt_clot()` for `marrow fuse`.
+
+priv fn ma_blk(
+    hardness: f32,
+    blast: f32,
+    min_tier: u8,
+    tool_mask: u16,
+    layer: u8,
+    flags: u32,
+    state_bits: u16,
+    map_color: u32,
+) -> content.BlockDef {
+    content.BlockDef {
+        id_hash: 0u64
+        name_off: 0u32
+        name_len: 0u32
+        hardness
+        blast_res: blast
+        light_level: 0u8
+        min_tool_tier: min_tier
+        tool_kind_mask: tool_mask
+        render_layer: layer
+        flags
+        state_bits
+        model_id: 0u32
+        loot_table_id: 0u32
+        map_color
+    }
+}
+
+priv fn ma_item(
+    max_stack: u16,
+    durability: u32,
+    category: u8,
+    attack_dmg: f32,
+    attack_speed: f32,
+    mining_speed: f32,
+    harvest_tier: u8,
+    enchantability: u16,
+    flags: u32,
+) -> content.ItemDef {
+    content.ItemDef {
+        id_hash: 0u64
+        name_off: 0u32
+        name_len: 0u32
+        max_stack
+        durability
+        rarity: content.RARITY_COMMON
+        category
+        attack_dmg
+        attack_speed
+        mining_speed
+        harvest_tier
+        enchantability
+        armor_slot: content.ARMOR_NONE
+        armor_pts: 0.0f32
+        toughness: 0.0f32
+        knockback_res: 0.0f32
+        energy_cap: 0u64
+        nutrition: 0u16
+        saturation: 0.0f32
+        flags
+        block_id: 0u32
+        model_id: 0u32
+        tab_id: content.CREATIVE_TAB_UNASSIGNED
+    }
+}
+
+priv fn ma_armor(
+    durability: u32,
+    slot: u8,
+    defense: f32,
+    toughness: f32,
+    enchantability: u16,
+) -> content.ItemDef {
+    let d: content.ItemDef = ma_item(1u16, durability, content.ITEM_ARMOR, 0.0f32, 0.0f32, 0.0f32, 0u8, enchantability, 0u32)
+    d.armor_slot = slot
+    d.armor_pts = defense
+    d.toughness = toughness
+    d
+}
+
+priv fn add_prop(mut b: content.ContentPackBuilder, path: str, values: str, kind: u8, bits: u8, count: u16) {
+    b.add_state_prop(MA_NS, path, values, content.StatePropSpec {
+        id_hash: 0u64
+        name_off: 0u32
+        name_len: 0u32
+        values_off: 0u32
+        values_len: 0u32
+        kind
+        bit_width: bits
+        value_count: count
+        min_val: 0i16
+        default_val: 0u16
+    })
+}
+
+priv fn link_prop(mut b: content.ContentPackBuilder, blk: str, prop: str) {
+    let ps: [u64; 1] = [ma_hash(prop)]
+    let _: bool = b.set_block_state_props(MA_NS, blk, ps)
+}
+
+priv fn set_snd(mut b: content.ContentPackBuilder, blk: str, s: content.BlockSound) {
+    let _: bool = b.set_block_sound(MA_NS, blk, s)
+}
+
+priv fn set_shape_all(mut b: content.ContentPackBuilder, blk: str, boxes: [content.QuarterBox]) {
+    let sk: u16 = content.MSH2_STATE_DEFAULT
+    let _: bool = b.set_block_shape_msh2_channel(MA_NS, blk, sk, content.MSH2_CH_OUTLINE, boxes)
+    let _: bool = b.set_block_shape_msh2_channel(MA_NS, blk, sk, content.MSH2_CH_COLLISION, boxes)
+    let _: bool = b.set_block_shape_msh2_channel(MA_NS, blk, sk, content.MSH2_CH_RAYCAST, boxes)
+}
+
+priv fn set_shape_outline(mut b: content.ContentPackBuilder, blk: str, boxes: [content.QuarterBox]) {
+    let sk: u16 = content.MSH2_STATE_DEFAULT
+    let empty: [content.QuarterBox; 0] = []
+    let _: bool = b.set_block_shape_msh2_channel(MA_NS, blk, sk, content.MSH2_CH_OUTLINE, boxes)
+    let _: bool = b.set_block_shape_msh2_channel(MA_NS, blk, sk, content.MSH2_CH_COLLISION, empty)
+    let _: bool = b.set_block_shape_msh2_channel(MA_NS, blk, sk, content.MSH2_CH_RAYCAST, boxes)
+}
+
+priv fn qb(x0: i16, y0: i16, z0: i16, x1: i16, y1: i16, z1: i16) -> content.QuarterBox {
+    content.QuarterBox.from_pixels(x0, y0, z0, x1, y1, z1)
+}
+
+priv fn add_blk_with_item(mut b: content.ContentPackBuilder, path: str, def: content.BlockDef, snd: content.BlockSound) {
+    b.add_block(MA_NS, path, def)
+    set_snd(mut b, path, snd)
+    let it: content.ItemDef = ma_item(64u16, 0u32, content.ITEM_BLOCK_ITEM, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32)
+    b.add_item_in_tab(MA_NS, path, it, MA_NS, MA_TAB_PATH)
+}
+
+priv fn add_plain_item(mut b: content.ContentPackBuilder, path: str) {
+    b.add_item_in_tab(MA_NS, path, ma_item(64u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32), MA_NS, MA_TAB_PATH)
+}
+
+priv fn add_item_with_repair(mut b: content.ContentPackBuilder, path: str, def: content.ItemDef, repair_tag: str, mine_tag: str) {
+    b.add_item_in_tab(MA_NS, path, def, MA_NS, MA_TAB_PATH)
+    if !repair_tag.is_empty() || !mine_tag.is_empty() {
+        let ex: content.ItemExtras = content.item_extras_empty()
+        if !repair_tag.is_empty() { ex.repair_id = repair_tag.clone() }
+        if !mine_tag.is_empty() { ex.mineable_tag = mine_tag.clone() }
+        let _: bool = b.set_item_extras(MA_NS, path, ex)
+    }
+}
+
+priv fn register_storage_and_world_blocks(mut b: content.ContentPackBuilder) {
+    let solid_req: u32 = content.BLK_OPAQUE | content.BLK_TICKLESS | content.BLK_REQUIRES_TOOL
+    let mats: [(str, u32); 8] = [
+        ("prosperity", 0xD8ECF0FFu32),
+        ("inferium", 0x748E00FFu32),
+        ("prudentium", 0x008C23FFu32),
+        ("tertium", 0xB74900FFu32),
+        ("imperium", 0x007FDBFFu32),
+        ("supremium", 0xC40000FFu32),
+        ("awakened_supremium", 0xC47200FFu32),
+        ("soulium", 0x6B5A4BFFu32),
+    ]
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let (m, col) = mats[i]
+        let blast: f32 = if m == "imperium" { 5.0f32 } else { 6.0f32 }
+        add_blk_with_item(mut b, "${m}_block", ma_blk(4.0f32, blast, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, col), .Stone)
+        add_blk_with_item(mut b, "${m}_ingot_block", ma_blk(5.0f32, 6.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, col), .Metal)
+        add_blk_with_item(mut b, "${m}_gemstone_block", ma_blk(5.0f32, 6.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, col), .Metal)
+        i += 1u64
+    }
+
+    // 6 Infused Farmlands + 6 Growth Accelerators
+    let farm_flags: u32 = content.BLK_SUB_BOX_SHAPE | content.BLK_NO_SUFFOCATE | content.BLK_NO_REDSTONE_CONDUCT
+    let farm_box: [content.QuarterBox; 1] = [qb(0i16, 0i16, 0i16, 16i16, 15i16, 16i16)]
+    let farm_ex: content.BlockExtras = content.block_extras_default()
+    farm_ex.flags = content.MBLX_RANDOM_TICKS
+    let t: u8 = 1u8
+    while t <= 6u8 {
+        let p: str = tier_prefix(t)
+        let col: u32 = mats[t.to_u64()].1
+        let fn_name: str = "${p}_farmland"
+        add_blk_with_item(mut b, fn_name, ma_blk(0.6f32, 0.6f32, 0u8, content.TOOL_SHOVEL, content.RENDER_SOLID, farm_flags, 0u16, col), .Gravel)
+        set_shape_all(mut b, fn_name, farm_box)
+        link_prop(mut b, fn_name, "moisture")
+        let fex: content.BlockExtras = content.block_extras_default()
+        fex.flags = content.MBLX_RANDOM_TICKS
+        let _: bool = b.set_block_extras(MA_NS, fn_name, fex)
+
+        let ga_name: str = "${p}_growth_accelerator"
+        add_blk_with_item(mut b, ga_name, ma_blk(5.0f32, 8.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, content.BLK_OPAQUE | content.BLK_REQUIRES_TOOL, 0u16, col), .Stone)
+        t += 1u8
+    }
+    let _ = farm_ex
+
+    // 5 Ores (stone/deepslate prosperity & inferium, nether soulium)
+    add_blk_with_item(mut b, "prosperity_ore", ma_blk(3.0f32, 3.0f32, 2u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x8C9CA0FFu32), .Stone)
+    add_blk_with_item(mut b, "deepslate_prosperity_ore", ma_blk(4.5f32, 3.0f32, 2u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x4A5458FFu32), .Deepslate)
+    add_blk_with_item(mut b, "inferium_ore", ma_blk(3.0f32, 3.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x748E00FFu32), .Stone)
+    add_blk_with_item(mut b, "deepslate_inferium_ore", ma_blk(4.5f32, 3.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x4C5C10FFu32), .Deepslate)
+    add_blk_with_item(mut b, "soulium_ore", ma_blk(3.0f32, 3.0f32, 2u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x6B5A4BFFu32), .Stone)
+
+    // Soulstone family (6 full + 1 glass + 4 slabs + 3 stairs + 2 walls = 16)
+    let ss_col: u32 = 0x56463BFFu32
+    add_blk_with_item(mut b, "soulstone", ma_blk(1.5f32, 6.0f32, 0u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, ss_col), .Stone)
+    add_blk_with_item(mut b, "soulstone_cobble", ma_blk(2.0f32, 6.0f32, 0u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, ss_col), .Stone)
+    add_blk_with_item(mut b, "soulstone_bricks", ma_blk(1.5f32, 6.0f32, 0u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, ss_col), .Stone)
+    add_blk_with_item(mut b, "soulstone_cracked_bricks", ma_blk(1.5f32, 6.0f32, 0u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, ss_col), .Stone)
+    add_blk_with_item(mut b, "soulstone_chiseled_bricks", ma_blk(1.5f32, 6.0f32, 0u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, ss_col), .Stone)
+    add_blk_with_item(mut b, "soulstone_smooth", ma_blk(1.5f32, 6.0f32, 0u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, ss_col), .Stone)
+
+    let glass_flags: u32 = content.BLK_TICKLESS | content.BLK_NO_SUFFOCATE | content.BLK_NO_REDSTONE_CONDUCT
+    add_blk_with_item(mut b, "soul_glass", ma_blk(0.3f32, 0.3f32, 0u8, 0u16, content.RENDER_TRANSLUCENT, glass_flags, 0u16, 0x8A786880u32), .Glass)
+    let gex: content.BlockExtras = content.block_extras_default()
+    gex.flags = content.MBLX_PROPAGATES_SKYLIGHT
+    let _: bool = b.set_block_extras(MA_NS, "soul_glass", gex)
+
+    let base_req: u32 = content.BLK_TICKLESS | content.BLK_REQUIRES_TOOL
+    let slabs: [(str, f32); 4] = [
+        ("soulstone_slab", 1.5f32),
+        ("soulstone_cobble_slab", 2.0f32),
+        ("soulstone_bricks_slab", 1.5f32),
+        ("soulstone_smooth_slab", 1.5f32),
+    ]
+    let si: u64 = 0u64
+    while si < 4u64 {
+        let (sn, sh) = slabs[si]
+        add_blk_with_item(mut b, sn, ma_blk(sh, 6.0f32, 0u8, content.TOOL_PICKAXE, content.RENDER_SOLID, base_req, 0u16, ss_col), .Stone)
+        let _: bool = b.set_block_base(MA_NS, sn, .Slab)
+        si += 1u64
+    }
+    let stairs: [(str, str, f32); 3] = [
+        ("soulstone_stairs", "mysticalagriculture:soulstone", 1.5f32),
+        ("soulstone_cobble_stairs", "mysticalagriculture:soulstone_cobble", 2.0f32),
+        ("soulstone_bricks_stairs", "mysticalagriculture:soulstone_bricks", 1.5f32),
+    ]
+    let sti: u64 = 0u64
+    while sti < 3u64 {
+        let (sn, of_id, sh) = stairs[sti]
+        add_blk_with_item(mut b, sn, ma_blk(sh, 6.0f32, 0u8, content.TOOL_PICKAXE, content.RENDER_SOLID, base_req, 0u16, ss_col), .Stone)
+        let _: bool = b.set_block_base(MA_NS, sn, .Stairs { of: of_id.clone() })
+        sti += 1u64
+    }
+    let walls: [(str, f32); 2] = [
+        ("soulstone_cobble_wall", 2.0f32),
+        ("soulstone_bricks_wall", 1.5f32),
+    ]
+    let wi: u64 = 0u64
+    while wi < 2u64 {
+        let (wn, wh) = walls[wi]
+        add_blk_with_item(mut b, wn, ma_blk(wh, 6.0f32, 0u8, content.TOOL_PICKAXE, content.RENDER_SOLID, base_req, 0u16, ss_col), .Stone)
+        let _: bool = b.set_block_base(MA_NS, wn, .Wall)
+        wi += 1u64
+    }
+
+    // 3 Witherproof blocks
+    add_blk_with_item(mut b, "witherproof_block", ma_blk(20.0f32, 2000.0f32, 2u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x1E1A22FFu32), .Stone)
+    add_blk_with_item(mut b, "witherproof_bricks", ma_blk(20.0f32, 2000.0f32, 2u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x1E1A22FFu32), .Stone)
+    add_blk_with_item(mut b, "witherproof_glass", ma_blk(18.0f32, 2000.0f32, 2u8, content.TOOL_PICKAXE, content.RENDER_TRANSLUCENT, glass_flags | content.BLK_REQUIRES_TOOL, 0u16, 0x1E1A2280u32), .Stone)
+    let wgex: content.BlockExtras = content.block_extras_default()
+    wgex.flags = content.MBLX_PROPAGATES_SKYLIGHT
+    let _: bool = b.set_block_extras(MA_NS, "witherproof_glass", wgex)
+}
+
+priv fn register_functional_blocks(mut b: content.ContentPackBuilder) {
+    let sub_be: u32 = content.BLK_SUB_BOX_SHAPE | content.BLK_REQUIRES_TOOL | content.BLK_HAS_COMPARATOR | content.BLK_NO_SUFFOCATE | content.BLK_NO_REDSTONE_CONDUCT
+    let ped_boxes: [content.QuarterBox; 10] = [
+        qb(2i16, 0i16, 2i16, 5i16, 2i16, 5i16),
+        qb(11i16, 0i16, 2i16, 14i16, 2i16, 5i16),
+        qb(2i16, 0i16, 11i16, 5i16, 2i16, 14i16),
+        qb(11i16, 0i16, 11i16, 14i16, 2i16, 14i16),
+        qb(3i16, 2i16, 3i16, 13i16, 4i16, 13i16),
+        qb(4i16, 4i16, 4i16, 12i16, 14i16, 12i16),
+        qb(3i16, 14i16, 3i16, 13i16, 16i16, 5i16),
+        qb(3i16, 14i16, 11i16, 13i16, 16i16, 13i16),
+        qb(3i16, 14i16, 5i16, 5i16, 16i16, 11i16),
+        qb(11i16, 14i16, 5i16, 13i16, 16i16, 11i16),
+    ]
+    let altar_boxes: [content.QuarterBox; 5] = [
+        qb(0i16, 0i16, 0i16, 16i16, 8i16, 16i16),
+        qb(1i16, 8i16, 1i16, 15i16, 10i16, 15i16),
+        qb(6i16, 10i16, 6i16, 10i16, 11i16, 10i16),
+        qb(5i16, 11i16, 5i16, 11i16, 13i16, 11i16),
+        qb(3i16, 13i16, 3i16, 13i16, 14i16, 13i16),
+    ]
+    let vessel_boxes: [content.QuarterBox; 4] = [
+        qb(3i16, 0i16, 3i16, 13i16, 2i16, 13i16),
+        qb(4i16, 2i16, 4i16, 12i16, 11i16, 12i16),
+        qb(3i16, 11i16, 3i16, 13i16, 16i16, 13i16),
+        qb(2i16, 11i16, 7i16, 14i16, 16i16, 9i16),
+    ]
+    let table_boxes: [content.QuarterBox; 4] = [
+        qb(1i16, 0i16, 1i16, 15i16, 4i16, 15i16),
+        qb(3i16, 4i16, 3i16, 13i16, 10i16, 13i16),
+        qb(0i16, 10i16, 0i16, 16i16, 13i16, 16i16),
+        qb(1i16, 13i16, 1i16, 15i16, 14i16, 15i16),
+    ]
+    let ench_boxes: [content.QuarterBox; 3] = [
+        qb(0i16, 0i16, 0i16, 16i16, 2i16, 16i16),
+        qb(4i16, 2i16, 4i16, 12i16, 12i16, 12i16),
+        qb(1i16, 8i16, 1i16, 15i16, 16i16, 15i16),
+    ]
+
+    add_blk_with_item(mut b, "infusion_pedestal", ma_blk(10.0f32, 12.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT, sub_be, 0u16, 0x808080FFu32), .Stone)
+    set_shape_all(mut b, "infusion_pedestal", ped_boxes)
+    add_blk_with_item(mut b, "infusion_altar", ma_blk(10.0f32, 12.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT, sub_be, 0u16, 0x808080FFu32), .Stone)
+    set_shape_all(mut b, "infusion_altar", altar_boxes)
+    add_blk_with_item(mut b, "awakening_pedestal", ma_blk(10.0f32, 12.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT, sub_be, 0u16, 0x56463BFFu32), .Stone)
+    set_shape_all(mut b, "awakening_pedestal", ped_boxes)
+    add_blk_with_item(mut b, "awakening_altar", ma_blk(10.0f32, 12.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT, sub_be, 0u16, 0x56463BFFu32), .Stone)
+    set_shape_all(mut b, "awakening_altar", altar_boxes)
+    add_blk_with_item(mut b, "essence_vessel", ma_blk(10.0f32, 12.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_TRANSLUCENT, sub_be, 0u16, 0x56463BFFu32), .Stone)
+    set_shape_all(mut b, "essence_vessel", vessel_boxes)
+
+    add_blk_with_item(mut b, "tinkering_table", ma_blk(10.0f32, 12.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT, sub_be, content.STATE_FACING, 0x6A6A6AFFu32), .Stone)
+    set_shape_all(mut b, "tinkering_table", table_boxes)
+    add_blk_with_item(mut b, "enchanter", ma_blk(3.5f32, 3.5f32, 1u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT, sub_be, content.STATE_FACING, 0x56463BFFu32), .Stone)
+    set_shape_all(mut b, "enchanter", ench_boxes)
+
+    let solid_req: u32 = content.BLK_OPAQUE | content.BLK_TICKLESS | content.BLK_REQUIRES_TOOL
+    add_blk_with_item(mut b, "machine_frame", ma_blk(1.5f32, 6.0f32, 0u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x56463BFFu32), .Stone)
+
+    let mach_flags: u32 = content.BLK_OPAQUE | content.BLK_REQUIRES_TOOL | content.BLK_HAS_COMPARATOR
+    let machines: [str; 5] = ["furnace", "seed_reprocessor", "soul_extractor", "harvester", "ore_infuser"]
+    let mi: u64 = 0u64
+    while mi < 5u64 {
+        let mn: str = machines[mi]
+        add_blk_with_item(mut b, mn, ma_blk(3.5f32, 3.5f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, mach_flags, content.STATE_FACING, 0x606060FFu32), .Metal)
+        link_prop(mut b, mn, "running")
+        mi += 1u64
+    }
+    let sp_flags: u32 = content.BLK_REQUIRES_TOOL | content.BLK_HAS_COMPARATOR | content.BLK_NO_SUFFOCATE | content.BLK_NO_REDSTONE_CONDUCT
+    add_blk_with_item(mut b, "soulium_spawner", ma_blk(3.5f32, 3.5f32, 1u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT, sp_flags, content.STATE_FACING, 0x3A322CFFu32), .Metal)
+    link_prop(mut b, "soulium_spawner", "running")
+}
+
+priv fn register_crops(mut b: content.ContentPackBuilder, crops: [CropSpec]) {
+    let crop_flags: u32 = content.BLK_NO_COLLISION | content.BLK_SUB_BOX_SHAPE | content.BLK_NO_SUFFOCATE | content.BLK_NO_REDSTONE_CONDUCT
+    let crop_box: [content.QuarterBox; 1] = [qb(0i16, 0i16, 0i16, 16i16, 4i16, 16i16)]
+    let age_h: [u64; 1] = [ma_hash("age")]
+    let i: u64 = 0u64
+    while i < crops.len() {
+        let cid: str = crops[i].id.clone()
+        let bpath: str = "${cid}_crop"
+        let spath: str = "${cid}_seeds"
+        let epath: str = "${cid}_essence"
+        b.add_block(MA_NS, bpath, ma_blk(0.0f32, 0.0f32, 0u8, 0u16, content.RENDER_CUTOUT, crop_flags, 0u16, 0x3C8C28FFu32))
+        set_snd(mut b, bpath, .Crop)
+        set_shape_outline(mut b, bpath, crop_box)
+        let _: bool = b.set_block_state_props(MA_NS, bpath, age_h)
+        let bex: content.BlockExtras = content.block_extras_default()
+        bex.flags = content.MBLX_RANDOM_TICKS | content.MBLX_BONEMEALABLE
+        bex.push_reaction = content.PUSH_POPPED
+        bex.support_rule = content.SUPPORT_TAG_BELOW
+        bex.support_tag = "mysticalagriculture:farmland_support".clone()
+        bex.clone_item_hash = crops[i].seed_hash
+        let _: bool = b.set_block_extras(MA_NS, bpath, bex)
+
+        if cid != "inferium" {
+            add_plain_item(mut b, epath)
+        }
+        let seed_def: content.ItemDef = ma_item(64u16, 0u32, content.ITEM_BLOCK_ITEM, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32)
+        b.add_item_in_tab(MA_NS, spath, seed_def, MA_NS, MA_TAB_PATH)
+        let sex: content.ItemExtras = content.item_extras_empty()
+        sex.flags = content.MITX_FLAG_USE_ITEM_DESC_PREFIX
+        sex.block_id = "mysticalagriculture:${bpath}"
+        sex.compost_chance_bps = 3000u16
+        let _: bool = b.set_item_extras(MA_NS, spath, sex)
+        i += 1u64
+    }
+}
+
+priv fn register_base_items(mut b: content.ContentPackBuilder) {
+    // 31 essence/shard/ingot/nugget/gemstone items
+    let plain_mats: [str; 31] = [
+        "prosperity_shard",
+        "inferium_essence", "prudentium_essence", "tertium_essence",
+        "imperium_essence", "supremium_essence", "awakened_supremium_essence",
+        "prosperity_ingot", "inferium_ingot", "prudentium_ingot", "tertium_ingot",
+        "imperium_ingot", "supremium_ingot", "awakened_supremium_ingot", "soulium_ingot",
+        "prosperity_nugget", "inferium_nugget", "prudentium_nugget", "tertium_nugget",
+        "imperium_nugget", "supremium_nugget", "awakened_supremium_nugget", "soulium_nugget",
+        "prosperity_gemstone", "inferium_gemstone", "prudentium_gemstone", "tertium_gemstone",
+        "imperium_gemstone", "supremium_gemstone", "awakened_supremium_gemstone", "soulium_gemstone",
+    ]
+    let i: u64 = 0u64
+    while i < 31u64 {
+        add_plain_item(mut b, plain_mats[i])
+        i += 1u64
+    }
+
+    // 2 seed bases + 3 dusts + 12 agglomeratios + 3 blanks + 1 upgrade_base = 21 plain items
+    let plain_misc: [str; 21] = [
+        "prosperity_seed_base", "soulium_seed_base",
+        "soul_dust", "soulium_dust", "cognizant_dust",
+        "air_agglomeratio", "earth_agglomeratio", "water_agglomeratio", "fire_agglomeratio",
+        "nature_agglomeratio", "dye_agglomeratio", "nether_agglomeratio", "coral_agglomeratio",
+        "honey_agglomeratio", "prismarine_agglomeratio", "end_agglomeratio", "mystical_flower_agglomeratio",
+        "blank_skull", "blank_record", "blank_augment", "upgrade_base",
+    ]
+    let j: u64 = 0u64
+    while j < 21u64 {
+        add_plain_item(mut b, plain_misc[j])
+        j += 1u64
+    }
+
+    // 4 Soulium Daggers
+    let daggers: [(str, u32, f32); 4] = [
+        ("soulium_dagger", 400u32, 7.0f32),
+        ("passive_soulium_dagger", 800u32, 10.0f32),
+        ("hostile_soulium_dagger", 800u32, 10.0f32),
+        ("creative_soulium_dagger", 0u32, 69.0f32),
+    ]
+    let di: u64 = 0u64
+    while di < 4u64 {
+        let (dn, dd, da) = daggers[di]
+        b.add_item_in_tab(MA_NS, dn, ma_item(1u16, dd, content.ITEM_WEAPON, da, -2.4f32, 5.0f32, 2u8, 15u16, content.ITEM_NO_CREATIVE_BREAK), MA_NS, MA_TAB_PATH)
+        let dex: content.ItemExtras = content.item_extras_empty()
+        dex.repair_id = "#mysticalagriculture:soulium_tool_materials".clone()
+        dex.desc_key = "item.mysticalagriculture.soulium_dagger".clone()
+        let _: bool = b.set_item_extras(MA_NS, dn, dex)
+        di += 1u64
+    }
+
+    // Crystals, fertilizers, droplet, wand, soul_jar, experience_capsule, basic watering_can (9)
+    b.add_item_in_tab(MA_NS, "infusion_crystal", ma_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, content.ITEM_NO_ANVIL), MA_NS, MA_TAB_PATH)
+    b.add_item_in_tab(MA_NS, "master_infusion_crystal", ma_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, content.ITEM_GLINT | content.ITEM_NO_ANVIL), MA_NS, MA_TAB_PATH)
+    add_plain_item(mut b, "fertilized_essence")
+    add_plain_item(mut b, "mystical_fertilizer")
+    b.add_item_in_tab(MA_NS, "experience_droplet", ma_item(64u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, content.ITEM_CONSUME_USE_CLIENT), MA_NS, MA_TAB_PATH)
+    b.add_item_in_tab(MA_NS, "wand", ma_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32), MA_NS, MA_TAB_PATH)
+    b.add_item_in_tab(MA_NS, "soul_jar", ma_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32), MA_NS, MA_TAB_PATH)
+    b.add_item_in_tab(MA_NS, "experience_capsule", ma_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, content.ITEM_CONSUME_USE_CLIENT), MA_NS, MA_TAB_PATH)
+    let xex: content.ItemExtras = content.item_extras_empty()
+    xex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM
+    let _: bool = b.set_item_extras(MA_NS, "experience_capsule", xex)
+    b.add_item_in_tab(MA_NS, "watering_can", ma_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32), MA_NS, MA_TAB_PATH)
+    let wex: content.ItemExtras = content.item_extras_empty()
+    wex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM
+    let _: bool = b.set_item_extras(MA_NS, "watering_can", wex)
+
+    // 6 Machine Upgrades
+    let ut: u8 = 1u8
+    while ut <= 6u8 {
+        let up: str = "${tier_prefix(ut)}_upgrade"
+        b.add_item_in_tab(MA_NS, up, ma_item(64u16, 0u32, content.ITEM_UPGRADE, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32), MA_NS, MA_TAB_PATH)
+        ut += 1u8
+    }
+
+    // 14 Vanilla-material sickles & scythes
+    let vm: [(str, u32, f32, f32, u8, u16, u32); 7] = [
+        ("wooden", 59u32, 2.0f32, 0.0f32, 0u8, 15u16, 0u32),
+        ("stone", 131u32, 4.0f32, 1.0f32, 1u8, 5u16, 0u32),
+        ("copper", 190u32, 5.0f32, 1.0f32, 1u8, 13u16, 0u32),
+        ("iron", 250u32, 6.0f32, 2.0f32, 2u8, 14u16, 0u32),
+        ("golden", 32u32, 12.0f32, 0.0f32, 0u8, 22u16, 0u32),
+        ("diamond", 1561u32, 8.0f32, 3.0f32, 3u8, 10u16, 0u32),
+        ("netherite", 2031u32, 9.0f32, 4.0f32, 4u8, 15u16, content.ITEM_FIREPROOF),
+    ]
+    let vi: u64 = 0u64
+    while vi < 7u64 {
+        let (vn, dur, spd, dmg, ht, ench, fl) = vm[vi]
+        add_item_with_repair(mut b, "${vn}_sickle", ma_item(1u16, dur, content.ITEM_TOOL, 5.0f32 + dmg, -3.0f32, spd, ht, ench, fl), "", "minecraft:mineable/hoe")
+        add_item_with_repair(mut b, "${vn}_scythe", ma_item(1u16, dur, content.ITEM_TOOL, 5.0f32 + dmg, -3.2f32, spd, ht, ench, fl), "", "minecraft:mineable/hoe")
+        vi += 1u64
+    }
+}
+
+priv fn register_gear_tier(
+    mut b: content.ContentPackBuilder,
+    mt: u8,
+    dur: u32,
+    spd: f32,
+    dmg: f32,
+    ht: u8,
+    ench: u16,
+    arm_mult: u32,
+    def_h: f32,
+    def_c: f32,
+    def_l: f32,
+    def_b: f32,
+    tough: f32,
+) {
+    let p: str = tier_prefix(mt)
+    let rep_t: str = "#mysticalagriculture:${p}_tool_materials"
+    let rep_a: str = "#mysticalagriculture:repairs_${p}_armor"
+    let eq_asset: str = "mysticalagriculture:${p}"
+
+    add_item_with_repair(mut b, "${p}_sword", ma_item(1u16, dur, content.ITEM_WEAPON, 4.0f32 + dmg, -2.4f32, spd, ht, ench, content.ITEM_NO_CREATIVE_BREAK), rep_t, "")
+    add_item_with_repair(mut b, "${p}_pickaxe", ma_item(1u16, dur, content.ITEM_TOOL, 2.0f32 + dmg, -2.8f32, spd, ht, ench, 0u32), rep_t, "")
+    add_item_with_repair(mut b, "${p}_shovel", ma_item(1u16, dur, content.ITEM_TOOL, 2.5f32 + dmg, -3.0f32, spd, ht, ench, 0u32), rep_t, "")
+    add_item_with_repair(mut b, "${p}_axe", ma_item(1u16, dur, content.ITEM_TOOL, 6.0f32 + dmg, -3.0f32, spd, ht, ench, 0u32), rep_t, "")
+    add_item_with_repair(mut b, "${p}_hoe", ma_item(1u16, dur, content.ITEM_TOOL, 1.0f32, 0.0f32, spd, ht, ench, 0u32), rep_t, "")
+    b.add_item_in_tab(MA_NS, "${p}_staff", ma_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32), MA_NS, MA_TAB_PATH)
+
+    // Essence Watering Can (dynamic glint when KEY_WC_ACTIVE > 0, no re-equip bob)
+    let wc_name: str = "${p}_watering_can"
+    b.add_item_in_tab(MA_NS, wc_name, ma_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32), MA_NS, MA_TAB_PATH)
+    let wex: content.ItemExtras = content.item_extras_empty()
+    wex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM
+    let _: bool = b.set_item_extras(MA_NS, wc_name, wex)
+    let wbar: content.ItemBarDef = content.item_bar_empty()
+    wbar.value_key = KEY_WC_ACTIVE.clone()
+    wbar.default_max = 1u64
+    wbar.vis_mode = content.BAR_VIS_NONE
+    wbar.flags = content.BAR_FLAG_FOIL_WHEN_POSITIVE
+    let _: bool = b.set_item_bar_def(MA_NS, wc_name, wbar)
+
+    // Bow, Crossbow, Spear, Shears, Fishing Rod (subclass/component parity tracked in GAP-MA-01 & GAP-ART-03)
+    add_item_with_repair(mut b, "${p}_bow", ma_item(1u16, dur, content.ITEM_BOW, 0.0f32, 0.0f32, 0.0f32, 0u8, ench, 0u32), rep_t, "")
+    add_item_with_repair(mut b, "${p}_crossbow", ma_item(1u16, dur, content.ITEM_BOW, 0.0f32, 0.0f32, 0.0f32, 0u8, ench, 0u32), rep_t, "")
+    add_item_with_repair(mut b, "${p}_spear", ma_item(1u16, dur, content.ITEM_WEAPON, 1.0f32 + dmg, -2.4f32, spd, ht, ench, content.ITEM_NO_CREATIVE_BREAK), rep_t, "")
+    add_item_with_repair(mut b, "${p}_shears", ma_item(1u16, dur, content.ITEM_TOOL, 0.0f32, 0.0f32, spd, ht, ench, 0u32), rep_t, "")
+    add_item_with_repair(mut b, "${p}_fishing_rod", ma_item(1u16, dur, content.ITEM_TOOL, 0.0f32, 0.0f32, 0.0f32, 0u8, ench, 0u32), rep_t, "")
+
+    // Sickle & Scythe
+    add_item_with_repair(mut b, "${p}_sickle", ma_item(1u16, dur, content.ITEM_TOOL, 5.0f32 + dmg, -3.0f32, spd, ht, ench, 0u32), rep_t, "minecraft:mineable/hoe")
+    add_item_with_repair(mut b, "${p}_scythe", ma_item(1u16, dur, content.ITEM_TOOL, 5.0f32 + dmg, -3.2f32, spd, ht, ench, 0u32), rep_t, "minecraft:mineable/hoe")
+
+    // 4 Armor pieces (vanilla ArmorType durability multipliers: 11, 16, 15, 13)
+    let pieces: [(str, u8, u32, f32); 4] = [
+        ("helmet", content.ARMOR_HEAD, arm_mult * 11u32, def_h),
+        ("chestplate", content.ARMOR_CHEST, arm_mult * 16u32, def_c),
+        ("leggings", content.ARMOR_LEGS, arm_mult * 15u32, def_l),
+        ("boots", content.ARMOR_FEET, arm_mult * 13u32, def_b),
+    ]
+    let ai_i: u64 = 0u64
+    while ai_i < 4u64 {
+        let (suf, sl, adur, adef) = pieces[ai_i]
+        let an: str = "${p}_${suf}"
+        b.add_item_in_tab(MA_NS, an, ma_armor(adur, sl, adef, tough, ench), MA_NS, MA_TAB_PATH)
+        let aex: content.ItemExtras = content.item_extras_empty()
+        aex.repair_id = rep_a.clone()
+        aex.equip_asset = eq_asset.clone()
+        aex.equip_sound = "minecraft:item.armor.equip_gold".clone()
+        let _: bool = b.set_item_extras(MA_NS, an, aex)
+        ai_i += 1u64
+    }
+}
+
+priv fn register_augments(mut b: content.ContentPackBuilder, augs: [AugmentSpec]) {
+    let i: u64 = 0u64
+    while i < augs.len() {
+        let ap: str = "${augs[i].id}_augment"
+        b.add_item_in_tab(MA_NS, ap, ma_item(64u16, 0u32, content.ITEM_UPGRADE, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32), MA_NS, MA_TAB_PATH)
+        i += 1u64
+    }
+}
+
+/// Builds the complete `MCNT` v1 content definition blob.
+pub fn build_content_defs() -> Vec<u8> {
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    add_prop(mut b, "age", "0,1,2,3,4,5,6,7", content.PROP_INT, 3u8, 8u16)
+    add_prop(mut b, "moisture", "0,1,2,3,4,5,6,7", content.PROP_INT, 3u8, 8u16)
+    add_prop(mut b, "running", "false,true", content.PROP_BOOL, 1u8, 2u16)
+
+    register_storage_and_world_blocks(mut b)
+    register_functional_blocks(mut b)
+    register_base_items(mut b)
+
+    let crops: Vec<CropSpec> = build_crop_specs()
+    register_crops(mut b, crops.view_of())
+
+    register_gear_tier(mut b, 1u8, 2000u32, 9.0f32, 4.0f32, 4u8, 12u16, 40u32, 3.0f32, 8.0f32, 6.0f32, 4.0f32, 2.0f32)
+    register_gear_tier(mut b, 2u8, 2800u32, 11.0f32, 6.0f32, 4u8, 14u16, 60u32, 4.0f32, 8.0f32, 7.0f32, 4.0f32, 2.25f32)
+    register_gear_tier(mut b, 3u8, 4000u32, 14.0f32, 9.0f32, 4u8, 16u16, 80u32, 4.0f32, 9.0f32, 8.0f32, 5.0f32, 2.5f32)
+    register_gear_tier(mut b, 4u8, 6000u32, 19.0f32, 13.0f32, 4u8, 18u16, 140u32, 5.0f32, 9.0f32, 8.0f32, 5.0f32, 2.75f32)
+    register_gear_tier(mut b, 5u8, 0u32, 25.0f32, 20.0f32, 4u8, 20u16, 280u32, 5.0f32, 10.0f32, 8.0f32, 6.0f32, 3.0f32)
+    register_gear_tier(mut b, 6u8, 0u32, 30.0f32, 25.0f32, 4u8, 22u16, 320u32, 6.0f32, 12.0f32, 10.0f32, 8.0f32, 3.5f32)
+
+    let augs: Vec<AugmentSpec> = build_augment_specs()
+    register_augments(mut b, augs.view_of())
+
+    // Creative tab linked by id_hash to mysticalagriculture:inferium_essence (multi-mod safe).
+    b.add_creative_tab_with_icon(
+        MA_NS,
+        MA_TAB_PATH,
+        "itemGroup.mysticalagriculture",
+        content.CreativeTabDef {
+            id_hash: 0u64, name_off: 0u32, name_len: 0u32, title_off: 0u32, title_len: 0u32,
+            icon_item_id: content.CREATIVE_TAB_ICON_NONE, sort_order: 0u16, flags: 0u16,
+        },
+        MA_NS,
+        "inferium_essence",
+    )
+
+    // 2 Enchantments (explicit 26.4.1 JSONs also in data/mysticalagriculture/enchantment/).
+    b.add_enchantment(MA_NS, "mystical_enlightenment", content.EnchantmentDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, min_level: 1u8, max_level: 5u8,
+        weight: 10u16, min_cost_base: 1u16, min_cost_per_lvl: 11u16,
+        max_cost_base: 21u16, max_cost_per_lvl: 11u16, anvil_cost: 1u16,
+        target_mask: 1u16, flags: 0u32, exclusive_group: 0u32,
+    })
+    b.add_enchantment(MA_NS, "soul_siphoner", content.EnchantmentDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, min_level: 1u8, max_level: 5u8,
+        weight: 10u16, min_cost_base: 1u16, min_cost_per_lvl: 11u16,
+        max_cost_base: 21u16, max_cost_per_lvl: 11u16, anvil_cost: 1u16,
+        target_mask: 1u16, flags: 0u32, exclusive_group: 0u32,
+    })
+
+    b.finish()
+}
+
+/// Auto-discovered `marrow fuse` content exporter emitting `SECT_CONTENT_DEFS`.
+pub fn build_mysticalagriculture_mcnt_clot() -> Vec<u8> {
+    let clot: pack.ClotBuilder = pack.ClotBuilder.new()
+    let _: u32 = clot.add_mod(MA_NS, MA_VERSION, 2u8, MA_CAPS_MASK, MA_HOOKS_MASK)
+    let topo: [u16; 1] = [0u16]
+    clot.set_topo_order(topo)
+    let mcnt: Vec<u8> = build_content_defs()
+    let total_defs: u32 = MA_BLOCK_COUNT + MA_ITEM_COUNT + MA_ENCHANT_COUNT
+    clot.set_section_bytes(pack.SECT_CONTENT_DEFS, total_defs, mcnt.view_of())
+    clot.finish()
+}

@@ -1,0 +1,1160 @@
+namespace mysticalagriculture
+
+// Pure, deterministic, conservation-safe simulation for all 13 block entities,
+// Growth Accelerators, crop drop math, container slot-click solving, `PortBus`
+// sided item/energy I/O, comparator signals, `.msav` persistence, and `NetC2s`
+// / `NetS2c` wire codecs.
+
+/// Container slot click action codes (wire-safe `u8`).
+pub const ACT_NONE: u8 = 0u8
+/// Left-click pickup/swap/place-all.
+pub const ACT_PICKUP_ALL: u8 = 1u8
+/// Right-click split-half / place-one.
+pub const ACT_PICKUP_HALF: u8 = 2u8
+/// Place entire carried stack.
+pub const ACT_PLACE_ALL: u8 = 3u8
+/// Place one item from carried stack.
+pub const ACT_PLACE_ONE: u8 = 4u8
+/// Shift-click quick-move.
+pub const ACT_QUICK_MOVE: u8 = 5u8
+/// Number-key swap with hotbar `0..=8`.
+pub const ACT_HOTBAR_SWAP: u8 = 6u8
+/// Drop one (`arg == 0`) or full stack (`arg == 1`).
+pub const ACT_DROP: u8 = 7u8
+/// Creative middle-click clone.
+pub const ACT_CLONE: u8 = 8u8
+/// Double-click gather matching stacks into cursor.
+pub const ACT_PICKUP_MATCHING: u8 = 9u8
+
+/// Virtual slot index inside a GUI representing the machine upgrade slot.
+pub const VSLOT_UPGRADE: i32 = 100i32
+/// Virtual slot index inside the Enchanter GUI representing the output preview slot.
+pub const VSLOT_ENCH_OUT: i32 = 101i32
+/// Base virtual slot index for the 36 player inventory slots (`200..=235`).
+pub const VSLOT_PLAYER_BASE: i32 = 200i32
+
+/// Save blob magic `"MAS1"` (LE).
+pub const SAVE_MAGIC: u32 = 0x3153_414Du32
+/// Save blob format version.
+pub const SAVE_VERSION: u16 = 1u16
+/// Maximum persisted nodes (prevents unbounded allocation on corrupt blobs).
+pub const MAX_SAVE_NODES: u32 = 16384u32
+/// Maximum persisted growth accelerators.
+pub const MAX_SAVE_ACCELS: u32 = 32768u32
+/// Maximum save blob byte length (8 MiB).
+pub const MAX_SAVE_BYTES: u64 = 8_388_608u64
+
+/// Infusion Altar 8 pedestal relative `(dx, dz)` offsets.
+pub const INFUSION_OFFSETS: [(i32, i32); 8] = [
+    (3i32, 0i32), (0i32, 3i32), (-3i32, 0i32), (0i32, -3i32),
+    (2i32, 2i32), (2i32, -2i32), (-2i32, 2i32), (-2i32, -2i32),
+]
+
+/// Awakening Altar 4 cardinal pedestal relative `(dx, dz)` offsets.
+pub const AWAKENING_PED_OFFSETS: [(i32, i32); 4] = [
+    (-3i32, 0i32), (3i32, 0i32), (0i32, -3i32), (0i32, 3i32),
+]
+
+/// Awakening Altar 4 diagonal Essence Vessel relative `(dx, dz)` offsets.
+pub const AWAKENING_VESSEL_OFFSETS: [(i32, i32); 4] = [
+    (2i32, 2i32), (-2i32, -2i32), (2i32, -2i32), (-2i32, 2i32),
+]
+
+/// Unified block entity state covering all 13 `BE_*` kinds.
+@derive(Copy, Eq)
+pub struct MaNode {
+    /// Block position and dimension.
+    pub pos: PosKey
+    /// `BE_*` discriminant (`1..=13`).
+    pub kind: u8
+    /// Horizontal facing (`2` N, `3` S, `4` W, `5` E).
+    pub facing: u8
+    /// Whether an altar is activated or a powered machine is running.
+    pub active: bool
+    /// Whether `running` blockstate needs syncing to the world.
+    pub state_dirty: bool
+    /// Current operation/craft progress in ticks.
+    pub progress: i32
+    /// Stored FE energy (powered machines).
+    pub energy: i32
+    /// Remaining FE from the currently burning solid fuel item.
+    pub fuel_left: i32
+    /// Total FE value of the currently burning solid fuel item.
+    pub fuel_item_value: i32
+    /// Harvester scan cursor.
+    pub scan_index: i32
+    /// Matched altar recipe result item hash (for crosshair HUD preview; `0` if none).
+    pub preview_hash: u64
+    /// Last emitted comparator level (`255` = unsynced).
+    pub last_comp: u8
+    /// Installed machine upgrade stack (powered machines only; max 1).
+    pub upgrade: MaStack
+    /// Inline inventory slots (first `be_slot_count(kind)` are used).
+    pub slots: [MaStack; 16]
+}
+
+/// Constructs a fresh empty `MaNode`.
+@budget(max_heap_allocs: 0)
+pub fn MaNode.new(pos: PosKey, kind: u8, facing: u8) -> MaNode {
+    let f: u8 = if facing >= 2u8 && facing <= 5u8 { facing } else { 2u8 }
+    MaNode {
+        pos, kind, facing: f,
+        active: false, state_dirty: false,
+        progress: 0i32, energy: 0i32, fuel_left: 0i32, fuel_item_value: 0i32,
+        scan_index: -1i32, preview_hash: 0u64, last_comp: 255u8,
+        upgrade: stack_empty(),
+        slots: [stack_empty(); 16],
+    }
+}
+
+/// Tracked Growth Accelerator block.
+@derive(Copy, Eq)
+pub struct GrowthAccel {
+    /// Block position.
+    pub pos: PosKey
+    /// Tier `1..=6` (range = `tier * 9`).
+    pub tier: u8
+    /// Remaining ticks until next growth pulse.
+    pub cooldown: u32
+}
+
+/// Persistent world state for Mystical Agriculture.
+pub struct MaWorld {
+    /// All placed block entities.
+    pub nodes: Vec<MaNode>
+    /// All placed growth accelerators.
+    pub accels: Vec<GrowthAccel>
+}
+
+/// Creates an empty `MaWorld`.
+pub fn MaWorld.new() -> MaWorld {
+    MaWorld { nodes: Vec.new<MaNode>(), accels: Vec.new<GrowthAccel>() }
+}
+
+/// Clears all nodes and accelerators.
+pub fn MaWorld.clear(mut w: MaWorld) {
+    w.nodes.clear()
+    w.accels.clear()
+}
+
+/// Finds a node index by `pos`, or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn world_find_node(w: MaWorld, pos: PosKey) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < w.nodes.len() {
+        if w.nodes[i].pos == pos { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Inserts or replaces a node at `pos`, returning its index.
+pub fn world_upsert_node(mut w: MaWorld, pos: PosKey, kind: u8, facing: u8) -> u64 {
+    if world_find_node(w, pos) is .Some(i) {
+        if w.nodes[i].kind == kind {
+            if facing >= 2u8 && facing <= 5u8 { w.nodes[i].facing = facing }
+            return i
+        }
+        w.nodes[i] = MaNode.new(pos, kind, facing)
+        return i
+    }
+    let idx: u64 = w.nodes.len()
+    w.nodes.push(MaNode.new(pos, kind, facing))
+    idx
+}
+
+/// Removes a node at `pos` via swap-remove, returning it if present.
+pub fn world_remove_node(mut w: MaWorld, pos: PosKey) -> Option<MaNode> {
+    let .Some(i) = world_find_node(w, pos) else { return .None }
+    let removed: MaNode = w.nodes[i]
+    let last: u64 = w.nodes.len() - 1u64
+    if i != last {
+        w.nodes[i] = w.nodes[last]
+    }
+    let _ = try w.nodes.pop()
+    .Some(removed)
+}
+
+/// Inserts or updates a Growth Accelerator at `pos`.
+pub fn world_upsert_accel(mut w: MaWorld, pos: PosKey, tier: u8, cd_ticks: u32) {
+    let i: u64 = 0u64
+    while i < w.accels.len() {
+        if w.accels[i].pos == pos {
+            w.accels[i].tier = tier
+            w.accels[i].cooldown = cd_ticks
+            return
+        }
+        i += 1u64
+    }
+    if w.accels.len() < MAX_SAVE_ACCELS.to_u64() {
+        w.accels.push(GrowthAccel { pos, tier, cooldown: cd_ticks })
+    }
+}
+
+/// Removes a Growth Accelerator at `pos`.
+pub fn world_remove_accel(mut w: MaWorld, pos: PosKey) {
+    let i: u64 = 0u64
+    while i < w.accels.len() {
+        if w.accels[i].pos == pos {
+            let last: u64 = w.accels.len() - 1u64
+            if i != last { w.accels[i] = w.accels[last] }
+            let _ = try w.accels.pop()
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Returns base `(operation_time, fuel_usage, fuel_slot)` for a powered machine.
+@budget(max_heap_allocs: 0)
+pub fn node_machine_base(kind: u8) -> (i32, i32, u64) {
+    match kind {
+        BE_FURNACE => (200i32, 20i32, 1u64),
+        BE_REPROCESSOR => (200i32, 20i32, 1u64),
+        BE_SOUL_EXTRACTOR => (100i32, 40i32, 1u64),
+        BE_HARVESTER => (100i32, 40i32, 0u64),
+        BE_SPAWNER => (200i32, 20i32, 1u64),
+        BE_ORE_INFUSER => (200i32, 20i32, 2u64),
+        _ => (200i32, 20i32, 0u64),
+    }
+}
+
+/// Returns the installed upgrade tier `0..=6` on `n`.
+@budget(max_heap_allocs: 0)
+pub fn node_upgrade_tier(cat: MaCatalog, n: MaNode) -> u8 {
+    if stack_is_empty(n.upgrade) { 0u8 } else { cat_upgrade_tier(cat, n.upgrade.item_hash) }
+}
+
+/// Returns `(op_time, fuel_usage, fuel_cap)` for powered machine `n`.
+@budget(max_heap_allocs: 0)
+pub fn node_machine_stats(cat: MaCatalog, n: MaNode) -> (i32, i32, i32) {
+    let (bt, bu, _) = node_machine_base(n.kind)
+    let tier: u8 = node_upgrade_tier(cat, n)
+    (upgrade_op_time(bt, tier), upgrade_fuel_usage(bu, tier), upgrade_fuel_cap(BASE_FUEL_CAP, tier))
+}
+
+/// Returns the slot capacity for `slot` of `n.kind` given item's natural `item_max`.
+@budget(max_heap_allocs: 0)
+pub fn node_slot_limit(kind: u8, slot: u64, item_max: u32) -> u32 {
+    let im: u32 = if item_max == 0u32 { 64u32 } else { item_max }
+    match kind {
+        BE_INFUSION_PEDESTAL => 1u32,
+        BE_INFUSION_ALTAR => 1u32,
+        BE_AWAKENING_PEDESTAL => 1u32,
+        BE_AWAKENING_ALTAR => 1u32,
+        BE_ESSENCE_VESSEL => ESSENCE_VESSEL_CAP,
+        BE_TINKERING_TABLE => 1u32,
+        BE_ENCHANTER => if slot < 2u64 { ENCHANTER_SLOT_CAP } else { 1u32 },
+        BE_SOUL_EXTRACTOR => if slot == 2u64 { 1u32 } else { im },
+        _ => im,
+    }
+}
+
+/// Returns `true` when a player/GUI may insert `item_hash` into `n.slots[slot]`.
+@budget(max_heap_allocs: 0)
+pub fn node_can_insert_gui(cat: MaCatalog, n: MaNode, slot: u64, item_hash: u64, is_fuel: bool) -> bool {
+    if item_hash == 0u64 || slot >= be_slot_count(n.kind) { return false }
+    match n.kind {
+        BE_INFUSION_PEDESTAL => true,
+        BE_AWAKENING_PEDESTAL => true,
+        BE_INFUSION_ALTAR => slot == 0u64 && stack_is_empty(n.slots[1u64]),
+        BE_AWAKENING_ALTAR => slot == 0u64 && stack_is_empty(n.slots[1u64]),
+        BE_ESSENCE_VESSEL => cat_is_vessel_item(cat, item_hash),
+        BE_TINKERING_TABLE => {
+            if slot == 0u64 { return cat_find_tinkerable(cat, item_hash).is_some() }
+            if slot == 1u64 || slot == 2u64 {
+                let .Some(ts) = cat_find_tinkerable(cat, n.slots[0u64].item_hash) else { return false }
+                if slot == 2u64 && ts.slots < 2u8 { return false }
+                let .Some(ai) = cat_find_augment(cat, item_hash) else { return false }
+                let other_slot: u64 = if slot == 1u64 { 2u64 } else { 1u64 }
+                let other_ai: u8 = cat_find_augment(cat, n.slots[other_slot].item_hash) ?? AUG_SLOT_EMPTY
+                return cat_can_apply_augment(cat, ts, ai, other_ai)
+            }
+            if slot == 3u64 { return item_hash == cat.h_air_ess }
+            if slot == 4u64 { return item_hash == cat.h_earth_ess }
+            if slot == 5u64 { return item_hash == cat.h_water_ess }
+            if slot == 6u64 { return item_hash == cat.h_fire_ess }
+            false
+        },
+        BE_ENCHANTER => slot < 3u64,
+        BE_FURNACE => if slot == 0u64 { true } else if slot == 1u64 { is_fuel } else { false },
+        BE_REPROCESSOR => if slot == 0u64 { true } else if slot == 1u64 { is_fuel } else { false },
+        BE_SOUL_EXTRACTOR => {
+            if slot == 0u64 { true }
+            else if slot == 1u64 { is_fuel }
+            else { item_hash == cat.h_soul_jar }
+        },
+        BE_HARVESTER => slot == 0u64 && is_fuel,
+        BE_SPAWNER => if slot == 0u64 { true } else { is_fuel },
+        BE_ORE_INFUSER => if slot < 2u64 { true } else if slot == 2u64 { is_fuel } else { false },
+        _ => false,
+    }
+}
+
+/// Returns `true` when `slot` is an output-only slot (cannot insert, can extract from `DOWN`/sides).
+@budget(max_heap_allocs: 0)
+pub fn node_is_output_slot(kind: u8, slot: u64) -> bool {
+    match kind {
+        BE_INFUSION_ALTAR => slot == 1u64,
+        BE_AWAKENING_ALTAR => slot == 1u64,
+        BE_FURNACE => slot == 2u64,
+        BE_REPROCESSOR => slot == 2u64,
+        BE_SOUL_EXTRACTOR => slot == 2u64,
+        BE_HARVESTER => slot >= 1u64 && slot <= 15u64,
+        BE_ORE_INFUSER => slot == 3u64,
+        _ => false,
+    }
+}
+
+/// Computes vanilla-style redstone comparator signal (`0..=15`) for `n`.
+@budget(max_heap_allocs: 0)
+pub fn node_comparator_level(cat: MaCatalog, n: MaNode) -> u8 {
+    let sc: u64 = be_slot_count(n.kind)
+    if sc == 0u64 { return 0u8 }
+    let non_empty: u32 = 0u32
+    let sum_permille: u64 = 0u64
+    let i: u64 = 0u64
+    while i < sc {
+        let s: MaStack = n.slots[i]
+        if !stack_is_empty(s) {
+            let lim: u32 = node_slot_limit(n.kind, i, cat_max_stack_default(cat, s.item_hash))
+            let denom: u64 = if lim == 0u32 { 1u64 } else { lim.to_u64() }
+            let frac: u64 = (s.count.to_u64() * 1000u64) / denom
+            sum_permille += if frac > 1000u64 { 1000u64 } else { frac }
+            non_empty += 1u32
+        }
+        i += 1u64
+    }
+    if non_empty == 0u32 { return 0u8 }
+    let avg: u64 = sum_permille / sc
+    let lvl: u64 = (avg * 14u64) / 1000u64 + 1u64
+    if lvl > 15u64 { 15u8 } else { lvl.to_u8() }
+}
+
+/// Steps solid-fuel burning into the FE buffer on a powered machine (returns `true` if mutated).
+@budget(max_heap_allocs: 0)
+pub fn node_step_fuel(mut n: MaNode, fuel_slot: u64, fuel_usage: i32, fuel_cap: i32, burn_ticks: i32, rem_hash: u64) -> bool {
+    let changed: bool = false
+    if n.energy > fuel_cap {
+        n.energy = fuel_cap
+        changed = true
+    }
+    if n.energy >= fuel_cap { return changed }
+    if n.fuel_left <= 0i32 && !stack_is_empty(n.slots[fuel_slot]) && burn_ticks > 0i32 {
+        let fs: MaStack = n.slots[fuel_slot]
+        // Only consume bucketed fuel (like lava_bucket) when count == 1 so remainder never voids.
+        if rem_hash == 0u64 || fs.count == 1u32 {
+            let fe_val: i32 = burn_ticks * FUEL_TICK_MULT
+            n.fuel_item_value = fe_val
+            n.fuel_left = fe_val
+            if rem_hash != 0u64 {
+                n.slots[fuel_slot] = stack_new(rem_hash, 1u32, 0u32)
+            } else if fs.count <= 1u32 {
+                n.slots[fuel_slot] = stack_empty()
+            } else {
+                n.slots[fuel_slot] = stack_new(fs.item_hash, fs.count - 1u32, fs.meta_id)
+            }
+            changed = true
+        }
+    }
+    if n.fuel_left > 0i32 {
+        let rate: i32 = fuel_usage * 2i32
+        let room: i32 = fuel_cap - n.energy
+        let step: i32 = std.num.min(std.num.min(n.fuel_left, rate), room)
+        if step > 0i32 {
+            n.energy += step
+            n.fuel_left -= step
+            if n.fuel_left <= 0i32 {
+                n.fuel_left = 0i32
+                n.fuel_item_value = 0i32
+            }
+            changed = true
+        }
+    }
+    changed
+}
+
+/// Inserts `amount` FE into a powered machine (for `PortBus` energy), returning accepted FE.
+@budget(max_heap_allocs: 0)
+pub fn node_insert_energy(cat: MaCatalog, mut n: MaNode, amount: i64, simulate: bool) -> i64 {
+    if !be_is_powered(n.kind) || amount <= 0i64 { return 0i64 }
+    let (_, _, cap) = node_machine_stats(cat, n)
+    let room: i64 = (cap - n.energy).to_i64()
+    if room <= 0i64 { return 0i64 }
+    let take: i64 = if amount < room { amount } else { room }
+    if !simulate { n.energy += take.to_i32() }
+    take
+}
+
+/// Inserts `stack` into `n.slots[lo..hi]`, returning leftover `MaStack`.
+@budget(max_heap_allocs: 0)
+pub fn node_insert_range(cat: MaCatalog, mut n: MaNode, lo: u64, hi: u64, stack: MaStack, item_max: u32, simulate: bool) -> MaStack {
+    if stack_is_empty(stack) { return stack_empty() }
+    let rem: u32 = stack.count
+    let im: u32 = if item_max == 0u32 { cat_max_stack_default(cat, stack.item_hash) } else { item_max }
+    // Pass 1: merge with matching non-empty slots.
+    let i: u64 = lo
+    while i < hi && rem > 0u32 {
+        let cur: MaStack = n.slots[i]
+        if stack_same(cur, stack) {
+            let lim: u32 = node_slot_limit(n.kind, i, im)
+            if cur.count < lim {
+                let take: u32 = std.num.min(rem, lim - cur.count)
+                if !simulate { n.slots[i] = stack_new(cur.item_hash, cur.count + take, cur.meta_id) }
+                rem -= take
+            }
+        }
+        i += 1u64
+    }
+    // Pass 2: fill empty slots.
+    let j: u64 = lo
+    while j < hi && rem > 0u32 {
+        if stack_is_empty(n.slots[j]) {
+            let lim: u32 = node_slot_limit(n.kind, j, im)
+            let take: u32 = std.num.min(rem, lim)
+            if take > 0u32 {
+                if !simulate { n.slots[j] = stack_new(stack.item_hash, take, stack.meta_id) }
+                rem -= take
+            }
+        }
+        j += 1u64
+    }
+    stack_new(stack.item_hash, rem, stack.meta_id)
+}
+
+/// Sided `PortBus` item insertion (UP=1 -> input, sides 2..5 -> fuel/input, DOWN=0 -> output-only).
+@budget(max_heap_allocs: 0)
+pub fn node_port_insert_item(cat: MaCatalog, mut n: MaNode, face: u8, stack: MaStack, is_fuel: bool, item_max: u32, simulate: bool) -> u32 {
+    if stack_is_empty(stack) { return 0u32 }
+    let sc: u64 = be_slot_count(n.kind)
+    let rem: u32 = stack.count
+    let im: u32 = if item_max == 0u32 { cat_max_stack_default(cat, stack.item_hash) } else { item_max }
+    let i: u64 = 0u64
+    while i < sc && rem > 0u32 {
+        let allowed: bool = match n.kind {
+            BE_FURNACE => if face == 1u8 { i == 0u64 } else if face == 0u8 { false } else { i == 1u64 && is_fuel },
+            BE_REPROCESSOR => if face == 1u8 { i == 0u64 } else if face == 0u8 { false } else { i == 1u64 && is_fuel },
+            BE_SOUL_EXTRACTOR => {
+                if face == 1u8 { i == 0u64 }
+                else if face == 0u8 { false }
+                else { (i == 1u64 && is_fuel) || (i == 2u64 && stack.item_hash == cat.h_soul_jar) }
+            },
+            BE_SPAWNER => if face == 1u8 { i == 0u64 } else if face == 0u8 { false } else { i == 1u64 && is_fuel },
+            BE_ORE_INFUSER => if face == 1u8 { i < 2u64 } else if face == 0u8 { false } else { i == 2u64 && is_fuel },
+            BE_HARVESTER => i == 0u64 && is_fuel,
+            BE_TINKERING_TABLE => false,
+            _ => node_can_insert_gui(cat, n, i, stack.item_hash, is_fuel),
+        }
+        if allowed {
+            let cur: MaStack = n.slots[i]
+            let lim: u32 = node_slot_limit(n.kind, i, im)
+            if stack_is_empty(cur) {
+                let take: u32 = std.num.min(rem, lim)
+                if !simulate { n.slots[i] = stack_new(stack.item_hash, take, stack.meta_id) }
+                rem -= take
+            } else if stack_same(cur, stack) && cur.count < lim {
+                let take: u32 = std.num.min(rem, lim - cur.count)
+                if !simulate { n.slots[i] = stack_new(cur.item_hash, cur.count + take, cur.meta_id) }
+                rem -= take
+            }
+        }
+        i += 1u64
+    }
+    stack.count - rem
+}
+
+/// Sided `PortBus` item extraction (returns moved count).
+@budget(max_heap_allocs: 0)
+pub fn node_port_extract_item(mut n: MaNode, face: u8, want_hash: u64, want_meta: u32, max_amt: u32, simulate: bool) -> u32 {
+    if max_amt == 0u32 || n.kind == BE_TINKERING_TABLE { return 0u32 }
+    let sc: u64 = be_slot_count(n.kind)
+    let taken: u32 = 0u32
+    let i: u64 = 0u64
+    while i < sc && taken < max_amt {
+        let can_ext: bool = match n.kind {
+            BE_INFUSION_PEDESTAL => true,
+            BE_AWAKENING_PEDESTAL => true,
+            BE_ESSENCE_VESSEL => true,
+            BE_INFUSION_ALTAR => i == 1u64,
+            BE_AWAKENING_ALTAR => i == 1u64,
+            BE_FURNACE => i == 2u64,
+            BE_REPROCESSOR => i == 2u64,
+            BE_SOUL_EXTRACTOR => i == 2u64 && face == 0u8,
+            BE_HARVESTER => i >= 1u64 && i <= 15u64,
+            BE_ORE_INFUSER => i == 3u64,
+            _ => false,
+        }
+        if can_ext {
+            let cur: MaStack = n.slots[i]
+            if !stack_is_empty(cur) && (want_hash == 0u64 || (cur.item_hash == want_hash && cur.meta_id == want_meta)) {
+                let take: u32 = std.num.min(max_amt - taken, cur.count)
+                if !simulate {
+                    n.slots[i] = stack_new(cur.item_hash, cur.count - take, cur.meta_id)
+                }
+                taken += take
+                if want_hash == 0u64 { break }
+            }
+        }
+        i += 1u64
+    }
+    taken
+}
+
+/// Computes the next Harvester scan coordinate in front of `pos` facing `facing`.
+@budget(max_heap_allocs: 0)
+pub fn harvester_next_pos(pos: PosKey, facing: u8, range: i32, mut scan_index: i32) -> PosKey {
+    let r: i32 = if range < 1i32 { 1i32 } else { range }
+    let side: i32 = r * 2i32 + 1i32
+    let total: i32 = side * side
+    scan_index += 1i32
+    if scan_index < 0i32 || scan_index >= total { scan_index = 0i32 }
+    let (fx, fz): (i32, i32) = match facing {
+        2u8 => (0i32, -1i32), // north
+        3u8 => (0i32, 1i32),  // south
+        4u8 => (-1i32, 0i32), // west
+        _ => (1i32, 0i32),    // east
+    }
+    let cx: i32 = pos.x + fx * (r + 1i32)
+    let cz: i32 = pos.z + fz * (r + 1i32)
+    let lx: i32 = (scan_index % side) - r
+    let lz: i32 = (scan_index / side) - r
+    pos_key(pos.dim, cx + lx, pos.y, cz + lz)
+}
+
+/// Computes exact `(essence_count, seed_count, fertilized_count)` for harvesting a mature MA crop.
+/// Matches upstream `MysticalCropBlock.getDrops` and `InferiumCropBlock.getDrops`.
+@budget(max_heap_allocs: 0)
+pub fn roll_crop_drops(
+    is_inferium: bool,
+    crop_tier_val: u8,
+    farmland_tier: u8,
+    cfg: MaConfig,
+    r0_bps: u32,
+    r1_bps: u32,
+    r2_bps: u32,
+) -> (u32, u32, u32) {
+    // Secondary chance: +10% on any IEssenceFarmland, +10% more on effective (matching or higher? upstream: exact tier or higher via isEffectiveFarmland).
+    let sec_bps: u32 = if farmland_tier > 0u8 {
+        if farmland_tier >= crop_tier_val { 2000u32 } else { 1000u32 }
+    } else {
+        0u32
+    }
+    if is_inferium {
+        let ess: u32 = 1u32
+        if farmland_tier > 0u8 {
+            let t: u32 = farmland_tier.to_u32()
+            ess = (t + 1u32) / 2u32
+            if t > 1u32 && (t % 2u32) == 0u32 && r0_bps < 5000u32 {
+                ess += 1u32
+            }
+        }
+        let seeds: u32 = if cfg.secondary_seed_drops && r1_bps < sec_bps { 2u32 } else { 1u32 }
+        return (ess, seeds, 0u32)
+    }
+    let ess: u32 = if r0_bps < sec_bps { 2u32 } else { 1u32 }
+    let seeds: u32 = if cfg.secondary_seed_drops && r1_bps < sec_bps { 2u32 } else { 1u32 }
+    let fert: u32 = if r2_bps < cfg.fertilized_essence_bps { 1u32 } else { 0u32 }
+    (ess, seeds, fert)
+}
+
+/// Encodes a `marrow.SlotAction` into `(ACT_*, arg)`.
+@budget(max_heap_allocs: 0)
+pub fn encode_slot_action(act: marrow.SlotAction) -> (u8, u8) {
+    match act {
+        .None => (ACT_NONE, 0u8),
+        .PickupAll => (ACT_PICKUP_ALL, 0u8),
+        .PickupHalf => (ACT_PICKUP_HALF, 0u8),
+        .PlaceAll => (ACT_PLACE_ALL, 0u8),
+        .PlaceOne => (ACT_PLACE_ONE, 0u8),
+        .QuickMove => (ACT_QUICK_MOVE, 0u8),
+        .HotbarSwap { bar_slot } => (ACT_HOTBAR_SWAP, bar_slot),
+        .Drop { full_stack } => (ACT_DROP, if full_stack { 1u8 } else { 0u8 }),
+        .Clone => (ACT_CLONE, 0u8),
+        .PickupAllMatching => (ACT_PICKUP_MATCHING, 0u8),
+        .QuickCraft { .. } => (ACT_NONE, 0u8),
+    }
+}
+
+/// Result of a pure container slot click (any dropped stack is returned to the caller).
+@derive(Copy, Eq)
+pub struct ClickOutcome {
+    /// Whether any slot or `carried` changed.
+    pub changed: bool
+    /// Stack to drop into the world (empty when none).
+    pub dropped: MaStack
+    /// Whether the Tinkering Table's slot 0/1/2 changed (needs augment sync).
+    pub tink_slot_changed: u8
+}
+
+/// Inserts `stack` into a 36-slot player inventory, returning any leftover.
+@budget(max_heap_allocs: 0)
+pub fn pinv_insert(cat: MaCatalog, mut pinv: [MaStack; 36], stack: MaStack, item_max: u32) -> MaStack {
+    if stack_is_empty(stack) { return stack_empty() }
+    let im: u32 = if item_max == 0u32 { cat_max_stack_default(cat, stack.item_hash) } else { item_max }
+    let rem: u32 = stack.count
+    let i: u64 = 0u64
+    while i < 36u64 && rem > 0u32 {
+        let cur: MaStack = pinv[i]
+        if stack_same(cur, stack) && cur.count < im {
+            let take: u32 = std.num.min(rem, im - cur.count)
+            pinv[i] = stack_new(cur.item_hash, cur.count + take, cur.meta_id)
+            rem -= take
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < 36u64 && rem > 0u32 {
+        if stack_is_empty(pinv[j]) {
+            let take: u32 = std.num.min(rem, im)
+            pinv[j] = stack_new(stack.item_hash, take, stack.meta_id)
+            rem -= take
+        }
+        j += 1u64
+    }
+    stack_new(stack.item_hash, rem, stack.meta_id)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn click_single_slot(
+    mut slot: MaStack,
+    mut carried: MaStack,
+    act: u8,
+    arg: u8,
+    can_put_carried: bool,
+    slot_lim_carried: u32,
+    item_max_slot: u32,
+    creative: bool,
+) -> (bool, MaStack) {
+    let none: MaStack = stack_empty()
+    if act == ACT_CLONE {
+        if creative && stack_is_empty(carried) && !stack_is_empty(slot) {
+            carried = stack_new(slot.item_hash, item_max_slot, slot.meta_id)
+            return (true, none)
+        }
+        return (false, none)
+    }
+    if act == ACT_DROP {
+        if stack_is_empty(slot) { return (false, none) }
+        let take: u32 = if arg != 0u8 { std.num.min(slot.count, item_max_slot) } else { 1u32 }
+        let dr: MaStack = stack_new(slot.item_hash, take, slot.meta_id)
+        slot = stack_new(slot.item_hash, slot.count - take, slot.meta_id)
+        return (true, dr)
+    }
+    if act == ACT_PICKUP_ALL || act == ACT_PLACE_ALL {
+        if stack_is_empty(carried) {
+            if stack_is_empty(slot) { return (false, none) }
+            // Cap pickup to item_max_slot (important for 512-cap Enchanter slots!).
+            let take: u32 = std.num.min(slot.count, item_max_slot)
+            carried = stack_new(slot.item_hash, take, slot.meta_id)
+            slot = stack_new(slot.item_hash, slot.count - take, slot.meta_id)
+            return (true, none)
+        }
+        if stack_is_empty(slot) {
+            if !can_put_carried { return (false, none) }
+            let take: u32 = std.num.min(carried.count, slot_lim_carried)
+            if take == 0u32 { return (false, none) }
+            slot = stack_new(carried.item_hash, take, carried.meta_id)
+            carried = stack_new(carried.item_hash, carried.count - take, carried.meta_id)
+            return (true, none)
+        }
+        if stack_same(slot, carried) {
+            if can_put_carried && slot.count < slot_lim_carried {
+                let take: u32 = std.num.min(carried.count, slot_lim_carried - slot.count)
+                slot = stack_new(slot.item_hash, slot.count + take, slot.meta_id)
+                carried = stack_new(carried.item_hash, carried.count - take, carried.meta_id)
+                return (true, none)
+            }
+            // Output slot: allow merging slot into carried if room!
+            if !can_put_carried && carried.count + slot.count <= item_max_slot {
+                carried = stack_new(carried.item_hash, carried.count + slot.count, carried.meta_id)
+                slot = stack_empty()
+                return (true, none)
+            }
+            return (false, none)
+        }
+        // Swap (only if carried fits slot limit and slot fits natural max stack).
+        if can_put_carried && carried.count <= slot_lim_carried && slot.count <= item_max_slot {
+            let tmp: MaStack = slot
+            slot = carried
+            carried = tmp
+            return (true, none)
+        }
+        return (false, none)
+    }
+    if act == ACT_PICKUP_HALF || act == ACT_PLACE_ONE {
+        if stack_is_empty(carried) {
+            if stack_is_empty(slot) { return (false, none) }
+            let half: u32 = (slot.count + 1u32) / 2u32
+            let take: u32 = std.num.min(half, item_max_slot)
+            carried = stack_new(slot.item_hash, take, slot.meta_id)
+            slot = stack_new(slot.item_hash, slot.count - take, slot.meta_id)
+            return (true, none)
+        }
+        if !can_put_carried { return (false, none) }
+        if stack_is_empty(slot) && slot_lim_carried >= 1u32 {
+            slot = stack_new(carried.item_hash, 1u32, carried.meta_id)
+            carried = stack_new(carried.item_hash, carried.count - 1u32, carried.meta_id)
+            return (true, none)
+        }
+        if stack_same(slot, carried) && slot.count < slot_lim_carried {
+            slot = stack_new(slot.item_hash, slot.count + 1u32, slot.meta_id)
+            carried = stack_new(carried.item_hash, carried.count - 1u32, carried.meta_id)
+            return (true, none)
+        }
+        if !stack_same(slot, carried) && carried.count <= slot_lim_carried && slot.count <= item_max_slot {
+            let tmp: MaStack = slot
+            slot = carried
+            carried = tmp
+            return (true, none)
+        }
+        return (false, none)
+    }
+    (false, none)
+}
+
+/// Applies one strictly conserving container click on `n` and `pinv`.
+/// `carried_is_fuel` and `src_is_fuel` are pre-evaluated by the caller using `MaRecipeBook`.
+/// `tink_slot_changed`: `0` none, `1` slot 0 (tinkerable), `2` slot 1 or 2 (augment).
+@budget(max_heap_allocs: 0)
+pub fn apply_node_click(
+    cat: MaCatalog,
+    mut n: MaNode,
+    mut pinv: [MaStack; 36],
+    mut carried: MaStack,
+    vslot: i32,
+    act: u8,
+    arg: u8,
+    carried_is_fuel: bool,
+    src_is_fuel: bool,
+    carried_max: u32,
+    src_max: u32,
+    creative: bool,
+) -> ClickOutcome {
+    let noop: ClickOutcome = ClickOutcome { changed: false, dropped: stack_empty(), tink_slot_changed: 0u8 }
+    if act == ACT_NONE { return noop }
+    let sc: u64 = be_slot_count(n.kind)
+    let cm: u32 = if carried_max == 0u32 { cat_max_stack_default(cat, carried.item_hash) } else { carried_max }
+
+    // Double-click gather matching stacks from player inventory and node output/slots into carried.
+    if act == ACT_PICKUP_MATCHING {
+        if stack_is_empty(carried) || carried.count >= cm { return noop }
+        let ch: bool = false
+        let i: u64 = 0u64
+        while i < 36u64 && carried.count < cm {
+            if stack_same(pinv[i], carried) {
+                let take: u32 = std.num.min(cm - carried.count, pinv[i].count)
+                carried = stack_new(carried.item_hash, carried.count + take, carried.meta_id)
+                pinv[i] = stack_new(pinv[i].item_hash, pinv[i].count - take, pinv[i].meta_id)
+                ch = true
+            }
+            i += 1u64
+        }
+        return ClickOutcome { changed: ch, dropped: stack_empty(), tink_slot_changed: 0u8 }
+    }
+
+    // Upgrade slot (powered machines only)
+    if vslot == VSLOT_UPGRADE {
+        if !be_is_powered(n.kind) { return noop }
+        if act == ACT_QUICK_MOVE {
+            if stack_is_empty(n.upgrade) { return noop }
+            let left: MaStack = pinv_insert(cat, mut pinv, n.upgrade, 64u32)
+            if left.count == n.upgrade.count { return noop }
+            n.upgrade = left
+            return ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: 0u8 }
+        }
+        let can_put: bool = !stack_is_empty(carried) && cat_upgrade_tier(cat, carried.item_hash) > 0u8
+        let cur: MaStack = n.upgrade
+        let (ch, dr) = click_single_slot(mut cur, mut carried, act, arg, can_put, 1u32, 64u32, creative)
+        if ch { n.upgrade = cur }
+        return ClickOutcome { changed: ch, dropped: dr, tink_slot_changed: 0u8 }
+    }
+
+    // Node slot `0..sc`
+    if vslot >= 0i32 && vslot.to_u64() < sc {
+        let si: u64 = vslot.to_u64()
+        let cur: MaStack = n.slots[si]
+        let sm: u32 = if src_max == 0u32 { cat_max_stack_default(cat, cur.item_hash) } else { src_max }
+        let tflag: u8 = if n.kind == BE_TINKERING_TABLE {
+            if si == 0u64 { 1u8 } else if si == 1u64 || si == 2u64 { 2u8 } else { 0u8 }
+        } else { 0u8 }
+        if act == ACT_QUICK_MOVE {
+            if stack_is_empty(cur) { return noop }
+            let left: MaStack = pinv_insert(cat, mut pinv, cur, sm)
+            if left.count == cur.count { return noop }
+            n.slots[si] = left
+            return ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: tflag }
+        }
+        if act == ACT_HOTBAR_SWAP {
+            if arg > 8u8 { return noop }
+            let hi: u64 = arg.to_u64()
+            let hb: MaStack = pinv[hi]
+            if stack_is_empty(cur) && stack_is_empty(hb) { return noop }
+            if cur.count > sm { return noop }
+            if !stack_is_empty(hb) {
+                let hm: u32 = cat_max_stack_default(cat, hb.item_hash)
+                let lim: u32 = node_slot_limit(n.kind, si, hm)
+                if !node_can_insert_gui(cat, n, si, hb.item_hash, src_is_fuel) || hb.count > lim {
+                    return noop
+                }
+            }
+            n.slots[si] = hb
+            pinv[hi] = cur
+            return ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: tflag }
+        }
+        let can_put: bool = !stack_is_empty(carried) && node_can_insert_gui(cat, n, si, carried.item_hash, carried_is_fuel)
+        let lim: u32 = node_slot_limit(n.kind, si, cm)
+        let (ch, dr) = click_single_slot(mut cur, mut carried, act, arg, can_put, lim, sm, creative)
+        if ch { n.slots[si] = cur }
+        return ClickOutcome { changed: ch, dropped: dr, tink_slot_changed: if ch { tflag } else { 0u8 } }
+    }
+
+    // Player inventory slot `200..=235`
+    if vslot >= VSLOT_PLAYER_BASE && vslot < VSLOT_PLAYER_BASE + 36i32 {
+        let pi: u64 = (vslot - VSLOT_PLAYER_BASE).to_u64()
+        let cur: MaStack = pinv[pi]
+        let sm: u32 = if src_max == 0u32 { cat_max_stack_default(cat, cur.item_hash) } else { src_max }
+        if act == ACT_QUICK_MOVE {
+            if stack_is_empty(cur) { return noop }
+            // Try upgrade slot first for machine upgrades.
+            if be_is_powered(n.kind) && cat_upgrade_tier(cat, cur.item_hash) > 0u8 && stack_is_empty(n.upgrade) {
+                n.upgrade = stack_new(cur.item_hash, 1u32, cur.meta_id)
+                pinv[pi] = stack_new(cur.item_hash, cur.count - 1u32, cur.meta_id)
+                return ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: 0u8 }
+            }
+            let rem: u32 = cur.count
+            let tflag: u8 = 0u8
+            let i: u64 = 0u64
+            while i < sc && rem > 0u32 {
+                // Prefer fuel slot for fuel items on powered machines!
+                let try_slot: u64 = if be_is_powered(n.kind) && src_is_fuel {
+                    let (_, _, fs) = node_machine_base(n.kind)
+                    if i == 0u64 { fs } else if i == fs { 0u64 } else { i }
+                } else { i }
+                if node_can_insert_gui(cat, n, try_slot, cur.item_hash, src_is_fuel) {
+                    let lim: u32 = node_slot_limit(n.kind, try_slot, sm)
+                    let dst: MaStack = n.slots[try_slot]
+                    if stack_same(dst, cur) && dst.count < lim {
+                        let take: u32 = std.num.min(rem, lim - dst.count)
+                        n.slots[try_slot] = stack_new(dst.item_hash, dst.count + take, dst.meta_id)
+                        rem -= take
+                        if n.kind == BE_TINKERING_TABLE && try_slot <= 2u64 {
+                            tflag = if try_slot == 0u64 { 1u8 } else { 2u8 }
+                        }
+                    } else if stack_is_empty(dst) && lim > 0u32 {
+                        let take: u32 = std.num.min(rem, lim)
+                        n.slots[try_slot] = stack_new(cur.item_hash, take, cur.meta_id)
+                        rem -= take
+                        if n.kind == BE_TINKERING_TABLE && try_slot <= 2u64 {
+                            tflag = if try_slot == 0u64 { 1u8 } else { 2u8 }
+                        }
+                    }
+                }
+                i += 1u64
+            }
+            if rem == cur.count { return noop }
+            pinv[pi] = stack_new(cur.item_hash, rem, cur.meta_id)
+            return ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: tflag }
+        }
+        if act == ACT_HOTBAR_SWAP {
+            if arg > 8u8 || arg.to_u64() == pi { return noop }
+            let hi: u64 = arg.to_u64()
+            let tmp: MaStack = pinv[hi]
+            pinv[hi] = cur
+            pinv[pi] = tmp
+            return ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: 0u8 }
+        }
+        let (ch, dr) = click_single_slot(mut cur, mut carried, act, arg, true, cm, sm, creative)
+        if ch { pinv[pi] = cur }
+        return ClickOutcome { changed: ch, dropped: dr, tink_slot_changed: 0u8 }
+    }
+    noop
+}
+
+// ---- Binary `.msav` persistence (fail-closed) ----
+
+priv fn push_i32_le(mut b: std.bytes.Bytes, v: i32) {
+    let tmp: [u8; 4] = [0u8; 4]
+    wire.put_i32_le(mut tmp, 0u64, v)
+    b.push_bytes(tmp)
+}
+
+priv fn push_stack_bytes(mut b: std.bytes.Bytes, s: MaStack) {
+    if stack_is_empty(s) {
+        b.push_u64_le(0u64)
+        b.push_u32_le(0u32)
+        b.push_u32_le(0u32)
+    } else {
+        b.push_u64_le(s.item_hash)
+        b.push_u32_le(s.count)
+        b.push_u32_le(s.meta_id)
+    }
+}
+
+priv fn read_stack_bytes(src: [u8], off: u64) -> Option<MaStack> {
+    if off + 16u64 > src.len() { return .None }
+    let h: u64 = wire.get_u64_le(src, off)
+    let c: u32 = wire.get_u32_le(src, off + 8u64)
+    let m: u32 = wire.get_u32_le(src, off + 12u64)
+    if (h == 0u64) != (c == 0u32) { return .None }
+    if c > ENCHANTER_SLOT_CAP || m == META_ID_INVALID { return .None }
+    .Some(stack_new(h, c, m))
+}
+
+/// Encodes `MaWorld` into a deterministic versioned binary blob (`MAS1`).
+pub fn world_encode(w: MaWorld) -> Vec<u8> {
+    let nc: u64 = std.num.min(w.nodes.len(), MAX_SAVE_NODES.to_u64())
+    let ac: u64 = std.num.min(w.accels.len(), MAX_SAVE_ACCELS.to_u64())
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64 + nc * 128u64 + ac * 24u64)
+    b.push_u32_le(SAVE_MAGIC)
+    b.push_u16_le(SAVE_VERSION)
+    b.push_u16_le(0u16)
+    b.push_u32_le(nc.to_u32())
+    b.push_u32_le(ac.to_u32())
+    let i: u64 = 0u64
+    while i < nc {
+        let n: MaNode = w.nodes[i]
+        let sc: u64 = be_slot_count(n.kind)
+        push_i32_le(mut b, n.pos.dim)
+        push_i32_le(mut b, n.pos.x)
+        push_i32_le(mut b, n.pos.y)
+        push_i32_le(mut b, n.pos.z)
+        b.push_byte(n.kind)
+        b.push_byte(n.facing)
+        b.push_byte(if n.active { 1u8 } else { 0u8 })
+        b.push_byte(sc.to_u8())
+        push_i32_le(mut b, n.progress)
+        push_i32_le(mut b, n.energy)
+        push_i32_le(mut b, n.fuel_left)
+        push_i32_le(mut b, n.fuel_item_value)
+        push_i32_le(mut b, n.scan_index)
+        push_stack_bytes(mut b, n.upgrade)
+        let s: u64 = 0u64
+        while s < sc {
+            push_stack_bytes(mut b, n.slots[s])
+            s += 1u64
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < ac {
+        let a: GrowthAccel = w.accels[j]
+        push_i32_le(mut b, a.pos.dim)
+        push_i32_le(mut b, a.pos.x)
+        push_i32_le(mut b, a.pos.y)
+        push_i32_le(mut b, a.pos.z)
+        b.push_byte(a.tier)
+        b.push_byte(0u8)
+        b.push_byte(0u8)
+        b.push_byte(0u8)
+        b.push_u32_le(a.cooldown)
+        j += 1u64
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Decodes and strictly validates a `MAS1` blob (fails closed to `.None` on any corruption/truncation).
+pub fn world_decode(src: [u8]) -> Option<MaWorld> {
+    if src.len() < 16u64 || src.len() > MAX_SAVE_BYTES { return .None }
+    if wire.get_u32_le(src, 0u64) != SAVE_MAGIC { return .None }
+    if wire.get_u16_le(src, 4u64) != SAVE_VERSION { return .None }
+    if wire.get_u16_le(src, 6u64) != 0u16 { return .None }
+    let nc: u32 = wire.get_u32_le(src, 8u64)
+    let ac: u32 = wire.get_u32_le(src, 12u64)
+    if nc > MAX_SAVE_NODES || ac > MAX_SAVE_ACCELS { return .None }
+    let min_need: u64 = 16u64 + nc.to_u64() * 56u64 + ac.to_u64() * 24u64
+    if min_need > src.len() { return .None }
+
+    let nodes: Vec<MaNode> = Vec.with_capacity<MaNode>(nc.to_u64())
+    let off: u64 = 16u64
+    let i: u32 = 0u32
+    while i < nc {
+        if off + 56u64 > src.len() { return .None }
+        let dim: i32 = wire.get_i32_le(src, off)
+        let x: i32 = wire.get_i32_le(src, off + 4u64)
+        let y: i32 = wire.get_i32_le(src, off + 8u64)
+        let z: i32 = wire.get_i32_le(src, off + 12u64)
+        let kind: u8 = src[off + 16u64]
+        let facing: u8 = src[off + 17u64]
+        let act_b: u8 = src[off + 18u64]
+        let sc_b: u8 = src[off + 19u64]
+        if kind < BE_INFUSION_PEDESTAL || kind > BE_ORE_INFUSER { return .None }
+        if act_b > 1u8 { return .None }
+        let want_sc: u64 = be_slot_count(kind)
+        if sc_b.to_u64() != want_sc { return .None }
+        let prog: i32 = wire.get_i32_le(src, off + 20u64)
+        let en: i32 = wire.get_i32_le(src, off + 24u64)
+        let fl: i32 = wire.get_i32_le(src, off + 28u64)
+        let fv: i32 = wire.get_i32_le(src, off + 32u64)
+        let si: i32 = wire.get_i32_le(src, off + 36u64)
+        if prog < 0i32 || en < 0i32 || fl < 0i32 || fv < 0i32 || en > BASE_FUEL_CAP * 10i32 { return .None }
+        let .Some(upg) = read_stack_bytes(src, off + 40u64) else { return .None }
+        if upg.count > 1u32 { return .None }
+        off += 56u64
+        if off + want_sc * 16u64 > src.len() { return .None }
+        let n: MaNode = MaNode.new(pos_key(dim, x, y, z), kind, facing)
+        n.active = act_b == 1u8
+        n.progress = prog
+        n.energy = en
+        n.fuel_left = fl
+        n.fuel_item_value = fv
+        n.scan_index = if si < -1i32 || si > 1024i32 { -1i32 } else { si }
+        n.upgrade = upg
+        let s: u64 = 0u64
+        while s < want_sc {
+            let .Some(st) = read_stack_bytes(src, off) else { return .None }
+            let lim: u32 = node_slot_limit(kind, s, 64u32)
+            if st.count > lim { return .None }
+            n.slots[s] = st
+            off += 16u64
+            s += 1u64
+        }
+        nodes.push(n)
+        i += 1u32
+    }
+
+    let accels: Vec<GrowthAccel> = Vec.with_capacity<GrowthAccel>(ac.to_u64())
+    let j: u32 = 0u32
+    while j < ac {
+        if off + 24u64 > src.len() { return .None }
+        let dim: i32 = wire.get_i32_le(src, off)
+        let x: i32 = wire.get_i32_le(src, off + 4u64)
+        let y: i32 = wire.get_i32_le(src, off + 8u64)
+        let z: i32 = wire.get_i32_le(src, off + 12u64)
+        let tier: u8 = src[off + 16u64]
+        let cd: u32 = wire.get_u32_le(src, off + 20u64)
+        if tier < 1u8 || tier > 6u8 { return .None }
+        accels.push(GrowthAccel { pos: pos_key(dim, x, y, z), tier, cooldown: cd })
+        off += 24u64
+        j += 1u32
+    }
+    if off != src.len() { return .None }
+    .Some(MaWorld { nodes, accels })
+}
+
+// ---- C2S / S2C wire codecs (strictly bounded, fail-closed) ----
+
+/// C2S packet tag: container slot click (8 bytes).
+pub const C2S_CLICK: u8 = 1u8
+/// C2S packet tag: close active screen (1 byte).
+pub const C2S_CLOSE: u8 = 2u8
+/// C2S packet tag: adjust held AOE augment offset (`dh, dv` in `-1..=1`, 3 bytes).
+pub const C2S_AOE_OFFSET: u8 = 3u8
+/// C2S packet tag: save config from config screen (25 bytes, requires perm >= 2).
+pub const C2S_SAVE_CONFIG: u8 = 4u8
+
+/// S2C packet tag: config sync (25 bytes).
+pub const S2C_CONFIG: u8 = 1u8
+/// S2C packet tag: open config screen (1 byte).
+pub const S2C_OPEN_CONFIG: u8 = 2u8
+/// S2C packet tag: play XP capsule pickup sound (1 byte).
+pub const S2C_XP_PICKUP: u8 = 3u8
+
+/// Decoded client-to-server action.
+@derive(Copy, Eq)
+pub enum MaC2s {
+    /// Click a virtual slot in the caller's currently open container.
+    Click {
+        /// Screen ID expected by the client.
+        screen_id: u16
+        /// Virtual slot index.
+        vslot: i32
+        /// `ACT_*` action code.
+        act: u8
+        /// Action argument (hotbar slot or drop-all).
+        arg: u8
+    }
+    /// Close the caller's currently open container (refunding carried stack).
+    Close
+    /// Adjust held tinkerable AOE augment offset by `(-1..=1, -1..=1)`.
+    AoeOffset {
+        /// Horizontal delta (`-1, 0, 1`).
+        dh: i8
+        /// Vertical delta (`-1, 0, 1`).
+        dv: i8
+    }
+    /// Request updating server config (server enforces `perm_level >= 2`).
+    SaveConfig {
+        /// Validated config payload.
+        cfg: MaConfig
+    }
+}
+
+/// Encodes a `MaC2s` into `out`, returning byte length (`0` if buffer too small).
+pub fn encode_c2s(pkt: MaC2s, mut out: [u8]) -> u64 {
+    match pkt {
+        .Click { screen_id, vslot, act, arg } => {
+            if out.len() < 9u64 { return 0u64 }
+            out[0u64] = C2S_CLICK
+            wire.put_u16_le(mut out, 1u64, screen_id)
+            wire.put_i32_le(mut out, 3u64, vslot)
+            out[7u64] = act
+            out[8u64] = arg
+            9u64
+        },
+        .Close => {
+            if out.len() < 1u64 { return 0u64 }
+            out[0u64] = C2S_CLOSE
+            1u64
+        },
+        .AoeOffset { dh, dv } => {
+            if out.len() < 3u64 { return 0u64 }
+            out[0u64] = C2S_AOE_OFFSET
+            out[1u64] = (std.num.clamp(dh.to_i32(), -1i32, 1i32) + 1i32).to_u8()
+            out[2u64] = (std.num.clamp(dv.to_i32(), -1i32, 1i32) + 1i32).to_u8()
+            3u64
+        },
+        .SaveConfig { cfg } => {
+            if out.len() < 25u64 { return 0u64 }
+            out[0u64] = C2S_SAVE_CONFIG
+            let tmp: [u8; 24] = [0u8; 24]
+            if !config_encode(cfg, mut tmp) { return 0u64 }
+            let i: u64 = 0u64
+            while i < 24u64 {
+                out[1u64 + i] = tmp[i]
+                i += 1u64
+            }
+            25u64
+        },
+    }
+}
+
+/// Decodes and strictly validates a `MaC2s` packet (rejects wrong length or out-of-range fields).
+pub fn decode_c2s(src: [u8]) -> Option<MaC2s> {
+    if src.is_empty() || src.len() > 64u64 { return .None }
+    let tag: u8 = src[0u64]
+    if tag == C2S_CLICK {
+        if src.len() != 9u64 { return .None }
+        let sid: u16 = wire.get_u16_le(src, 1u64)
+        let vslot: i32 = wire.get_i32_le(src, 3u64)
+        let act: u8 = src[7u64]
+        let arg: u8 = src[8u64]
+        if sid < SCREEN_TINKERING || sid > SCREEN_ORE_INFUSER { return .None }
+        if act == ACT_NONE || act > ACT_PICKUP_MATCHING { return .None }
+        if act == ACT_HOTBAR_SWAP && arg > 8u8 { return .None }
+        if act == ACT_DROP && arg > 1u8 { return .None }
+        let ok_slot: bool = (vslot >= 0i32 && vslot < 16i32)
+            || vslot == VSLOT_UPGRADE
+            || vslot == VSLOT_ENCH_OUT
+            || (vslot >= VSLOT_PLAYER_BASE && vslot < VSLOT_PLAYER_BASE + 36i32)
+        if !ok_slot { return .None }
+        return .Some(.Click { screen_id: sid, vslot, act, arg })
+    }
+    if tag == C2S_CLOSE {
+        if src.len() != 1u64 { return .None }
+        return .Some(.Close)
+    }
+    if tag == C2S_AOE_OFFSET {
+        if src.len() != 3u64 { return .None }
+        if src[1u64] > 2u8 || src[2u64] > 2u8 { return .None }
+        let dh: i8 = (src[1u64].to_i32() - 1i32).to_i8()
+        let dv: i8 = (src[2u64].to_i32() - 1i32).to_i8()
+        if dh == 0i8 && dv == 0i8 { return .None }
+        return .Some(.AoeOffset { dh, dv })
+    }
+    if tag == C2S_SAVE_CONFIG {
+        if src.len() != 25u64 { return .None }
+        let .Some(cfg) = config_decode(src[1u64..25u64]) else { return .None }
+        return .Some(.SaveConfig { cfg })
+    }
+    .None
+}

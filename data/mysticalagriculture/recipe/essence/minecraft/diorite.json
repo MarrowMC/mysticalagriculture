@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    " Q ",
+    "EEE",
+    " E "
+  ],
+  "key": {
+    "E": "mysticalagriculture:stone_essence",
+    "Q": "mysticalagriculture:nether_quartz_essence"
+  },
+  "result": {
+    "id": "minecraft:diorite",
+    "count": 16
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "type": "marrow:custom_crafting",
+  "id": "mysticalagriculture:supremium_essence",
+  "category": "misc",
+  "pattern": [
+    " # ",
+    "#X#",
+    " # "
+  ],
+  "key": {
+    "#": "mysticalagriculture:imperium_essence",
+    "X": "#mysticalagriculture:infusion_crystals"
+  },
+  "result": {
+    "id": "mysticalagriculture:supremium_essence"
+  }
+}

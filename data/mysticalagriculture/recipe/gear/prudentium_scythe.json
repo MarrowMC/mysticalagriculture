@@ -1,0 +1,18 @@
+{
+  "type": "marrow:custom_crafting",
+  "id": "mysticalagriculture:gear/prudentium_scythe",
+  "category": "equipment",
+  "pattern": [
+    " G ",
+    "ISI",
+    " G "
+  ],
+  "key": {
+    "G": "mysticalagriculture:prudentium_gemstone",
+    "I": "mysticalagriculture:prudentium_ingot",
+    "S": "mysticalagriculture:inferium_scythe"
+  },
+  "result": {
+    "id": "mysticalagriculture:prudentium_scythe"
+  }
+}

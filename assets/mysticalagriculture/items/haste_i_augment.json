@@ -1,0 +1,16 @@
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "mysticalagriculture:item/haste_i_augment",
+    "tints": [
+      {
+        "type": "minecraft:constant",
+        "value": -4541622
+      },
+      {
+        "type": "minecraft:constant",
+        "value": -8357581
+      }
+    ]
+  }
+}

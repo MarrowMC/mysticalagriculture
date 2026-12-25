@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "RC ",
+    "SD ",
+    "   "
+  ],
+  "key": {
+    "R": "mysticalagriculture:blank_record",
+    "C": "mysticalagriculture:ghast_essence",
+    "S": "mysticalagriculture:nether_essence",
+    "D": "#c:dyes/white"
+  },
+  "result": {
+    "id": "minecraft:music_disc_tears"
+  }
+}

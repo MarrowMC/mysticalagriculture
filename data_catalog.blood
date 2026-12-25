@@ -1,0 +1,488 @@
+namespace mysticalagriculture
+
+// Generated-from-upstream static tables for Mystical Agriculture 26.1.2-9.0.12
+// (136 crops, 55 augments, 23 mob soul types, and entity-to-soul mappings).
+// Clean-room Blood data definitions; no runtime file I/O.
+
+/// Augment kind discriminant constants (26 upstream augment classes).
+pub const AUG_NONE: u8 = 0u8
+/// Absorption I-V (armor, 9600-tick cooldown).
+pub const AUG_ABSORPTION: u8 = 1u8
+/// Luck I-III (armor).
+pub const AUG_LUCK: u8 = 2u8
+/// Health Boost I-V (armor, +4 * amp max health).
+pub const AUG_HEALTH_BOOST: u8 = 3u8
+/// Pathing AOE I-IV (shovel).
+pub const AUG_PATHING_AOE: u8 = 4u8
+/// Nausea Resistance (helmet).
+pub const AUG_NAUSEA_RES: u8 = 5u8
+/// Night Vision (helmet).
+pub const AUG_NIGHT_VISION: u8 = 6u8
+/// Water Breathing (helmet).
+pub const AUG_WATER_BREATHING: u8 = 7u8
+/// Jump Boost I-III (boots).
+pub const AUG_JUMP_BOOST: u8 = 8u8
+/// Speed I-III (leggings).
+pub const AUG_SPEED: u8 = 9u8
+/// Mining AOE I-IV (pickaxe, axe, shovel).
+pub const AUG_MINING_AOE: u8 = 10u8
+/// Tilling AOE I-IV (hoe).
+pub const AUG_TILLING_AOE: u8 = 11u8
+/// Blindness Resistance (helmet).
+pub const AUG_BLINDNESS_RES: u8 = 12u8
+/// Fire Resistance (armor).
+pub const AUG_FIRE_RES: u8 = 13u8
+/// Step Assist (leggings, boots, +1.0 step height when not sneaking).
+pub const AUG_STEP_ASSIST: u8 = 14u8
+/// Strength I-III (sword, +5 * amp attack damage).
+pub const AUG_STRENGTH: u8 = 15u8
+/// Haste I-III (chestplate).
+pub const AUG_HASTE: u8 = 16u8
+/// No Fall Damage (boots).
+pub const AUG_NO_FALL: u8 = 17u8
+/// Slow Falling (boots).
+pub const AUG_SLOW_FALLING: u8 = 18u8
+/// Attack AOE I-III (sword).
+pub const AUG_ATTACK_AOE: u8 = 19u8
+/// Weakness Resistance (chestplate).
+pub const AUG_WEAKNESS_RES: u8 = 20u8
+/// Slowness Resistance (leggings).
+pub const AUG_SLOWNESS_RES: u8 = 21u8
+/// Poison Resistance (armor).
+pub const AUG_POISON_RES: u8 = 22u8
+/// Mining Fatigue Resistance (armor).
+pub const AUG_MINING_FATIGUE_RES: u8 = 23u8
+/// Hunger Resistance (helmet).
+pub const AUG_HUNGER_RES: u8 = 24u8
+/// Wither Resistance (armor).
+pub const AUG_WITHER_RES: u8 = 25u8
+/// Creative Flight (chestplate).
+pub const AUG_FLIGHT: u8 = 26u8
+
+/// Crop crafting-material kind: exact item ID.
+pub const MAT_ITEM: u8 = 0u8
+/// Crop crafting-material kind: item tag ID.
+pub const MAT_TAG: u8 = 1u8
+/// Crop crafting-material kind: full soul jar of `mat_soul_idx`.
+pub const MAT_SOUL_JAR: u8 = 2u8
+/// Crop crafting-material kind: full experience capsule (1200 XP).
+pub const MAT_XP_CAPSULE: u8 = 3u8
+
+/// Static metadata for one of the 136 Mystical Agriculture crops.
+pub struct CropSpec {
+    /// Short crop identifier (e.g. `"iron"`).
+    pub id: str
+    /// English display name (e.g. `"Iron"`).
+    pub display: str
+    /// Block ID hash of `mysticalagriculture:<id>_crop`.
+    pub crop_hash: u64
+    /// Item ID hash of `mysticalagriculture:<id>_seeds`.
+    pub seed_hash: u64
+    /// Item ID hash of `mysticalagriculture:<id>_essence`.
+    pub essence_hash: u64
+    /// Tier ordinal (`0` elemental, `1..=5` tiers 1..5).
+    pub tier: u8
+    /// Effective numeric tier value (`1..=5`, elemental is `1`).
+    pub tier_val: u8
+    /// Whether this is a mob crop (uses `soulium_seed_base`).
+    pub is_mob: bool
+    /// Whether this crop is always enabled in standalone vanilla.
+    pub core_vanilla: bool
+    /// Material kind (`MAT_*`).
+    pub mat_kind: u8
+    /// Material item or tag hash (0 for soul jar / xp capsule).
+    pub mat_hash: u64
+    /// Soul type index (`0..23`) when `mat_kind == MAT_SOUL_JAR`, else `255`.
+    pub mat_soul_idx: u8
+    /// Primary required mod ID when mod-gated (empty if none).
+    pub req_mod_a: str
+    /// Secondary optional required mod ID (empty if none).
+    pub req_mod_b: str
+    /// Runtime enabled flag (updated on `on_world_load`).
+    pub enabled: bool
+}
+
+/// Static metadata for one of the 55 Mystical Agriculture augments.
+pub struct AugmentSpec {
+    /// Short augment ID (e.g. `"flight"`).
+    pub id: str
+    /// English display name (e.g. `"Flight"`).
+    pub display: str
+    /// Item ID hash of `mysticalagriculture:<id>_augment`.
+    pub item_hash: u64
+    /// Augment kind (`AUG_*`).
+    pub kind: u8
+    /// Minimum tinkerable tier (`1..=5`).
+    pub tier: u8
+    /// Amplifier or AOE radius.
+    pub amp: u8
+    /// Bitmask of compatible `ATYPE_*` slots.
+    pub type_mask: u32
+    /// Primary 24-bit RGB tint color.
+    pub color_primary: u32
+    /// Secondary 24-bit RGB tint color.
+    pub color_secondary: u32
+}
+
+/// Static metadata for one of the 23 mob soul types.
+pub struct SoulTypeSpec {
+    /// Short soul type ID (e.g. `"zombie"`).
+    pub id: str
+    /// English display name (e.g. `"Zombie"`).
+    pub display: str
+    /// Canonical hash of `mysticalagriculture:<id>`.
+    pub id_hash: u64
+    /// Souls required to fill one Soul Jar, in milli-souls (`req * 1000`).
+    pub req_milli: u32
+    /// 24-bit RGB jar tint color.
+    pub color_rgb: u32
+    /// Whether this mob is passive for Soulium Dagger attunement.
+    pub passive: bool
+    /// Optional required mod ID (empty for vanilla mobs).
+    pub req_mod: str
+}
+
+/// Entity type hash to `SoulTypeSpec` index mapping.
+@derive(Copy, Eq)
+pub struct SoulEntityMap {
+    /// Canonical entity type hash.
+    pub entity_hash: u64
+    /// Index into `soul_types` (`0..23`).
+    pub soul_idx: u8
+}
+
+priv fn mk_crop(
+    id: str, display: str, tier: u8, is_mob: bool, core_vanilla: bool,
+    mat_kind: u8, mat_hash: u64, mat_soul_idx: u8, req_a: str, req_b: str,
+) -> CropSpec {
+    let crop_p: str = "${id}_crop"
+    let seed_p: str = "${id}_seeds"
+    let ess_p: str = "${id}_essence"
+    let tv: u8 = if tier == 0u8 { 1u8 } else { tier }
+    CropSpec {
+        id: id.clone()
+        display: display.clone()
+        crop_hash: ma_hash(crop_p)
+        seed_hash: ma_hash(seed_p)
+        essence_hash: ma_hash(ess_p)
+        tier
+        tier_val: tv
+        is_mob
+        core_vanilla
+        mat_kind
+        mat_hash
+        mat_soul_idx
+        req_mod_a: req_a.clone()
+        req_mod_b: req_b.clone()
+        enabled: core_vanilla
+    }
+}
+
+priv fn mk_aug(id: str, display: str, kind: u8, tier: u8, amp: u8, type_mask: u32, c0: u32, c1: u32) -> AugmentSpec {
+    let p: str = "${id}_augment"
+    AugmentSpec {
+        id: id.clone()
+        display: display.clone()
+        item_hash: ma_hash(p)
+        kind
+        tier
+        amp
+        type_mask
+        color_primary: c0
+        color_secondary: c1
+    }
+}
+
+priv fn mk_soul(id: str, display: str, req: u32, color_rgb: u32, passive: bool, req_mod: str) -> SoulTypeSpec {
+    SoulTypeSpec {
+        id: id.clone()
+        display: display.clone()
+        id_hash: ma_hash(id)
+        req_milli: req * 1000u32
+        color_rgb
+        passive
+        req_mod: req_mod.clone()
+    }
+}
+
+priv fn push_crops_0(mut v: Vec<CropSpec>) {
+    v.push(mk_crop("air", "Air", 0u8, false, true, MAT_ITEM, ma_hash("air_agglomeratio"), 255u8, "", ""))
+    v.push(mk_crop("earth", "Earth", 0u8, false, true, MAT_ITEM, ma_hash("earth_agglomeratio"), 255u8, "", ""))
+    v.push(mk_crop("water", "Water", 0u8, false, true, MAT_ITEM, ma_hash("water_agglomeratio"), 255u8, "", ""))
+    v.push(mk_crop("fire", "Fire", 0u8, false, true, MAT_ITEM, ma_hash("fire_agglomeratio"), 255u8, "", ""))
+    v.push(mk_crop("inferium", "Inferium", 1u8, false, true, MAT_ITEM, ma_hash("inferium_essence"), 255u8, "", ""))
+    v.push(mk_crop("stone", "Stone", 1u8, false, true, MAT_ITEM, mc_hash("stone"), 255u8, "", ""))
+    v.push(mk_crop("dirt", "Dirt", 1u8, false, true, MAT_ITEM, mc_hash("dirt"), 255u8, "", ""))
+    v.push(mk_crop("wood", "Wood", 1u8, false, true, MAT_TAG, mc_hash("logs"), 255u8, "", ""))
+    v.push(mk_crop("ice", "Ice", 1u8, false, true, MAT_ITEM, mc_hash("ice"), 255u8, "", ""))
+    v.push(mk_crop("deepslate", "Deepslate", 1u8, false, true, MAT_ITEM, mc_hash("deepslate"), 255u8, "", ""))
+    v.push(mk_crop("nature", "Nature", 2u8, false, true, MAT_ITEM, ma_hash("nature_agglomeratio"), 255u8, "", ""))
+    v.push(mk_crop("dye", "Dye", 2u8, false, true, MAT_ITEM, ma_hash("dye_agglomeratio"), 255u8, "", ""))
+    v.push(mk_crop("nether", "Nether", 2u8, false, true, MAT_ITEM, ma_hash("nether_agglomeratio"), 255u8, "", ""))
+    v.push(mk_crop("coal", "Coal", 2u8, false, true, MAT_ITEM, mc_hash("coal"), 255u8, "", ""))
+    v.push(mk_crop("coral", "Coral", 2u8, false, true, MAT_ITEM, ma_hash("coral_agglomeratio"), 255u8, "", ""))
+    v.push(mk_crop("honey", "Honey", 2u8, false, true, MAT_ITEM, ma_hash("honey_agglomeratio"), 255u8, "", ""))
+    v.push(mk_crop("amethyst", "Amethyst", 2u8, false, true, MAT_ITEM, mc_hash("amethyst_shard"), 255u8, "", ""))
+    v.push(mk_crop("pig", "Pig", 2u8, true, true, MAT_SOUL_JAR, 0u64, 0u8, "", ""))
+    v.push(mk_crop("chicken", "Chicken", 2u8, true, true, MAT_SOUL_JAR, 0u64, 1u8, "", ""))
+    v.push(mk_crop("cow", "Cow", 2u8, true, true, MAT_SOUL_JAR, 0u64, 2u8, "", ""))
+    v.push(mk_crop("sheep", "Sheep", 2u8, true, true, MAT_SOUL_JAR, 0u64, 3u8, "", ""))
+    v.push(mk_crop("squid", "Squid", 2u8, true, true, MAT_SOUL_JAR, 0u64, 4u8, "", ""))
+    v.push(mk_crop("fish", "Fish", 2u8, true, true, MAT_SOUL_JAR, 0u64, 5u8, "", ""))
+    v.push(mk_crop("slime", "Slime", 2u8, true, true, MAT_SOUL_JAR, 0u64, 6u8, "", ""))
+    v.push(mk_crop("turtle", "Turtle", 2u8, true, true, MAT_SOUL_JAR, 0u64, 7u8, "", ""))
+    v.push(mk_crop("armadillo", "Armadillo", 2u8, true, true, MAT_SOUL_JAR, 0u64, 8u8, "", ""))
+    v.push(mk_crop("iron", "Iron", 3u8, false, true, MAT_TAG, content.id_hash("c", "ingots/iron"), 255u8, "", ""))
+    v.push(mk_crop("copper", "Copper", 3u8, false, true, MAT_ITEM, mc_hash("copper_ingot"), 255u8, "", ""))
+    v.push(mk_crop("nether_quartz", "Nether Quartz", 3u8, false, true, MAT_TAG, content.id_hash("c", "gems/quartz"), 255u8, "", ""))
+    v.push(mk_crop("glowstone", "Glowstone", 3u8, false, true, MAT_TAG, content.id_hash("c", "dusts/glowstone"), 255u8, "", ""))
+    v.push(mk_crop("redstone", "Redstone", 3u8, false, true, MAT_TAG, content.id_hash("c", "dusts/redstone"), 255u8, "", ""))
+    v.push(mk_crop("obsidian", "Obsidian", 3u8, false, true, MAT_ITEM, mc_hash("obsidian"), 255u8, "", ""))
+    v.push(mk_crop("prismarine", "Prismarine", 3u8, false, true, MAT_ITEM, ma_hash("prismarine_agglomeratio"), 255u8, "", ""))
+    v.push(mk_crop("sculk", "Sculk", 3u8, false, true, MAT_ITEM, mc_hash("sculk"), 255u8, "", ""))
+    v.push(mk_crop("zombie", "Zombie", 3u8, true, true, MAT_SOUL_JAR, 0u64, 9u8, "", ""))
+    v.push(mk_crop("skeleton", "Skeleton", 3u8, true, true, MAT_SOUL_JAR, 0u64, 10u8, "", ""))
+    v.push(mk_crop("creeper", "Creeper", 3u8, true, true, MAT_SOUL_JAR, 0u64, 11u8, "", ""))
+    v.push(mk_crop("spider", "Spider", 3u8, true, true, MAT_SOUL_JAR, 0u64, 12u8, "", ""))
+    v.push(mk_crop("phantom", "Phantom", 3u8, true, true, MAT_SOUL_JAR, 0u64, 13u8, "", ""))
+    v.push(mk_crop("rabbit", "Rabbit", 3u8, true, true, MAT_SOUL_JAR, 0u64, 14u8, "", ""))
+    v.push(mk_crop("gold", "Gold", 4u8, false, true, MAT_TAG, content.id_hash("c", "ingots/gold"), 255u8, "", ""))
+    v.push(mk_crop("lapis_lazuli", "Lapis Lazuli", 4u8, false, true, MAT_TAG, content.id_hash("c", "gems/lapis"), 255u8, "", ""))
+    v.push(mk_crop("end", "End", 4u8, false, true, MAT_ITEM, ma_hash("end_agglomeratio"), 255u8, "", ""))
+    v.push(mk_crop("experience", "Experience", 4u8, false, true, MAT_XP_CAPSULE, 0u64, 255u8, "", ""))
+    v.push(mk_crop("breeze", "Breeze", 4u8, true, true, MAT_SOUL_JAR, 0u64, 15u8, "", ""))
+    v.push(mk_crop("blaze", "Blaze", 4u8, true, true, MAT_SOUL_JAR, 0u64, 16u8, "", ""))
+}
+
+priv fn push_crops_1(mut v: Vec<CropSpec>) {
+    v.push(mk_crop("ghast", "Ghast", 4u8, true, true, MAT_SOUL_JAR, 0u64, 17u8, "", ""))
+    v.push(mk_crop("enderman", "Enderman", 4u8, true, true, MAT_SOUL_JAR, 0u64, 18u8, "", ""))
+    v.push(mk_crop("diamond", "Diamond", 5u8, false, true, MAT_TAG, content.id_hash("c", "gems/diamond"), 255u8, "", ""))
+    v.push(mk_crop("emerald", "Emerald", 5u8, false, true, MAT_TAG, content.id_hash("c", "gems/emerald"), 255u8, "", ""))
+    v.push(mk_crop("netherite", "Netherite", 5u8, false, true, MAT_ITEM, mc_hash("netherite_ingot"), 255u8, "", ""))
+    v.push(mk_crop("wither_skeleton", "Wither Skeleton", 5u8, true, true, MAT_SOUL_JAR, 0u64, 19u8, "", ""))
+    v.push(mk_crop("rubber", "Rubber", 2u8, false, false, MAT_TAG, content.id_hash("c", "rubber"), 255u8, "", ""))
+    v.push(mk_crop("silicon", "Silicon", 2u8, false, false, MAT_TAG, content.id_hash("c", "silicon"), 255u8, "", ""))
+    v.push(mk_crop("sulfur", "Sulfur", 2u8, false, false, MAT_TAG, content.id_hash("c", "dusts/sulfur"), 255u8, "", ""))
+    v.push(mk_crop("aluminum", "Aluminum", 2u8, false, false, MAT_TAG, content.id_hash("c", "ingots/aluminum"), 255u8, "", ""))
+    v.push(mk_crop("saltpeter", "Saltpeter", 2u8, false, false, MAT_TAG, ma_hash("material/saltpeter"), 255u8, "", ""))
+    v.push(mk_crop("tin", "Tin", 3u8, false, false, MAT_TAG, content.id_hash("c", "ingots/tin"), 255u8, "", ""))
+    v.push(mk_crop("bronze", "Bronze", 3u8, false, false, MAT_TAG, content.id_hash("c", "ingots/bronze"), 255u8, "", ""))
+    v.push(mk_crop("zinc", "Zinc", 3u8, false, false, MAT_TAG, content.id_hash("c", "ingots/zinc"), 255u8, "", ""))
+    v.push(mk_crop("brass", "Brass", 3u8, false, false, MAT_TAG, content.id_hash("c", "ingots/brass"), 255u8, "", ""))
+    v.push(mk_crop("silver", "Silver", 3u8, false, false, MAT_TAG, content.id_hash("c", "ingots/silver"), 255u8, "", ""))
+    v.push(mk_crop("lead", "Lead", 3u8, false, false, MAT_TAG, content.id_hash("c", "ingots/lead"), 255u8, "", ""))
+    v.push(mk_crop("graphite", "Graphite", 3u8, false, false, MAT_TAG, content.id_hash("c", "ingots/graphite"), 255u8, "", ""))
+    v.push(mk_crop("steel", "Steel", 4u8, false, false, MAT_TAG, content.id_hash("c", "ingots/steel"), 255u8, "", ""))
+    v.push(mk_crop("nickel", "Nickel", 4u8, false, false, MAT_TAG, content.id_hash("c", "ingots/nickel"), 255u8, "", ""))
+    v.push(mk_crop("constantan", "Constantan", 4u8, false, false, MAT_TAG, content.id_hash("c", "ingots/constantan"), 255u8, "", ""))
+    v.push(mk_crop("electrum", "Electrum", 4u8, false, false, MAT_TAG, content.id_hash("c", "ingots/electrum"), 255u8, "", ""))
+    v.push(mk_crop("invar", "Invar", 4u8, false, false, MAT_TAG, content.id_hash("c", "ingots/invar"), 255u8, "", ""))
+    v.push(mk_crop("uranium", "Uranium", 4u8, false, false, MAT_TAG, content.id_hash("c", "ingots/uranium"), 255u8, "", ""))
+    v.push(mk_crop("platinum", "Platinum", 5u8, false, false, MAT_TAG, content.id_hash("c", "ingots/platinum"), 255u8, "", ""))
+    v.push(mk_crop("iridium", "Iridium", 5u8, false, false, MAT_TAG, content.id_hash("c", "ingots/iridium"), 255u8, "", ""))
+    v.push(mk_crop("apatite", "Apatite", 2u8, false, false, MAT_TAG, content.id_hash("c", "gems/apatite"), 255u8, "", ""))
+    v.push(mk_crop("ruby", "Ruby", 4u8, false, false, MAT_TAG, content.id_hash("c", "gems/ruby"), 255u8, "", ""))
+    v.push(mk_crop("sapphire", "Sapphire", 4u8, false, false, MAT_TAG, content.id_hash("c", "gems/sapphire"), 255u8, "", ""))
+    v.push(mk_crop("peridot", "Peridot", 4u8, false, false, MAT_TAG, content.id_hash("c", "gems/peridot"), 255u8, "", ""))
+    v.push(mk_crop("soulium", "Soulium", 4u8, false, true, MAT_ITEM, ma_hash("soulium_dust"), 255u8, "", ""))
+    v.push(mk_crop("blizz", "Blizz", 3u8, true, false, MAT_SOUL_JAR, 0u64, 20u8, "thermal", ""))
+    v.push(mk_crop("blitz", "Blitz", 3u8, true, false, MAT_SOUL_JAR, 0u64, 21u8, "thermal", ""))
+    v.push(mk_crop("basalz", "Basalz", 3u8, true, false, MAT_SOUL_JAR, 0u64, 22u8, "thermal", ""))
+    v.push(mk_crop("signalum", "Signalum", 4u8, false, false, MAT_TAG, content.id_hash("c", "ingots/signalum"), 255u8, "thermal", ""))
+    v.push(mk_crop("lumium", "Lumium", 4u8, false, false, MAT_TAG, content.id_hash("c", "ingots/lumium"), 255u8, "thermal", ""))
+    v.push(mk_crop("enderium", "Enderium", 5u8, false, false, MAT_TAG, content.id_hash("c", "ingots/enderium"), 255u8, "thermal", ""))
+    v.push(mk_crop("flux_infused_ingot", "Flux-Infused Ingot", 4u8, false, false, MAT_ITEM, content.id_hash("redstone_arsenal", "flux_ingot"), 255u8, "redstone_arsenal", ""))
+    v.push(mk_crop("flux_infused_gem", "Flux-Infused Gem", 5u8, false, false, MAT_ITEM, content.id_hash("redstone_arsenal", "flux_gem"), 255u8, "redstone_arsenal", ""))
+    v.push(mk_crop("hop_graphite", "HOP Graphite", 4u8, false, false, MAT_TAG, content.id_hash("c", "ingots/hop_graphite"), 255u8, "immersiveengineering", ""))
+    v.push(mk_crop("amethyst_bronze", "Amethyst Bronze", 3u8, false, false, MAT_TAG, content.id_hash("c", "ingots/amethyst_bronze"), 255u8, "tconstruct", ""))
+    v.push(mk_crop("slimesteel", "Slimesteel", 3u8, false, false, MAT_TAG, content.id_hash("c", "ingots/slimesteel"), 255u8, "tconstruct", ""))
+    v.push(mk_crop("pig_iron", "Pig Iron", 3u8, false, false, MAT_TAG, content.id_hash("c", "ingots/pig_iron"), 255u8, "tconstruct", ""))
+    v.push(mk_crop("cobalt", "Cobalt", 4u8, false, false, MAT_TAG, content.id_hash("c", "ingots/cobalt"), 255u8, "tconstruct", ""))
+    v.push(mk_crop("rose_gold", "Rose Gold", 4u8, false, false, MAT_TAG, content.id_hash("c", "ingots/rose_gold"), 255u8, "tconstruct", ""))
+    v.push(mk_crop("manyullyn", "Manyullyn", 5u8, false, false, MAT_TAG, content.id_hash("c", "ingots/manyullyn"), 255u8, "tconstruct", ""))
+}
+
+priv fn push_crops_2(mut v: Vec<CropSpec>) {
+    v.push(mk_crop("queens_slime", "Queen's Slime", 5u8, false, false, MAT_TAG, content.id_hash("c", "ingots/queens_slime"), 255u8, "tconstruct", ""))
+    v.push(mk_crop("hepatizon", "Hepatizon", 5u8, false, false, MAT_TAG, content.id_hash("c", "ingots/hepatizon"), 255u8, "tconstruct", ""))
+    v.push(mk_crop("grains_of_infinity", "Grains of Infinity", 2u8, false, false, MAT_ITEM, content.id_hash("enderio", "grains_of_infinity"), 255u8, "enderio", ""))
+    v.push(mk_crop("copper_alloy", "Copper Alloy", 3u8, false, false, MAT_ITEM, content.id_hash("enderio", "copper_alloy_ingot"), 255u8, "enderio", ""))
+    v.push(mk_crop("redstone_alloy", "Redstone Alloy", 3u8, false, false, MAT_ITEM, content.id_hash("enderio", "redstone_alloy_ingot"), 255u8, "enderio", ""))
+    v.push(mk_crop("conductive_alloy", "Conductive Alloy", 3u8, false, false, MAT_ITEM, content.id_hash("enderio", "conductive_alloy_ingot"), 255u8, "enderio", ""))
+    v.push(mk_crop("soularium", "Soularium", 4u8, false, false, MAT_ITEM, content.id_hash("enderio", "soularium_ingot"), 255u8, "enderio", ""))
+    v.push(mk_crop("dark_steel", "Dark Steel", 4u8, false, false, MAT_ITEM, content.id_hash("enderio", "dark_steel_ingot"), 255u8, "enderio", ""))
+    v.push(mk_crop("pulsating_alloy", "Pulsating Alloy", 4u8, false, false, MAT_ITEM, content.id_hash("enderio", "pulsating_alloy_ingot"), 255u8, "enderio", ""))
+    v.push(mk_crop("energetic_alloy", "Energetic Alloy", 4u8, false, false, MAT_ITEM, content.id_hash("enderio", "energetic_alloy_ingot"), 255u8, "enderio", ""))
+    v.push(mk_crop("vibrant_alloy", "Vibrant Alloy", 5u8, false, false, MAT_ITEM, content.id_hash("enderio", "vibrant_alloy_ingot"), 255u8, "enderio", ""))
+    v.push(mk_crop("end_steel", "End Steel", 5u8, false, false, MAT_ITEM, content.id_hash("enderio", "end_steel_ingot"), 255u8, "enderio", ""))
+    v.push(mk_crop("mystical_flower", "Mystical Flower", 2u8, false, false, MAT_ITEM, ma_hash("mystical_flower_agglomeratio"), 255u8, "botania", ""))
+    v.push(mk_crop("manasteel", "Manasteel", 3u8, false, false, MAT_ITEM, content.id_hash("botania", "manasteel_ingot"), 255u8, "botania", ""))
+    v.push(mk_crop("elementium", "Elementium", 4u8, false, false, MAT_ITEM, content.id_hash("botania", "elementium_ingot"), 255u8, "botania", ""))
+    v.push(mk_crop("terrasteel", "Terrasteel", 5u8, false, false, MAT_ITEM, content.id_hash("botania", "terrasteel_ingot"), 255u8, "botania", ""))
+    v.push(mk_crop("osmium", "Osmium", 4u8, false, false, MAT_TAG, content.id_hash("c", "ingots/osmium"), 255u8, "mekanism", ""))
+    v.push(mk_crop("fluorite", "Fluorite", 4u8, false, false, MAT_TAG, content.id_hash("c", "gems/fluorite"), 255u8, "mekanism", ""))
+    v.push(mk_crop("refined_glowstone", "Refined Glowstone", 4u8, false, false, MAT_TAG, content.id_hash("c", "ingots/refined_glowstone"), 255u8, "mekanism", ""))
+    v.push(mk_crop("refined_obsidian", "Refined Obsidian", 4u8, false, false, MAT_TAG, content.id_hash("c", "ingots/refined_obsidian"), 255u8, "mekanism", ""))
+    v.push(mk_crop("marble", "Marble", 2u8, false, false, MAT_TAG, ma_hash("material/marble"), 255u8, "chisel", "astralsorcery"))
+    v.push(mk_crop("limestone", "Limestone", 2u8, false, false, MAT_TAG, ma_hash("material/limestone"), 255u8, "chisel", "create"))
+    v.push(mk_crop("basalt", "Basalt", 2u8, false, false, MAT_TAG, content.id_hash("chisel", "basalt"), 255u8, "chisel", ""))
+    v.push(mk_crop("steeleaf", "Steeleaf", 3u8, false, false, MAT_ITEM, content.id_hash("twilightforest", "steeleaf_ingot"), 255u8, "twilightforest", ""))
+    v.push(mk_crop("ironwood", "Ironwood", 3u8, false, false, MAT_ITEM, content.id_hash("twilightforest", "ironwood_ingot"), 255u8, "twilightforest", ""))
+    v.push(mk_crop("knightmetal", "Knightmetal", 4u8, false, false, MAT_ITEM, content.id_hash("twilightforest", "knightmetal_ingot"), 255u8, "twilightforest", ""))
+    v.push(mk_crop("fiery_ingot", "Fiery Ingot", 4u8, false, false, MAT_ITEM, content.id_hash("twilightforest", "fiery_ingot"), 255u8, "twilightforest", ""))
+    v.push(mk_crop("menril", "Menril", 2u8, false, false, MAT_ITEM, content.id_hash("integrateddynamics", "menril_berries"), 255u8, "integrateddynamics", ""))
+    v.push(mk_crop("aquamarine", "Aquamarine", 3u8, false, false, MAT_ITEM, content.id_hash("astralsorcery", "aquamarine"), 255u8, "astralsorcery", ""))
+    v.push(mk_crop("starmetal", "Starmetal", 4u8, false, false, MAT_ITEM, content.id_hash("astralsorcery", "starmetal_ingot"), 255u8, "astralsorcery", ""))
+    v.push(mk_crop("rock_crystal", "Rock Crystal", 5u8, false, false, MAT_ITEM, content.id_hash("astralsorcery", "rock_crystal"), 255u8, "astralsorcery", ""))
+    v.push(mk_crop("compressed_iron", "Compressed Iron", 4u8, false, false, MAT_TAG, content.id_hash("c", "ingots/compressed_iron"), 255u8, "pneumaticcraft", ""))
+    v.push(mk_crop("draconium", "Draconium", 5u8, false, false, MAT_TAG, content.id_hash("c", "ingots/draconium"), 255u8, "draconicevolution", ""))
+    v.push(mk_crop("yellorium", "Yellorium", 5u8, false, false, MAT_TAG, content.id_hash("c", "ingots/yellorium"), 255u8, "bigreactors", ""))
+    v.push(mk_crop("cyanite", "Cyanite", 5u8, false, false, MAT_TAG, content.id_hash("c", "ingots/cyanite"), 255u8, "bigreactors", ""))
+    v.push(mk_crop("sky_stone", "Sky Stone", 3u8, false, false, MAT_ITEM, content.id_hash("ae2", "sky_stone_block"), 255u8, "ae2", ""))
+    v.push(mk_crop("certus_quartz", "Certus Quartz", 3u8, false, false, MAT_TAG, content.id_hash("c", "gems/certus_quartz"), 255u8, "ae2", ""))
+    v.push(mk_crop("fluix", "Fluix", 4u8, false, false, MAT_TAG, content.id_hash("c", "gems/fluix"), 255u8, "ae2", ""))
+    v.push(mk_crop("quartz_enriched_iron", "Quartz Enriched Iron", 3u8, false, false, MAT_ITEM, content.id_hash("refinedstorage", "quartz_enriched_iron"), 255u8, "refinedstorage", ""))
+    v.push(mk_crop("energized_steel", "Energized Steel", 4u8, false, false, MAT_ITEM, content.id_hash("powah", "steel_energized"), 255u8, "powah", ""))
+    v.push(mk_crop("blazing_crystal", "Blazing Crystal", 4u8, false, false, MAT_ITEM, content.id_hash("powah", "crystal_blazing"), 255u8, "powah", ""))
+    v.push(mk_crop("niotic_crystal", "Niotic Crystal", 5u8, false, false, MAT_ITEM, content.id_hash("powah", "crystal_niotic"), 255u8, "powah", ""))
+    v.push(mk_crop("spirited_crystal", "Spirited Crystal", 5u8, false, false, MAT_ITEM, content.id_hash("powah", "crystal_spirited"), 255u8, "powah", ""))
+    v.push(mk_crop("uraninite", "Uraninite", 5u8, false, false, MAT_ITEM, content.id_hash("powah", "uraninite"), 255u8, "powah", ""))
+}
+
+/// Builds the complete 136-entry crop specification table.
+pub fn build_crop_specs() -> Vec<CropSpec> {
+    let v: Vec<CropSpec> = Vec.with_capacity<CropSpec>(136u64)
+    push_crops_0(mut v)
+    push_crops_1(mut v)
+    push_crops_2(mut v)
+    v
+}
+
+/// Builds the complete 55-entry augment specification table.
+pub fn build_augment_specs() -> Vec<AugmentSpec> {
+    let v: Vec<AugmentSpec> = Vec.with_capacity<AugmentSpec>(55u64)
+    v.push(mk_aug("absorption_i", "Absorption I", 1u8, 1u8, 0u8, 0x4u32, 0x9DA2A5u32, 0xA8BFC4u32))
+    v.push(mk_aug("luck_i", "Luck I", 2u8, 1u8, 0u8, 0x4u32, 0xBDDCB0u32, 0x85997Au32))
+    v.push(mk_aug("health_boost_i", "Health Boost I", 3u8, 1u8, 1u8, 0x4u32, 0xC6A5AAu32, 0x3B3030u32))
+    v.push(mk_aug("pathing_aoe_i", "Pathing AOE I", 4u8, 1u8, 1u8, 0x40u32, 0xAAA497u32, 0x858076u32))
+    v.push(mk_aug("nausea_resistance", "Nausea Resistance", 5u8, 1u8, 0u8, 0x10000u32, 0x66BF00u32, 0x1F8057u32))
+    v.push(mk_aug("night_vision", "Night Vision", 6u8, 2u8, 0u8, 0x10000u32, 0xEEE050u32, 0x2B1E74u32))
+    v.push(mk_aug("water_breathing", "Water Breathing", 7u8, 2u8, 0u8, 0x10000u32, 0xF2FFFFu32, 0x5AAFCFu32))
+    v.push(mk_aug("absorption_ii", "Absorption II", 1u8, 2u8, 1u8, 0x4u32, 0x959FA5u32, 0x8DBAC4u32))
+    v.push(mk_aug("jump_boost_i", "Jump Boost I", 8u8, 2u8, 0u8, 0x80000u32, 0xFAFAFAu32, 0x82A0ABu32))
+    v.push(mk_aug("health_boost_ii", "Health Boost II", 3u8, 2u8, 2u8, 0x4u32, 0xC6848Eu32, 0x3B2524u32))
+    v.push(mk_aug("speed_i", "Speed I", 9u8, 2u8, 1u8, 0x40000u32, 0xAD8987u32, 0x241918u32))
+    v.push(mk_aug("mining_aoe_i", "Mining AOE I", 10u8, 2u8, 1u8, 0xE0u32, 0xEEFFFBu32, 0x77BCBDu32))
+    v.push(mk_aug("tilling_aoe_i", "Tilling AOE I", 11u8, 2u8, 1u8, 0x100u32, 0xB9A494u32, 0x594E46u32))
+    v.push(mk_aug("pathing_aoe_ii", "Pathing AOE II", 4u8, 2u8, 2u8, 0x40u32, 0xAA9E84u32, 0x857B67u32))
+    v.push(mk_aug("blindness_resistance", "Blindness Resistance", 12u8, 2u8, 0u8, 0x10000u32, 0x500080u32, 0x270040u32))
+    v.push(mk_aug("absorption_iii", "Absorption III", 1u8, 3u8, 2u8, 0x4u32, 0x8E9BA5u32, 0x71B4C4u32))
+    v.push(mk_aug("luck_ii", "Luck II", 2u8, 3u8, 1u8, 0x4u32, 0x7EDC58u32, 0x5C993Du32))
+    v.push(mk_aug("fire_resistance", "Fire Resistance", 13u8, 3u8, 0u8, 0x4u32, 0xFFAA3Fu32, 0x623E4Eu32))
+    v.push(mk_aug("jump_boost_ii", "Jump Boost II", 8u8, 3u8, 1u8, 0x80000u32, 0xFAFAFAu32, 0x6E9AABu32))
+    v.push(mk_aug("step_assist", "Step Assist", 14u8, 3u8, 0u8, 0xC0000u32, 0xFC4F00u32, 0x602600u32))
+    v.push(mk_aug("health_boost_iii", "Health Boost III", 3u8, 3u8, 3u8, 0x4u32, 0xC66473u32, 0x3B1A19u32))
+    v.push(mk_aug("strength_i", "Strength I", 15u8, 3u8, 1u8, 0x10u32, 0xFFFEBCu32, 0xCCA769u32))
+    v.push(mk_aug("speed_ii", "Speed II", 9u8, 3u8, 2u8, 0x40000u32, 0xAD7673u32, 0x241311u32))
+    v.push(mk_aug("haste_i", "Haste I", 16u8, 3u8, 0u8, 0x20000u32, 0xBAB34Au32, 0x807933u32))
+    v.push(mk_aug("no_fall_damage", "No Fall Damage", 17u8, 3u8, 0u8, 0x80000u32, 0x0092F4u32, 0x004272u32))
+    v.push(mk_aug("slow_falling", "Slow Falling", 18u8, 3u8, 0u8, 0x80000u32, 0xFFEFD1u32, 0xA5957Au32))
+    v.push(mk_aug("mining_aoe_ii", "Mining AOE II", 10u8, 3u8, 2u8, 0xE0u32, 0xE6FFFAu32, 0x54BBBDu32))
+    v.push(mk_aug("attack_aoe_i", "Attack AOE I", 19u8, 3u8, 1u8, 0x10u32, 0xFF6666u32, 0x702D2Du32))
+    v.push(mk_aug("tilling_aoe_ii", "Tilling AOE II", 11u8, 3u8, 2u8, 0x100u32, 0xB99A81u32, 0x59483Cu32))
+    v.push(mk_aug("pathing_aoe_iii", "Pathing AOE III", 4u8, 3u8, 3u8, 0x40u32, 0xAA9970u32, 0x857558u32))
+    v.push(mk_aug("weakness_resistance", "Weakness Resistance", 20u8, 3u8, 0u8, 0x20000u32, 0xBF007Cu32, 0x800053u32))
+    v.push(mk_aug("slowness_resistance", "Slowness Resistance", 21u8, 3u8, 0u8, 0x40000u32, 0x333333u32, 0x111111u32))
+    v.push(mk_aug("absorption_iv", "Absorption IV", 1u8, 4u8, 3u8, 0x4u32, 0x8698A5u32, 0x56AFC4u32))
+    v.push(mk_aug("poison_resistance", "Poison Resistance", 22u8, 4u8, 0u8, 0x4u32, 0x76DB4Cu32, 0x364B15u32))
+    v.push(mk_aug("jump_boost_iii", "Jump Boost III", 8u8, 4u8, 2u8, 0x80000u32, 0xFAFAFAu32, 0x5995ABu32))
+    v.push(mk_aug("health_boost_iv", "Health Boost IV", 3u8, 4u8, 4u8, 0x4u32, 0xC64357u32, 0x3B0F0Du32))
+    v.push(mk_aug("strength_ii", "Strength II", 15u8, 4u8, 2u8, 0x10u32, 0xFFFDA6u32, 0xCC9A48u32))
+    v.push(mk_aug("speed_iii", "Speed III", 9u8, 4u8, 3u8, 0x40000u32, 0xAD6460u32, 0x240E0Bu32))
+    v.push(mk_aug("haste_ii", "Haste II", 16u8, 4u8, 1u8, 0x20000u32, 0xBAB125u32, 0x80771Au32))
+    v.push(mk_aug("mining_aoe_iii", "Mining AOE III", 10u8, 4u8, 3u8, 0xE0u32, 0xDDFFF8u32, 0x31BBBDu32))
+    v.push(mk_aug("attack_aoe_ii", "Attack AOE II", 19u8, 4u8, 2u8, 0x10u32, 0xFF3333u32, 0x701616u32))
+    v.push(mk_aug("tilling_aoe_iii", "Tilling AOE III", 11u8, 4u8, 3u8, 0x100u32, 0xB98F6Fu32, 0x594333u32))
+    v.push(mk_aug("pathing_aoe_iv", "Pathing AOE IV", 4u8, 4u8, 4u8, 0x40u32, 0xAA935Du32, 0x857049u32))
+    v.push(mk_aug("mining_fatigue_resistance", "Mining Fatigue Resistance", 23u8, 4u8, 0u8, 0x4u32, 0xADB4E4u32, 0x101534u32))
+    v.push(mk_aug("hunger_resistance", "Hunger Resistance", 24u8, 4u8, 0u8, 0x10000u32, 0x6C8000u32, 0x364000u32))
+    v.push(mk_aug("absorption_v", "Absorption V", 1u8, 5u8, 4u8, 0x4u32, 0x7E95A5u32, 0x3AAAC4u32))
+    v.push(mk_aug("luck_iii", "Luck III", 2u8, 5u8, 2u8, 0x4u32, 0x3FDC00u32, 0x339900u32))
+    v.push(mk_aug("wither_resistance", "Wither Resistance", 25u8, 5u8, 0u8, 0x4u32, 0x764857u32, 0x1A1616u32))
+    v.push(mk_aug("health_boost_v", "Health Boost V", 3u8, 5u8, 5u8, 0x4u32, 0xC6223Bu32, 0x3B0402u32))
+    v.push(mk_aug("strength_iii", "Strength III", 15u8, 5u8, 4u8, 0x10u32, 0xFFFD90u32, 0xCC8E27u32))
+    v.push(mk_aug("haste_iii", "Haste III", 16u8, 5u8, 2u8, 0x20000u32, 0xBAAF00u32, 0x807500u32))
+    v.push(mk_aug("flight", "Flight", 26u8, 5u8, 0u8, 0x20000u32, 0xCBD6D6u32, 0x556B6Bu32))
+    v.push(mk_aug("mining_aoe_iv", "Mining AOE IV", 10u8, 5u8, 4u8, 0xE0u32, 0xD5FFF6u32, 0x0EBABDu32))
+    v.push(mk_aug("attack_aoe_iii", "Attack AOE III", 19u8, 5u8, 3u8, 0x10u32, 0xFF0000u32, 0x700000u32))
+    v.push(mk_aug("tilling_aoe_iv", "Tilling AOE IV", 11u8, 5u8, 4u8, 0x100u32, 0xB9855Cu32, 0x593D29u32))
+    v
+}
+
+/// Builds the complete 23-entry mob soul type table.
+pub fn build_soul_type_specs() -> Vec<SoulTypeSpec> {
+    let v: Vec<SoulTypeSpec> = Vec.with_capacity<SoulTypeSpec>(23u64)
+    v.push(mk_soul("pig", "Pig", 8u32, 0xF0A5A2u32, true, ""))
+    v.push(mk_soul("chicken", "Chicken", 8u32, 0xA1A1A1u32, true, ""))
+    v.push(mk_soul("cow", "Cow", 8u32, 0x443626u32, true, ""))
+    v.push(mk_soul("sheep", "Sheep", 8u32, 0xE7E7E7u32, true, ""))
+    v.push(mk_soul("squid", "Squid", 6u32, 0x223B4Du32, true, ""))
+    v.push(mk_soul("fish", "Fish", 6u32, 0xC1A76Au32, true, ""))
+    v.push(mk_soul("slime", "Slime", 12u32, 0x51A03Eu32, false, ""))
+    v.push(mk_soul("turtle", "Turtle", 6u32, 0x00AFAFu32, true, ""))
+    v.push(mk_soul("armadillo", "Armadillo", 6u32, 0xB67B76u32, true, ""))
+    v.push(mk_soul("zombie", "Zombie", 10u32, 0x799C65u32, false, ""))
+    v.push(mk_soul("skeleton", "Skeleton", 10u32, 0xC1C1C1u32, false, ""))
+    v.push(mk_soul("creeper", "Creeper", 10u32, 0x0DA70Bu32, false, ""))
+    v.push(mk_soul("spider", "Spider", 10u32, 0x342D27u32, false, ""))
+    v.push(mk_soul("phantom", "Phantom", 6u32, 0x374377u32, false, ""))
+    v.push(mk_soul("rabbit", "Rabbit", 6u32, 0x995F40u32, true, ""))
+    v.push(mk_soul("breeze", "Breeze", 4u32, 0x7982C7u32, false, ""))
+    v.push(mk_soul("blaze", "Blaze", 10u32, 0xF6B201u32, false, ""))
+    v.push(mk_soul("ghast", "Ghast", 4u32, 0xF9F9F9u32, false, ""))
+    v.push(mk_soul("enderman", "Enderman", 8u32, 0x161616u32, false, ""))
+    v.push(mk_soul("wither_skeleton", "Wither Skeleton", 8u32, 0x141414u32, false, ""))
+    v.push(mk_soul("blizz", "Blizz", 6u32, 0x7BD4FFu32, false, "thermal"))
+    v.push(mk_soul("blitz", "Blitz", 6u32, 0xECFEFCu32, false, "thermal"))
+    v.push(mk_soul("basalz", "Basalz", 6u32, 0x363840u32, false, "thermal"))
+    v
+}
+
+/// Builds the entity-type-hash to mob-soul-type index mapping.
+pub fn build_soul_entity_map() -> Vec<SoulEntityMap> {
+    let v: Vec<SoulEntityMap> = Vec.with_capacity<SoulEntityMap>(32u64)
+    v.push(SoulEntityMap { entity_hash: mc_hash("pig"), soul_idx: 0u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("chicken"), soul_idx: 1u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("cow"), soul_idx: 2u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("sheep"), soul_idx: 3u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("squid"), soul_idx: 4u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("cod"), soul_idx: 5u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("salmon"), soul_idx: 5u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("tropical_fish"), soul_idx: 5u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("pufferfish"), soul_idx: 5u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("slime"), soul_idx: 6u8 })
+    v.push(SoulEntityMap { entity_hash: content.id_hash("tconstruct", "earth_slime"), soul_idx: 6u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("turtle"), soul_idx: 7u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("armadillo"), soul_idx: 8u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("zombie"), soul_idx: 9u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("zombie_villager"), soul_idx: 9u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("husk"), soul_idx: 9u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("drowned"), soul_idx: 9u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("skeleton"), soul_idx: 10u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("stray"), soul_idx: 10u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("creeper"), soul_idx: 11u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("spider"), soul_idx: 12u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("cave_spider"), soul_idx: 12u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("phantom"), soul_idx: 13u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("rabbit"), soul_idx: 14u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("breeze"), soul_idx: 15u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("blaze"), soul_idx: 16u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("ghast"), soul_idx: 17u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("enderman"), soul_idx: 18u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("wither_skeleton"), soul_idx: 19u8 })
+    v.push(SoulEntityMap { entity_hash: content.id_hash("thermal", "blizz"), soul_idx: 20u8 })
+    v.push(SoulEntityMap { entity_hash: content.id_hash("thermal", "blitz"), soul_idx: 21u8 })
+    v.push(SoulEntityMap { entity_hash: content.id_hash("thermal", "basalz"), soul_idx: 22u8 })
+    v
+}

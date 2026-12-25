@@ -1,0 +1,18 @@
+{
+  "type": "marrow:custom_crafting",
+  "id": "mysticalagriculture:gear/inferium_shears",
+  "category": "equipment",
+  "pattern": [
+    " G ",
+    "ISI",
+    " G "
+  ],
+  "key": {
+    "G": "mysticalagriculture:inferium_gemstone",
+    "I": "mysticalagriculture:inferium_ingot",
+    "S": "minecraft:shears"
+  },
+  "result": {
+    "id": "mysticalagriculture:inferium_shears"
+  }
+}

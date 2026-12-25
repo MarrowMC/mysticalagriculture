@@ -1,0 +1,17 @@
+{
+  "type": "marrow:custom_crafting",
+  "id": "mysticalagriculture:tertium_essence",
+  "category": "misc",
+  "pattern": [
+    " # ",
+    "#X#",
+    " # "
+  ],
+  "key": {
+    "#": "mysticalagriculture:prudentium_essence",
+    "X": "#mysticalagriculture:infusion_crystals"
+  },
+  "result": {
+    "id": "mysticalagriculture:tertium_essence"
+  }
+}

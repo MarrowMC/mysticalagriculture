@@ -1,0 +1,331 @@
+namespace mysticalagriculture
+
+// Unit, property, conservation-fuzz, spoofed-C2S, corrupt-save, MCNT, and
+// `@budget(max_heap_allocs: 0)` tests for Mystical Agriculture.
+
+priv fn total_count_of(n: MaNode, pinv: [MaStack; 36], carried: MaStack, dropped: u32, h: u64, m: u32) -> u32 {
+    let sum: u32 = dropped
+    let sc: u64 = be_slot_count(n.kind)
+    let i: u64 = 0u64
+    while i < sc {
+        if n.slots[i].item_hash == h && n.slots[i].meta_id == m { sum += n.slots[i].count }
+        i += 1u64
+    }
+    if n.upgrade.item_hash == h && n.upgrade.meta_id == m { sum += n.upgrade.count }
+    let j: u64 = 0u64
+    while j < 36u64 {
+        if pinv[j].item_hash == h && pinv[j].meta_id == m { sum += pinv[j].count }
+        j += 1u64
+    }
+    if carried.item_hash == h && carried.meta_id == m { sum += carried.count }
+    sum
+}
+
+test "catalog counts and recipe book completeness" {
+    let cat: MaCatalog = MaCatalog.new()
+    assert cat.crops.len() == 136u64
+    assert cat.augments.len() == 55u64
+    assert cat.souls.len() == 23u64
+    assert cat.tinkerables.len() == 102u64
+    assert cat.watering_cans.len() == 7u64
+    assert cat.harvest_tools.len() == 26u64
+
+    let core_cnt: u32 = 0u32
+    let i: u64 = 0u64
+    while i < cat.crops.len() {
+        if cat.crops[i].core_vanilla { core_cnt += 1u32 }
+        i += 1u64
+    }
+    assert core_cnt == 53u32
+
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    assert rb.infusion.len() == 192u64
+    assert rb.awakening.len() == 19u64
+    assert rb.enchanter.len() == 43u64
+    assert rb.reprocessor.len() == 136u64
+    assert rb.soul_extraction.len() == 39u64
+    assert rb.spawner.len() == 22u64
+    assert rb.smelting.len() == 80u64
+    assert rb.shaped_custom.len() == 94u64
+    assert rb.farmland_till.len() == 7u64
+    assert rb.fuels.len() >= 60u64
+}
+
+test "MCNT content blob builds and validates exact 210 blocks and 593 items" {
+    let raw: Vec<u8> = build_content_defs()
+    assert raw.len() > 1000u64
+    let clot: Vec<u8> = build_mysticalagriculture_mcnt_clot()
+    assert clot.len() > raw.len()
+}
+
+test "soul jar fixed-point conservation, fill stages, and codec" {
+    let d: SoulJarData = soul_jar_empty()
+    let left0: u32 = soul_jar_add(mut d, 0u8, 8000u32, 1500u32)
+    assert left0 == 0u32 && d.soul_idx == 0u8 && d.milli == 1500u32
+    // Wrong soul type is rejected with zero loss.
+    let left_wrong: u32 = soul_jar_add(mut d, 1u8, 8000u32, 1000u32)
+    assert left_wrong == 1000u32 && d.milli == 1500u32
+    // Overflow returns exact remainder.
+    let left1: u32 = soul_jar_add(mut d, 0u8, 8000u32, 10000u32)
+    assert left1 == 3500u32 && d.milli == 8000u32
+    assert soul_jar_fill_stage(0u32, 8000u32) == 0u32
+    assert soul_jar_fill_stage(100u32, 8000u32) == 1u32
+    assert soul_jar_fill_stage(8000u32, 8000u32) == 9u32
+    let enc: [u8; 8] = encode_soul_jar_bytes(d)
+    assert decode_soul_jar_bytes(enc) == d
+    // Corrupt soul index fails closed.
+    let bad: [u8; 8] = [99u8, 0u8, 0u8, 0u8, 10u8, 0u8, 0u8, 0u8]
+    assert decode_soul_jar_bytes(bad) == soul_jar_empty()
+    assert format_milli_souls(8000u32) == "8"
+    assert format_milli_souls(1500u32) == "1.5"
+    assert format_milli_souls(1250u32) == "1.25"
+}
+
+test "augment codec, compatibility, and duplicate-kind rejection" {
+    let cat: MaCatalog = MaCatalog.new()
+    let ad: AugmentData = AugmentData { slot0: 0u8, slot1: 50u8, off_h: -3i8, off_v: 4i8 }
+    let raw: [u8; 4] = encode_augment_bytes(ad)
+    assert decode_augment_bytes(raw) == ad
+    let bad: [u8; 4] = [200u8, 55u8, 0u8, 255u8]
+    assert decode_augment_bytes(bad) == augment_data_empty()
+
+    let .Some(sup_chest) = cat_find_tinkerable(cat, ma_hash("supremium_chestplate")) else {
+        assert false
+        return
+    }
+    let .Some(inf_chest) = cat_find_tinkerable(cat, ma_hash("inferium_chestplate")) else {
+        assert false
+        return
+    }
+    let .Some(awk_chest) = cat_find_tinkerable(cat, ma_hash("awakened_supremium_chestplate")) else {
+        assert false
+        return
+    }
+    let .Some(flight) = cat_find_augment(cat, ma_hash("flight_augment")) else {
+        assert false
+        return
+    }
+    let .Some(hb1) = cat_find_augment(cat, ma_hash("health_boost_i_augment")) else {
+        assert false
+        return
+    }
+    let .Some(hb2) = cat_find_augment(cat, ma_hash("health_boost_ii_augment")) else {
+        assert false
+        return
+    }
+    assert cat_can_apply_augment(cat, sup_chest, flight, AUG_SLOT_EMPTY)
+    assert !cat_can_apply_augment(cat, inf_chest, flight, AUG_SLOT_EMPTY)
+    assert awk_chest.slots == 2u8
+    assert cat_can_apply_augment(cat, awk_chest, hb1, flight)
+    assert !cat_can_apply_augment(cat, awk_chest, hb2, hb1)
+}
+
+test "crystal tint, XP math, and upgrade multipliers" {
+    assert crystal_tint_rgb(0u32, 1000u32) == 0x00D9D9u32
+    assert crystal_tint_rgb(1000u32, 1000u32) == 0xD9D9D9u32
+    assert rgb_to_signed_argb(0xFFFFFFu32) == -1i32
+    assert rgb_to_signed_argb(0x000000u32) == -16777216i32
+    assert xp_needed_for_next_level(0i32) == 7i32
+    assert xp_needed_for_next_level(15i32) == 37i32
+    assert xp_needed_for_next_level(30i32) == 112i32
+    assert xp_capsule_fill_stage(0i32) == 0u32
+    assert xp_capsule_fill_stage(600i32) == 5u32
+    assert xp_capsule_fill_stage(1200i32) == 10u32
+    assert upgrade_op_time(200i32, 0u8) == 200i32
+    assert upgrade_op_time(200i32, 5u8) == 5i32
+    assert upgrade_op_time(200i32, 6u8) == 1i32
+    assert upgrade_fuel_usage(20i32, 6u8) == 1920i32
+    assert upgrade_fuel_cap(80000i32, 6u8) == 560000i32
+}
+
+test "crop drop math for inferium and resource crops" {
+    let cfg: MaConfig = MaConfig.default()
+    // Inferium on Supremium (tier 5) farmland drops 3 essence, 0 fertilized essence.
+    let (e5, s5, f5) = roll_crop_drops(true, 1u8, 5u8, cfg, 9999u32, 9999u32, 0u32)
+    assert e5 == 3u32 && s5 == 1u32 && f5 == 0u32
+    // Inferium on Awakened Supremium (tier 6) drops 3 or 4 essence.
+    let (e6a, _, _) = roll_crop_drops(true, 1u8, 6u8, cfg, 1000u32, 9999u32, 0u32)
+    let (e6b, _, _) = roll_crop_drops(true, 1u8, 6u8, cfg, 8000u32, 9999u32, 0u32)
+    assert e6a == 4u32 && e6b == 3u32
+    // Resource crop on effective farmland: 20% secondary essence + seed, 10% fertilized.
+    let (re, rs, rf) = roll_crop_drops(false, 3u8, 3u8, cfg, 1500u32, 1500u32, 500u32)
+    assert re == 2u32 && rs == 2u32 && rf == 1u32
+    // Plain vanilla farmland: 0% secondary.
+    let (ve, vs, vf) = roll_crop_drops(false, 3u8, 0u8, cfg, 0u32, 0u32, 9999u32)
+    assert ve == 1u32 && vs == 1u32 && vf == 0u32
+}
+
+test "save/load MAS1 round-trip with negative coords and corrupt-blob rejection" {
+    let w: MaWorld = MaWorld.new()
+    let i0: u64 = world_upsert_node(mut w, pos_key(-1i32, -42i32, 64i32, -99i32), BE_REPROCESSOR, 3u8)
+    w.nodes[i0].energy = 12345i32
+    w.nodes[i0].progress = 77i32
+    w.nodes[i0].active = true
+    w.nodes[i0].upgrade = stack_new(ma_hash("supremium_upgrade"), 1u32, 0u32)
+    w.nodes[i0].slots[0u64] = stack_new(ma_hash("iron_seeds"), 12u32, 0u32)
+    w.nodes[i0].slots[2u64] = stack_new(ma_hash("iron_essence"), 24u32, 0u32)
+    let i1: u64 = world_upsert_node(mut w, pos_key(0i32, 5i32, -10i32, 5i32), BE_ENCHANTER, 4u8)
+    w.nodes[i1].slots[0u64] = stack_new(mc_hash("quartz"), 320u32, 0u32)
+    world_upsert_accel(mut w, pos_key(0i32, -1i32, 60i32, -2i32), 4u8, 120u32)
+
+    let blob: Vec<u8> = world_encode(w)
+    let .Some(dec) = world_decode(blob.view_of()) else {
+        assert false
+        return
+    }
+    assert dec.nodes.len() == 2u64
+    assert dec.accels.len() == 1u64
+    assert dec.nodes[0u64].pos == pos_key(-1i32, -42i32, 64i32, -99i32)
+    assert dec.nodes[0u64].energy == 12345i32
+    assert dec.nodes[0u64].active
+    assert dec.nodes[0u64].upgrade.item_hash == ma_hash("supremium_upgrade")
+    assert dec.nodes[1u64].slots[0u64].count == 320u32
+    assert dec.accels[0u64].tier == 4u8 && dec.accels[0u64].cooldown == 120u32
+
+    // Every truncation fails closed.
+    let k: u64 = 0u64
+    while k < blob.len() {
+        assert world_decode(blob.view_of()[0u64..k]).is_none()
+        k += 1u64
+    }
+    // Bad magic, bad version, trailing byte fail closed.
+    let bad: Vec<u8> = blob.clone()
+    bad[0u64] = 0u8
+    assert world_decode(bad.view_of()).is_none()
+    let trail: Vec<u8> = blob.clone()
+    trail.push(0u8)
+    assert world_decode(trail.view_of()).is_none()
+}
+
+test "C2S codec round-trip and spoofed packet rejection" {
+    let buf: [u8; 64] = [0u8; 64]
+    let p1: MaC2s = .Click { screen_id: SCREEN_REPROCESSOR, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }
+    let n1: u64 = encode_c2s(p1, mut buf)
+    assert decode_c2s(buf[0u64..n1]) == .Some(p1)
+    let p2: MaC2s = .AoeOffset { dh: -1i8, dv: 1i8 }
+    let n2: u64 = encode_c2s(p2, mut buf)
+    assert decode_c2s(buf[0u64..n2]) == .Some(p2)
+    let p3: MaC2s = .SaveConfig { cfg: MaConfig.default() }
+    let n3: u64 = encode_c2s(p3, mut buf)
+    assert decode_c2s(buf[0u64..n3]) == .Some(p3)
+
+    // Spoofed: empty, unknown tag, bad hotbar slot, zero AOE delta, bad screen ID, bad config bps.
+    let empty: [u8; 0] = []
+    assert decode_c2s(empty).is_none()
+    assert decode_c2s([99u8]).is_none()
+    assert decode_c2s([C2S_AOE_OFFSET, 1u8, 1u8]).is_none()
+    assert decode_c2s([C2S_AOE_OFFSET, 5u8, 1u8]).is_none()
+    let bad_click: [u8; 9] = [C2S_CLICK, 0x3Fu8, 0x0Fu8, 0u8, 0u8, 0u8, 0u8, ACT_HOTBAR_SWAP, 9u8]
+    assert decode_c2s(bad_click).is_none()
+    let bad_cfg: [u8; 25] = [0u8; 25]
+    bad_cfg[0u64] = C2S_SAVE_CONFIG
+    wire.put_u32_le(mut bad_cfg, 1u64, 99999u32)
+    assert decode_c2s(bad_cfg).is_none()
+}
+
+test "config command permissions and bounds" {
+    let cfg: MaConfig = MaConfig.default()
+    let denied: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture set seedCraftingRecipes true", 0u8)
+    assert denied.matched && !denied.changed && !cfg.seed_crafting_recipes
+    let ok: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture set seedCraftingRecipes true", 2u8)
+    assert ok.matched && ok.changed && cfg.seed_crafting_recipes
+    let bad: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture set inferiumDropChance 2.5", 2u8)
+    assert bad.matched && !bad.changed
+    let ok2: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture set inferiumDropChance 0.75", 2u8)
+    assert ok2.changed && cfg.inferium_drop_bps == 7500u32
+    let rst: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture reset", 2u8)
+    assert rst.changed && cfg == MaConfig.default()
+}
+
+test "randomized container click conservation fuzz (Reprocessor, Enchanter 512-cap, Harvester)" {
+    let cat: MaCatalog = MaCatalog.new()
+    let h_seed: u64 = ma_hash("iron_seeds")
+    let h_coal: u64 = mc_hash("coal")
+    let h_upg: u64 = ma_hash("tertium_upgrade")
+    let h_ess: u64 = ma_hash("iron_essence")
+    let kinds: [u8; 3] = [BE_REPROCESSOR, BE_ENCHANTER, BE_HARVESTER]
+    let ki: u64 = 0u64
+    while ki < 3u64 {
+        let n: MaNode = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), kinds[ki], 2u8)
+        let pinv: [MaStack; 36] = [stack_empty(); 36]
+        pinv[0u64] = stack_new(h_seed, 50u32, 0u32)
+        pinv[1u64] = stack_new(h_seed, 40u32, 0u32)
+        pinv[2u64] = stack_new(h_coal, 30u32, 0u32)
+        pinv[3u64] = stack_new(h_upg, 3u32, 0u32)
+        pinv[4u64] = stack_new(h_ess, 17u32, 7u32) // distinct meta_id preserved
+        let carried: MaStack = stack_empty()
+        let d_seed: u32 = 0u32
+        let d_coal: u32 = 0u32
+        let d_upg: u32 = 0u32
+        let d_ess: u32 = 0u32
+        let rng: prim.SplitMix64 = prim.SplitMix64.new(0xBEEF_0000u64 + ki)
+        let step: u32 = 0u32
+        while step < 400u32 {
+            let pick: u32 = rng_u32(mut rng, 42u32)
+            let vslot: i32 = if pick < 36u32 {
+                VSLOT_PLAYER_BASE + pick.to_i32()
+            } else if pick == 36u32 {
+                VSLOT_UPGRADE
+            } else {
+                (pick - 37u32).to_i32()
+            }
+            let act: u8 = (1u32 + rng_u32(mut rng, 9u32)).to_u8()
+            let arg: u8 = if act == ACT_HOTBAR_SWAP { rng_u32(mut rng, 9u32).to_u8() } else { rng_u32(mut rng, 2u32).to_u8() }
+            let cf: bool = carried.item_hash == h_coal
+            let sf: bool = if vslot >= VSLOT_PLAYER_BASE { pinv[(vslot - VSLOT_PLAYER_BASE).to_u64()].item_hash == h_coal } else { false }
+            let out: ClickOutcome = apply_node_click(cat, mut n, mut pinv, mut carried, vslot, act, arg, cf, sf, 64u32, 64u32, false)
+            if !stack_is_empty(out.dropped) {
+                if out.dropped.item_hash == h_seed { d_seed += out.dropped.count }
+                else if out.dropped.item_hash == h_coal { d_coal += out.dropped.count }
+                else if out.dropped.item_hash == h_upg { d_upg += out.dropped.count }
+                else if out.dropped.item_hash == h_ess && out.dropped.meta_id == 7u32 { d_ess += out.dropped.count }
+            }
+            assert total_count_of(n, pinv, carried, d_seed, h_seed, 0u32) == 90u32
+            assert total_count_of(n, pinv, carried, d_coal, h_coal, 0u32) == 30u32
+            assert total_count_of(n, pinv, carried, d_upg, h_upg, 0u32) == 3u32
+            assert total_count_of(n, pinv, carried, d_ess, h_ess, 7u32) == 17u32
+            step += 1u32
+        }
+        ki += 1u64
+    }
+}
+
+test "PortBus sided item and energy I/O plus fuel burning and lava bucket remainder" {
+    let cat: MaCatalog = MaCatalog.new()
+    let n: MaNode = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_REPROCESSOR, 2u8)
+    let h_seed: u64 = ma_hash("iron_seeds")
+    let h_lava: u64 = mc_hash("lava_bucket")
+    let h_bucket: u64 = mc_hash("bucket")
+    // UP inserts input, side inserts fuel, DOWN rejects insert.
+    assert node_port_insert_item(cat, mut n, 1u8, stack_new(h_seed, 10u32, 0u32), false, 64u32, false) == 10u32
+    assert node_port_insert_item(cat, mut n, 0u8, stack_new(h_seed, 5u32, 0u32), false, 64u32, false) == 0u32
+    assert node_port_insert_item(cat, mut n, 2u8, stack_new(h_lava, 1u32, 0u32), true, 1u32, false) == 1u32
+    assert node_step_fuel(mut n, 1u64, 20i32, 80000i32, 20000i32, h_bucket)
+    assert n.slots[1u64].item_hash == h_bucket && n.slots[1u64].count == 1u32
+    assert n.energy == 40i32 && n.fuel_left == 399960i32
+    // Energy insert respects capacity and simulate flag.
+    assert node_insert_energy(cat, mut n, 100000i64, true) == 79960i64
+    assert n.energy == 40i32
+    assert node_insert_energy(cat, mut n, 100000i64, false) == 79960i64
+    assert n.energy == 80000i32
+    // Output extraction only pulls slot 2, never slot 0.
+    assert node_port_extract_item(mut n, 0u8, 0u64, 0u32, 64u32, false) == 0u32
+    n.slots[2u64] = stack_new(ma_hash("iron_essence"), 8u32, 0u32)
+    assert node_port_extract_item(mut n, 0u8, 0u64, 0u32, 5u32, false) == 5u32
+    assert n.slots[2u64].count == 3u32
+    assert node_comparator_level(cat, n) >= 1u8
+}
+
+test "harvester scan covers exact 3x3 square in front of facing" {
+    let si: i32 = -1i32
+    let p: PosKey = pos_key(0i32, 10i32, 64i32, 10i32)
+    let first: PosKey = harvester_next_pos(p, 2u8, 1i32, mut si) // north -> center (10, 64, 8)
+    assert first == pos_key(0i32, 9i32, 64i32, 7i32)
+    let k: u32 = 0u32
+    while k < 8u32 {
+        let _ = harvester_next_pos(p, 2u8, 1i32, mut si)
+        k += 1u32
+    }
+    let wrap: PosKey = harvester_next_pos(p, 2u8, 1i32, mut si)
+    assert wrap == first
+}

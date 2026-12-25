@@ -1,0 +1,45 @@
+{
+  "type": "minecraft:block",
+  "pools": [
+    {
+      "rolls": 1,
+      "entries": [
+        {
+          "type": "minecraft:alternatives",
+          "children": [
+            {
+              "type": "minecraft:item",
+              "name": "mysticalagriculture:supremium_farmland",
+              "condition": "minecraft:tool/can_silk_touch"
+            },
+            {
+              "type": "minecraft:item",
+              "name": "minecraft:dirt",
+              "modifier": {
+                "type": "minecraft:explosion_decay"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "rolls": 1,
+      "entries": [
+        {
+          "type": "minecraft:item",
+          "name": "mysticalagriculture:supremium_essence",
+          "condition": {
+            "type": "minecraft:random_chance",
+            "chance": 0.25
+          }
+        }
+      ],
+      "condition": {
+        "type": "minecraft:inverted",
+        "term": "minecraft:tool/can_silk_touch"
+      }
+    }
+  ],
+  "random_sequence": "mysticalagriculture:blocks/supremium_farmland"
+}

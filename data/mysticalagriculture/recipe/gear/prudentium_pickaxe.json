@@ -1,0 +1,18 @@
+{
+  "type": "marrow:custom_crafting",
+  "id": "mysticalagriculture:gear/prudentium_pickaxe",
+  "category": "equipment",
+  "pattern": [
+    " G ",
+    "ISI",
+    " G "
+  ],
+  "key": {
+    "G": "mysticalagriculture:prudentium_gemstone",
+    "I": "mysticalagriculture:prudentium_ingot",
+    "S": "mysticalagriculture:inferium_pickaxe"
+  },
+  "result": {
+    "id": "mysticalagriculture:prudentium_pickaxe"
+  }
+}

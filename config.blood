@@ -1,0 +1,405 @@
+namespace mysticalagriculture
+
+// All 19 upstream `ModConfigs` options with exact defaults, bounds, `Save`
+// persistence, and `/mysticalagriculture` command evaluation.
+
+/// Complete Mystical Agriculture common configuration (19 upstream options).
+@derive(Copy, Eq)
+pub struct MaConfig {
+    /// Chance (`0.0..=1.0`, stored in basis points `0..=10000`) a mob drops Inferium Essence. Default `2000` (`0.2`).
+    pub inferium_drop_bps: u32
+    /// Uses of the basic Infusion Crystal (`10..=2_000_000_000`). Default `1000`.
+    pub infusion_crystal_uses: u32
+    /// Seconds between Growth Accelerator growth ticks (`1..=86400`). Default `10`.
+    pub growth_accelerator_cooldown: u32
+    /// Chance (`0..=10000` bps) a mature resource crop drops Fertilized Essence. Default `1000` (`0.1`).
+    pub fertilized_essence_bps: u32
+    /// Whether mature crops can drop a second seed. Default `true`.
+    pub secondary_seed_drops: bool
+    /// Whether resource crops require their effective farmland to grow. Default `false`.
+    pub requires_effective_farmland: bool
+    /// Whether the Wither drops essence when killed with a tinkerable weapon. Default `true`.
+    pub wither_drops_essence: bool
+    /// Whether the Wither drops Cognizant Dust with Mystical Enlightenment. Default `true`.
+    pub wither_drops_cognizant: bool
+    /// Whether the Ender Dragon drops essence when killed with a tinkerable weapon. Default `true`.
+    pub dragon_drops_essence: bool
+    /// Whether the Ender Dragon drops Cognizant Dust with Mystical Enlightenment. Default `true`.
+    pub dragon_drops_cognizant: bool
+    /// Whether right-clicking farmland with essence converts it. Default `true`.
+    pub essence_farmland_conversion: bool
+    /// Whether vanilla 3x3 crafting recipes for seeds are enabled. Default `false`.
+    pub seed_crafting_recipes: bool
+    /// Whether Supremium and Awakened Supremium armor should be unbreakable. Default `false`.
+    pub unbreakable_supremium_armor: bool
+    /// Whether fake players may use watering cans. Default `true`.
+    pub fake_player_watering: bool
+    /// Whether full Awakened Supremium armor grants Plant Growth AOE. Default `true`.
+    pub awakened_supremium_set_bonus: bool
+    /// Whether Prosperity Ore generates in the Overworld. Default `true`.
+    pub generate_prosperity_ore: bool
+    /// Whether Inferium Ore generates in the Overworld. Default `true`.
+    pub generate_inferium_ore: bool
+    /// Whether Soulstone clusters generate in the Nether. Default `true`.
+    pub generate_soulstone: bool
+    /// Chance (`0..=10000` bps) a Soulstone block in a cluster becomes Soulium Ore. Default `500` (`0.05`).
+    pub soulium_ore_bps: u32
+}
+
+/// Returns the default `MaConfig` matching upstream `ModConfigs.java`.
+@budget(max_heap_allocs: 0)
+pub fn MaConfig.default() -> MaConfig {
+    MaConfig {
+        inferium_drop_bps: 2000u32
+        infusion_crystal_uses: 1000u32
+        growth_accelerator_cooldown: 10u32
+        fertilized_essence_bps: 1000u32
+        secondary_seed_drops: true
+        requires_effective_farmland: false
+        wither_drops_essence: true
+        wither_drops_cognizant: true
+        dragon_drops_essence: true
+        dragon_drops_cognizant: true
+        essence_farmland_conversion: true
+        seed_crafting_recipes: false
+        unbreakable_supremium_armor: false
+        fake_player_watering: true
+        awakened_supremium_set_bonus: true
+        generate_prosperity_ore: true
+        generate_inferium_ore: true
+        generate_soulstone: true
+        soulium_ore_bps: 500u32
+    }
+}
+
+priv fn parse_bool_opt(s: str) -> Option<bool> {
+    let t: str = s.trim().clone()
+    if t == "true" || t == "1" || t == "on" { return .Some(true) }
+    if t == "false" || t == "0" || t == "off" { return .Some(false) }
+    .None
+}
+
+priv fn parse_bps_opt(s: str) -> Option<u32> {
+    let v: f64 = match (try std.num.parse_f64(s.trim())) {
+        .Ok { value } => value,
+        .Err { .. } => return .None,
+    }
+    if !std.f64.is_finite(v) || v < 0.0 || v > 1.0 {
+        return .None
+    }
+    let scaled: i64 = std.f64.floor(v * 10000.0 + 0.5).to_i64()
+    if scaled < 0i64 { .Some(0u32) } else if scaled > 10000i64 { .Some(10000u32) } else { .Some(scaled.to_u32()) }
+}
+
+priv fn parse_u32_range(s: str, lo: u32, hi: u32) -> Option<u32> {
+    let v_opt: Option<u64> = try std.num.parse_u64(s.trim())
+    let .Some(v) = v_opt else { return .None }
+    if v < lo.to_u64() || v > hi.to_u64() { return .None }
+    .Some(v.to_u32())
+}
+
+/// Formats basis points (`0..=10000`) as a decimal `0.00`..`1.00` string.
+pub fn format_bps(bps: u32) -> str {
+    let c: u32 = if bps > 10000u32 { 10000u32 } else { bps }
+    if c == 10000u32 { return "1.0".clone() }
+    if c == 0u32 { return "0.0".clone() }
+    let pct: u32 = c / 100u32
+    let rem: u32 = c % 100u32
+    let p_str: str = if pct < 10u32 { "0${pct}" } else { "${pct}" }
+    if rem == 0u32 {
+        "0.${p_str}"
+    } else if rem < 10u32 {
+        "0.${p_str}0${rem}"
+    } else {
+        "0.${p_str}${rem}"
+    }
+}
+
+priv fn cfg_bool(key: str, def: bool) -> bool needs { marrow.Save } {
+    let fb: str = if def { "true" } else { "false" }
+    let raw: str = marrow.Save.cfg_get(key, fb)
+    parse_bool_opt(raw) ?? def
+}
+
+priv fn cfg_bps(key: str, def: u32) -> u32 needs { marrow.Save } {
+    let raw: str = marrow.Save.cfg_get(key, format_bps(def))
+    parse_bps_opt(raw) ?? def
+}
+
+priv fn cfg_u32(key: str, def: u32, lo: u32, hi: u32) -> u32 needs { marrow.Save } {
+    let raw: str = marrow.Save.cfg_get(key, "${def}")
+    parse_u32_range(raw, lo, hi) ?? def
+}
+
+/// Loads `MaConfig` from `marrow.Save`, clamping/defaulting invalid entries.
+pub fn config_load() -> MaConfig needs { marrow.Save } {
+    let d: MaConfig = MaConfig.default()
+    MaConfig {
+        inferium_drop_bps: cfg_bps("ma.inferiumDropChance", d.inferium_drop_bps)
+        infusion_crystal_uses: cfg_u32("ma.infusionCrystalUses", d.infusion_crystal_uses, 10u32, 2_000_000_000u32)
+        growth_accelerator_cooldown: cfg_u32("ma.growthAcceleratorCooldown", d.growth_accelerator_cooldown, 1u32, 86400u32)
+        fertilized_essence_bps: cfg_bps("ma.fertilizedEssenceChance", d.fertilized_essence_bps)
+        secondary_seed_drops: cfg_bool("ma.secondarySeedDrops", d.secondary_seed_drops)
+        requires_effective_farmland: cfg_bool("ma.requiresEffectiveFarmland", d.requires_effective_farmland)
+        wither_drops_essence: cfg_bool("ma.witherDropsEssence", d.wither_drops_essence)
+        wither_drops_cognizant: cfg_bool("ma.witherDropsCognizant", d.wither_drops_cognizant)
+        dragon_drops_essence: cfg_bool("ma.dragonDropsEssence", d.dragon_drops_essence)
+        dragon_drops_cognizant: cfg_bool("ma.dragonDropsCognizant", d.dragon_drops_cognizant)
+        essence_farmland_conversion: cfg_bool("ma.essenceFarmlandConversion", d.essence_farmland_conversion)
+        seed_crafting_recipes: cfg_bool("ma.seedCraftingRecipes", d.seed_crafting_recipes)
+        unbreakable_supremium_armor: cfg_bool("ma.unbreakableSupremiumArmor", d.unbreakable_supremium_armor)
+        fake_player_watering: cfg_bool("ma.fakePlayerWatering", d.fake_player_watering)
+        awakened_supremium_set_bonus: cfg_bool("ma.awakenedSupremiumSetBonus", d.awakened_supremium_set_bonus)
+        generate_prosperity_ore: cfg_bool("ma.generateProsperityOre", d.generate_prosperity_ore)
+        generate_inferium_ore: cfg_bool("ma.generateInferiumOre", d.generate_inferium_ore)
+        generate_soulstone: cfg_bool("ma.generateSoulstone", d.generate_soulstone)
+        soulium_ore_bps: cfg_bps("ma.souliumOreChance", d.soulium_ore_bps)
+    }
+}
+
+priv fn bstr(v: bool) -> str { if v { "true" } else { "false" } }
+
+/// Persists all 19 `MaConfig` fields to `marrow.Save`.
+pub fn config_save(c: MaConfig) needs { marrow.Save } {
+    marrow.Save.cfg_set("ma.inferiumDropChance", format_bps(c.inferium_drop_bps))
+    marrow.Save.cfg_set("ma.infusionCrystalUses", "${c.infusion_crystal_uses}")
+    marrow.Save.cfg_set("ma.growthAcceleratorCooldown", "${c.growth_accelerator_cooldown}")
+    marrow.Save.cfg_set("ma.fertilizedEssenceChance", format_bps(c.fertilized_essence_bps))
+    marrow.Save.cfg_set("ma.secondarySeedDrops", bstr(c.secondary_seed_drops))
+    marrow.Save.cfg_set("ma.requiresEffectiveFarmland", bstr(c.requires_effective_farmland))
+    marrow.Save.cfg_set("ma.witherDropsEssence", bstr(c.wither_drops_essence))
+    marrow.Save.cfg_set("ma.witherDropsCognizant", bstr(c.wither_drops_cognizant))
+    marrow.Save.cfg_set("ma.dragonDropsEssence", bstr(c.dragon_drops_essence))
+    marrow.Save.cfg_set("ma.dragonDropsCognizant", bstr(c.dragon_drops_cognizant))
+    marrow.Save.cfg_set("ma.essenceFarmlandConversion", bstr(c.essence_farmland_conversion))
+    marrow.Save.cfg_set("ma.seedCraftingRecipes", bstr(c.seed_crafting_recipes))
+    marrow.Save.cfg_set("ma.unbreakableSupremiumArmor", bstr(c.unbreakable_supremium_armor))
+    marrow.Save.cfg_set("ma.fakePlayerWatering", bstr(c.fake_player_watering))
+    marrow.Save.cfg_set("ma.awakenedSupremiumSetBonus", bstr(c.awakened_supremium_set_bonus))
+    marrow.Save.cfg_set("ma.generateProsperityOre", bstr(c.generate_prosperity_ore))
+    marrow.Save.cfg_set("ma.generateInferiumOre", bstr(c.generate_inferium_ore))
+    marrow.Save.cfg_set("ma.generateSoulstone", bstr(c.generate_soulstone))
+    marrow.Save.cfg_set("ma.souliumOreChance", format_bps(c.soulium_ore_bps))
+}
+
+/// Applies one `key = value` update to `c`, returning `true` if valid.
+pub fn config_set_key(mut c: MaConfig, key: str, val: str) -> bool {
+    if key == "inferiumDropChance" {
+        let .Some(v) = parse_bps_opt(val) else { return false }
+        c.inferium_drop_bps = v
+        return true
+    }
+    if key == "infusionCrystalUses" {
+        let .Some(v) = parse_u32_range(val, 10u32, 2_000_000_000u32) else { return false }
+        c.infusion_crystal_uses = v
+        return true
+    }
+    if key == "growthAcceleratorCooldown" {
+        let .Some(v) = parse_u32_range(val, 1u32, 86400u32) else { return false }
+        c.growth_accelerator_cooldown = v
+        return true
+    }
+    if key == "fertilizedEssenceChance" {
+        let .Some(v) = parse_bps_opt(val) else { return false }
+        c.fertilized_essence_bps = v
+        return true
+    }
+    if key == "souliumOreChance" {
+        let .Some(v) = parse_bps_opt(val) else { return false }
+        c.soulium_ore_bps = v
+        return true
+    }
+    let .Some(b) = parse_bool_opt(val) else { return false }
+    if key == "secondarySeedDrops" {
+        c.secondary_seed_drops = b
+        return true
+    }
+    if key == "requiresEffectiveFarmland" {
+        c.requires_effective_farmland = b
+        return true
+    }
+    if key == "witherDropsEssence" {
+        c.wither_drops_essence = b
+        return true
+    }
+    if key == "witherDropsCognizant" {
+        c.wither_drops_cognizant = b
+        return true
+    }
+    if key == "dragonDropsEssence" {
+        c.dragon_drops_essence = b
+        return true
+    }
+    if key == "dragonDropsCognizant" {
+        c.dragon_drops_cognizant = b
+        return true
+    }
+    if key == "essenceFarmlandConversion" {
+        c.essence_farmland_conversion = b
+        return true
+    }
+    if key == "seedCraftingRecipes" {
+        c.seed_crafting_recipes = b
+        return true
+    }
+    if key == "unbreakableSupremiumArmor" {
+        c.unbreakable_supremium_armor = b
+        return true
+    }
+    if key == "fakePlayerWatering" {
+        c.fake_player_watering = b
+        return true
+    }
+    if key == "awakenedSupremiumSetBonus" {
+        c.awakened_supremium_set_bonus = b
+        return true
+    }
+    if key == "generateProsperityOre" {
+        c.generate_prosperity_ore = b
+        return true
+    }
+    if key == "generateInferiumOre" {
+        c.generate_inferium_ore = b
+        return true
+    }
+    if key == "generateSoulstone" {
+        c.generate_soulstone = b
+        return true
+    }
+    false
+}
+
+/// Encodes `MaConfig` into a fixed 24-byte LE buffer for S2C/C2S sync.
+pub fn config_encode(c: MaConfig, mut out: [u8]) -> bool {
+    if out.len() < 24u64 { return false }
+    wire.put_u32_le(mut out, 0u64, c.inferium_drop_bps)
+    wire.put_u32_le(mut out, 4u64, c.infusion_crystal_uses)
+    wire.put_u32_le(mut out, 8u64, c.growth_accelerator_cooldown)
+    wire.put_u32_le(mut out, 12u64, c.fertilized_essence_bps)
+    wire.put_u32_le(mut out, 16u64, c.soulium_ore_bps)
+    let bits: u32 = (if c.secondary_seed_drops { 1u32 << 0u32 } else { 0u32 })
+        | (if c.requires_effective_farmland { 1u32 << 1u32 } else { 0u32 })
+        | (if c.wither_drops_essence { 1u32 << 2u32 } else { 0u32 })
+        | (if c.wither_drops_cognizant { 1u32 << 3u32 } else { 0u32 })
+        | (if c.dragon_drops_essence { 1u32 << 4u32 } else { 0u32 })
+        | (if c.dragon_drops_cognizant { 1u32 << 5u32 } else { 0u32 })
+        | (if c.essence_farmland_conversion { 1u32 << 6u32 } else { 0u32 })
+        | (if c.seed_crafting_recipes { 1u32 << 7u32 } else { 0u32 })
+        | (if c.unbreakable_supremium_armor { 1u32 << 8u32 } else { 0u32 })
+        | (if c.fake_player_watering { 1u32 << 9u32 } else { 0u32 })
+        | (if c.awakened_supremium_set_bonus { 1u32 << 10u32 } else { 0u32 })
+        | (if c.generate_prosperity_ore { 1u32 << 11u32 } else { 0u32 })
+        | (if c.generate_inferium_ore { 1u32 << 12u32 } else { 0u32 })
+        | (if c.generate_soulstone { 1u32 << 13u32 } else { 0u32 })
+    wire.put_u32_le(mut out, 20u64, bits)
+    true
+}
+
+/// Decodes and validates a 24-byte LE `MaConfig`.
+pub fn config_decode(src: [u8]) -> Option<MaConfig> {
+    if src.len() < 24u64 { return .None }
+    let inf: u32 = wire.get_u32_le(src, 0u64)
+    let uses: u32 = wire.get_u32_le(src, 4u64)
+    let cd: u32 = wire.get_u32_le(src, 8u64)
+    let fert: u32 = wire.get_u32_le(src, 12u64)
+    let soul: u32 = wire.get_u32_le(src, 16u64)
+    let bits: u32 = wire.get_u32_le(src, 20u64)
+    if inf > 10000u32 || fert > 10000u32 || soul > 10000u32 { return .None }
+    if uses < 10u32 || uses > 2_000_000_000u32 { return .None }
+    if cd < 1u32 || cd > 86400u32 { return .None }
+    if (bits & (~0x3FFFu32)) != 0u32 { return .None }
+    .Some(MaConfig {
+        inferium_drop_bps: inf
+        infusion_crystal_uses: uses
+        growth_accelerator_cooldown: cd
+        fertilized_essence_bps: fert
+        secondary_seed_drops: (bits & (1u32 << 0u32)) != 0u32
+        requires_effective_farmland: (bits & (1u32 << 1u32)) != 0u32
+        wither_drops_essence: (bits & (1u32 << 2u32)) != 0u32
+        wither_drops_cognizant: (bits & (1u32 << 3u32)) != 0u32
+        dragon_drops_essence: (bits & (1u32 << 4u32)) != 0u32
+        dragon_drops_cognizant: (bits & (1u32 << 5u32)) != 0u32
+        essence_farmland_conversion: (bits & (1u32 << 6u32)) != 0u32
+        seed_crafting_recipes: (bits & (1u32 << 7u32)) != 0u32
+        unbreakable_supremium_armor: (bits & (1u32 << 8u32)) != 0u32
+        fake_player_watering: (bits & (1u32 << 9u32)) != 0u32
+        awakened_supremium_set_bonus: (bits & (1u32 << 10u32)) != 0u32
+        generate_prosperity_ore: (bits & (1u32 << 11u32)) != 0u32
+        generate_inferium_ore: (bits & (1u32 << 12u32)) != 0u32
+        generate_soulstone: (bits & (1u32 << 13u32)) != 0u32
+        soulium_ore_bps: soul
+    })
+}
+
+/// Result of evaluating a `/mysticalagriculture` command.
+pub struct MaCmdReply {
+    /// Whether this command belongs to `mysticalagriculture`.
+    pub matched: bool
+    /// Whether the config was mutated and should be saved.
+    pub changed: bool
+    /// Whether to reload config from `Save`.
+    pub reload: bool
+    /// Whether to open the client config screen.
+    pub open_config: bool
+    /// Feedback message to send to the caller.
+    pub message: str
+}
+
+/// Evaluates `/mysticalagriculture ...` with strict permission-level checks.
+pub fn eval_ma_command(mut cfg: MaConfig, raw: str, perm: u8) -> MaCmdReply {
+    let trimmed: str = raw.trim().clone()
+    let body: str = if trimmed.starts_with("/") { trimmed[1u64..trimmed.len()].clone() } else { trimmed }
+    let parts_raw: Vec<str> = body.split(" ")
+    let parts: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < parts_raw.len() {
+        if !parts_raw[i].is_empty() { parts.push(parts_raw[i].clone()) }
+        i += 1u64
+    }
+    if parts.is_empty() || parts[0u64] != "mysticalagriculture" {
+        return MaCmdReply { matched: false, changed: false, reload: false, open_config: false, message: "".clone() }
+    }
+    if parts.len() == 1u64 || parts[1u64] == "help" {
+        return MaCmdReply {
+            matched: true, changed: false, reload: false, open_config: false,
+            message: "[Mystical Agriculture] /mysticalagriculture <help|config|get|set <key> <val>|reload|reset>".clone(),
+        }
+    }
+    let sub: str = parts[1u64].clone()
+    if sub == "config" {
+        return MaCmdReply { matched: true, changed: false, reload: false, open_config: true, message: "".clone() }
+    }
+    if sub == "get" {
+        let msg: str = "[MA] inferiumDrop=${format_bps(cfg.inferium_drop_bps)} crystalUses=${cfg.infusion_crystal_uses} accelCd=${cfg.growth_accelerator_cooldown}s fertChance=${format_bps(cfg.fertilized_essence_bps)} secondarySeeds=${bstr(cfg.secondary_seed_drops)} reqFarmland=${bstr(cfg.requires_effective_farmland)} seedCraft=${bstr(cfg.seed_crafting_recipes)} setBonus=${bstr(cfg.awakened_supremium_set_bonus)} souliumOre=${format_bps(cfg.soulium_ore_bps)}"
+        return MaCmdReply { matched: true, changed: false, reload: false, open_config: false, message: msg }
+    }
+    if perm < 2u8 {
+        return MaCmdReply {
+            matched: true, changed: false, reload: false, open_config: false,
+            message: "[MA] Permission level 2 required.".clone(),
+        }
+    }
+    if sub == "reload" {
+        return MaCmdReply { matched: true, changed: false, reload: true, open_config: false, message: "[MA] Config reloaded.".clone() }
+    }
+    if sub == "reset" {
+        cfg = MaConfig.default()
+        return MaCmdReply { matched: true, changed: true, reload: false, open_config: false, message: "[MA] Config reset to defaults.".clone() }
+    }
+    if sub == "set" && parts.len() >= 4u64 {
+        if config_set_key(mut cfg, parts[2u64], parts[3u64]) {
+            return MaCmdReply {
+                matched: true, changed: true, reload: false, open_config: false,
+                message: "[MA] Set ${parts[2u64]} = ${parts[3u64]}",
+            }
+        }
+        return MaCmdReply {
+            matched: true, changed: false, reload: false, open_config: false,
+            message: "[MA] Invalid key or value: ${parts[2u64]} = ${parts[3u64]}",
+        }
+    }
+    MaCmdReply {
+        matched: true, changed: false, reload: false, open_config: false,
+        message: "[MA] Usage: /mysticalagriculture <help|config|get|set <key> <val>|reload|reset>".clone(),
+    }
+}

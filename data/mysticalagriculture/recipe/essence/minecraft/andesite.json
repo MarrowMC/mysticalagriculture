@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    " E ",
+    "EEE",
+    " Q "
+  ],
+  "key": {
+    "E": "mysticalagriculture:stone_essence",
+    "Q": "mysticalagriculture:nether_quartz_essence"
+  },
+  "result": {
+    "id": "minecraft:andesite",
+    "count": 16
+  }
+}

@@ -1,0 +1,347 @@
+namespace mysticalagriculture
+
+// Unwrapped canonical `MCP1` item component codecs (never uses legacy
+// `wrap_host_custom_data_mcp1`), plus `minecraft:custom_model_data` visual
+// synchronization via `WorldWrite.component_intern_snbt`, HSB saturation,
+// and exact vanilla integer XP-level math.
+
+/// `MCP1` key for Soul Jar state (8 B: `soul_idx: u8`, pad 3, `milli: u32`).
+pub const KEY_SOUL_JAR: str = "mysticalagriculture:soul_jar"
+/// `MCP1` key for Experience Capsule stored XP (4 B LE `i32`).
+pub const KEY_XP_CAPSULE: str = "mysticalagriculture:experience_capsule"
+/// `MCP1` key for Infusion Crystal consumed uses (4 B LE `u32`).
+pub const KEY_CRYSTAL_USES: str = "mysticalagriculture:crystal_uses"
+/// `MCP1` key for Watering Can filled flag (4 B LE `u32`, `0` or `1`).
+pub const KEY_WC_FILLED: str = "mysticalagriculture:watering_filled"
+/// `MCP1` key for Essence Watering Can active auto-water flag (4 B LE `u32`, `0` or `1`; drives `MITD` foil).
+pub const KEY_WC_ACTIVE: str = "mysticalagriculture:watering_active"
+/// `MCP1` key for equipped augments and AOE offset (4 B: `aug0: u8, aug1: u8, off_h_u8: u8, off_v_u8: u8`).
+pub const KEY_AUGMENTS: str = "mysticalagriculture:augments"
+
+/// Sentinel for an empty augment slot.
+pub const AUG_SLOT_EMPTY: u8 = 255u8
+/// Sentinel for an empty Soul Jar type.
+pub const SOUL_NONE: u8 = 255u8
+
+/// Decoded Soul Jar payload (exact fixed-point milli-souls, zero float drift).
+@derive(Copy, Eq)
+pub struct SoulJarData {
+    /// Index into `MaCatalog.souls` (`0..23`), or `SOUL_NONE` (`255`).
+    pub soul_idx: u8
+    /// Stored souls in milli-souls (`1000` = `1.0` soul).
+    pub milli: u32
+}
+
+/// Returns an empty `SoulJarData`.
+@budget(max_heap_allocs: 0)
+pub fn soul_jar_empty() -> SoulJarData {
+    SoulJarData { soul_idx: SOUL_NONE, milli: 0u32 }
+}
+
+/// Decoded equipped augments and AOE offset on a tinkerable item.
+@derive(Copy, Eq)
+pub struct AugmentData {
+    /// Augment index in slot 0 (`0..55`), or `AUG_SLOT_EMPTY`.
+    pub slot0: u8
+    /// Augment index in slot 1 (`0..55`), or `AUG_SLOT_EMPTY`.
+    pub slot1: u8
+    /// Horizontal AOE offset (`-8..=8`).
+    pub off_h: i8
+    /// Vertical AOE offset (`-8..=8`).
+    pub off_v: i8
+}
+
+/// Returns an empty `AugmentData`.
+@budget(max_heap_allocs: 0)
+pub fn augment_data_empty() -> AugmentData {
+    AugmentData { slot0: AUG_SLOT_EMPTY, slot1: AUG_SLOT_EMPTY, off_h: 0i8, off_v: 0i8 }
+}
+
+/// Returns `true` when `d` has no equipped augments and zero offset.
+@budget(max_heap_allocs: 0)
+pub fn augment_data_is_empty(d: AugmentData) -> bool {
+    d.slot0 == AUG_SLOT_EMPTY && d.slot1 == AUG_SLOT_EMPTY && d.off_h == 0i8 && d.off_v == 0i8
+}
+
+/// Encodes a `SoulJarData` into 8 raw bytes.
+@budget(max_heap_allocs: 0)
+pub fn encode_soul_jar_bytes(d: SoulJarData) -> [u8; 8] {
+    let b: [u8; 8] = [0u8; 8]
+    b[0u64] = d.soul_idx
+    wire.put_u32_le(mut b, 4u64, d.milli)
+    b
+}
+
+/// Decodes a `SoulJarData` from raw `MCP1` bytes (fails closed to empty).
+@budget(max_heap_allocs: 0)
+pub fn decode_soul_jar_bytes(raw: [u8]) -> SoulJarData {
+    if raw.len() != 8u64 { return soul_jar_empty() }
+    let idx: u8 = raw[0u64]
+    let milli: u32 = wire.get_u32_le(raw, 4u64)
+    if idx >= 23u8 || milli == 0u32 { return soul_jar_empty() }
+    SoulJarData { soul_idx: idx, milli }
+}
+
+/// Adds `add_milli` souls of `soul_idx` (capacity `req_milli`) into `d`, returning leftover milli-souls.
+@budget(max_heap_allocs: 0)
+pub fn soul_jar_add(mut d: SoulJarData, soul_idx: u8, req_milli: u32, add_milli: u32) -> u32 {
+    if soul_idx >= 23u8 || req_milli == 0u32 || add_milli == 0u32 { return add_milli }
+    if d.soul_idx != SOUL_NONE && d.soul_idx != soul_idx { return add_milli }
+    if d.milli >= req_milli { return add_milli }
+    let room: u32 = req_milli - d.milli
+    let take: u32 = if add_milli < room { add_milli } else { room }
+    d.soul_idx = soul_idx
+    d.milli += take
+    add_milli - take
+}
+
+/// Computes the `0..=9` Soul Jar item-model fill stage matching `SoulJarProperty`.
+@budget(max_heap_allocs: 0)
+pub fn soul_jar_fill_stage(milli: u32, req_milli: u32) -> u32 {
+    if milli == 0u32 || req_milli == 0u32 { return 0u32 }
+    let s: u64 = (milli.to_u64() * 9u64) / req_milli.to_u64()
+    if s > 9u64 { 9u32 } else if s == 0u64 { 1u32 } else { s.to_u32() }
+}
+
+/// Computes the `0..=10` Experience Capsule fill stage matching `ExperienceCapsuleProperty`.
+@budget(max_heap_allocs: 0)
+pub fn xp_capsule_fill_stage(xp: i32) -> u32 {
+    if xp <= 0i32 { return 0u32 }
+    let c: i32 = if xp > EXP_CAPSULE_MAX { EXP_CAPSULE_MAX } else { xp }
+    let s: i32 = (c * 10i32) / EXP_CAPSULE_MAX
+    if s > 10i32 { 10u32 } else { s.to_u32() }
+}
+
+/// Formats fixed-point milli-souls cleanly (e.g. `8000` -> `"8"`, `1500` -> `"1.5"`, `100` -> `"0.1"`).
+pub fn format_milli_souls(milli: u32) -> str {
+    let whole: u32 = milli / 1000u32
+    let frac: u32 = milli % 1000u32
+    if frac == 0u32 { return "${whole}" }
+    let tenths: u32 = frac / 100u32
+    let hund: u32 = (frac % 100u32) / 10u32
+    if hund == 0u32 { "${whole}.${tenths}" } else { "${whole}.${tenths}${hund}" }
+}
+
+/// Encodes `AugmentData` into 4 raw bytes (offsets biased by `+16`).
+@budget(max_heap_allocs: 0)
+pub fn encode_augment_bytes(d: AugmentData) -> [u8; 4] {
+    let oh: i32 = std.num.clamp(d.off_h.to_i32(), -8i32, 8i32) + 16i32
+    let ov: i32 = std.num.clamp(d.off_v.to_i32(), -8i32, 8i32) + 16i32
+    [d.slot0, d.slot1, oh.to_u8(), ov.to_u8()]
+}
+
+/// Decodes `AugmentData` from 4 raw bytes (fails closed on out-of-range values).
+@budget(max_heap_allocs: 0)
+pub fn decode_augment_bytes(raw: [u8]) -> AugmentData {
+    if raw.len() != 4u64 { return augment_data_empty() }
+    let s0: u8 = if raw[0u64] < 55u8 { raw[0u64] } else { AUG_SLOT_EMPTY }
+    let s1: u8 = if raw[1u64] < 55u8 { raw[1u64] } else { AUG_SLOT_EMPTY }
+    let oh_r: i32 = raw[2u64].to_i32() - 16i32
+    let ov_r: i32 = raw[3u64].to_i32() - 16i32
+    let oh: i8 = if oh_r >= -8i32 && oh_r <= 8i32 { oh_r.to_i8() } else { 0i8 }
+    let ov: i8 = if ov_r >= -8i32 && ov_r <= 8i32 { ov_r.to_i8() } else { 0i8 }
+    AugmentData { slot0: s0, slot1: s1, off_h: oh, off_v: ov }
+}
+
+/// Converts a 24-bit `0xRRGGBB` color to a signed 32-bit `0xFFRRGGBB` ARGB integer for SNBT.
+@budget(max_heap_allocs: 0)
+pub fn rgb_to_signed_argb(rgb: u32) -> i32 {
+    let low: i64 = (rgb & 0x00FF_FFFFu32).to_i64()
+    (low - 16777216i64).to_i32()
+}
+
+/// Computes the Infusion Crystal RGB tint (`0x00D9D9` desaturated by remaining fraction).
+@budget(max_heap_allocs: 0)
+pub fn crystal_tint_rgb(used: u32, max_uses: u32) -> u32 {
+    if max_uses == 0u32 { return 0xD9D9D9u32 }
+    let rem: u32 = if used >= max_uses { 0u32 } else { max_uses - used }
+    // 0x00D9D9 has H=180 deg, S=1.0, V=217/255; scaling S by rem/max_uses gives R = 217*(1-f), G=B=217.
+    let r: u64 = (217u64 * (max_uses - rem).to_u64()) / max_uses.to_u64()
+    let rb: u32 = if r > 217u64 { 217u32 } else { r.to_u32() }
+    (rb << 16u32) | 0x00D9D9u32
+}
+
+/// Exact vanilla XP needed to advance from `level` to `level + 1`.
+@budget(max_heap_allocs: 0)
+pub fn xp_needed_for_next_level(level: i32) -> i32 {
+    if level < 0i32 { return 7i32 }
+    if level >= 30i32 { return 112i32 + (level - 30i32) * 9i32 }
+    if level >= 15i32 { return 37i32 + (level - 15i32) * 5i32 }
+    7i32 + level * 2i32
+}
+
+/// Exact XP to withdraw from a player on one Experience Capsule RMB (current bar, or 1 full level).
+@budget(max_heap_allocs: 0)
+pub fn xp_to_take_from_player(level: i32, progress: f32) -> i32 {
+    let p: f32 = if std.f32.is_finite(progress) && progress > 0.0f32 { progress } else { 0.0f32 }
+    let cur_need: i32 = xp_needed_for_next_level(level)
+    let in_bar: i32 = std.f32.floor(p * cur_need.to_f32() + 0.5f32).to_i32()
+    if in_bar > 0i32 { return in_bar }
+    if level > 0i32 { return xp_needed_for_next_level(level - 1i32) }
+    0i32
+}
+
+/// Exact XP to give a player on one Experience Capsule sneak-RMB (remainder to next level).
+@budget(max_heap_allocs: 0)
+pub fn xp_to_give_to_player(level: i32, progress: f32) -> i32 {
+    let p: f32 = if std.f32.is_finite(progress) && progress > 0.0f32 { progress } else { 0.0f32 }
+    let cur_need: i32 = xp_needed_for_next_level(level)
+    let in_bar: i32 = std.f32.floor(p * cur_need.to_f32() + 0.5f32).to_i32()
+    let rem: i32 = cur_need - in_bar
+    if rem <= 0i32 { cur_need } else { rem }
+}
+
+/// Builds a single-entry unwrapped canonical `MCP1` overlay.
+pub fn mcp1_single(key_id: str, payload: [u8]) -> Vec<u8> {
+    let p: component.ComponentPatch = component.ComponentPatch.new()
+    component.ComponentPatch.set_key(mut p, key_id, payload)
+    component.encode_patch(p)
+}
+
+/// Builds a single-entry 4-byte LE `u32` unwrapped canonical `MCP1` overlay.
+pub fn mcp1_u32(key_id: str, val: u32) -> Vec<u8> {
+    let b: [u8; 4] = [0u8; 4]
+    wire.put_u32_le(mut b, 0u64, val)
+    mcp1_single(key_id, b)
+}
+
+/// Reads a 4-byte LE `u32` `MCP1` component, returning `0` when absent or invalid.
+pub fn read_comp_u32(meta_id: u32, key_hash: u64) -> u32 needs { marrow.WorldRead } {
+    if meta_id == component.META_ID_EMPTY || meta_id == META_ID_INVALID { return 0u32 }
+    let buf: [u8; 8] = [0u8; 8]
+    let rc: i64 = marrow.WorldRead.component_read(meta_id, key_hash, mut buf)
+    if rc != 4i64 { return 0u32 }
+    wire.get_u32_le(buf, 0u64)
+}
+
+/// Reads `SoulJarData` from `meta_id`.
+pub fn read_soul_jar(cat: MaCatalog, meta_id: u32) -> SoulJarData needs { marrow.WorldRead } {
+    if meta_id == component.META_ID_EMPTY || meta_id == META_ID_INVALID { return soul_jar_empty() }
+    let buf: [u8; 8] = [0u8; 8]
+    let rc: i64 = marrow.WorldRead.component_read(meta_id, cat.c_soul_jar, mut buf)
+    if rc != 8i64 { return soul_jar_empty() }
+    decode_soul_jar_bytes(buf)
+}
+
+/// Writes `SoulJarData` + `minecraft:custom_model_data` fill/color onto `base_meta`.
+pub fn write_soul_jar(cat: MaCatalog, base_meta: u32, d: SoulJarData) -> u32 needs { marrow.WorldWrite } {
+    if d.soul_idx == SOUL_NONE || d.milli == 0u32 || d.soul_idx.to_u64() >= cat.souls.len() {
+        return component.META_ID_EMPTY
+    }
+    let st: view SoulTypeSpec = cat.souls[d.soul_idx.to_u64()]
+    let clamped: u32 = if d.milli > st.req_milli { st.req_milli } else { d.milli }
+    let raw: [u8; 8] = encode_soul_jar_bytes(SoulJarData { soul_idx: d.soul_idx, milli: clamped })
+    let stage: u32 = soul_jar_fill_stage(clamped, st.req_milli)
+    let col: i32 = rgb_to_signed_argb(st.color_rgb)
+    let snbt: str = "{\"minecraft:custom_model_data\":{floats:[${stage}.0f],colors:[${col}]}}"
+    let ms: u32 = marrow.WorldWrite.component_intern_snbt(base_meta, marrow.SNBT_ITEM_COMPONENTS, snbt)
+    let ov: Vec<u8> = mcp1_single(KEY_SOUL_JAR, raw)
+    if ms != META_ID_INVALID {
+        let m2: u32 = marrow.WorldWrite.component_merge(ms, ov.view_of())
+        if m2 != META_ID_INVALID { return m2 }
+    }
+    let m1: u32 = marrow.WorldWrite.component_merge(base_meta, ov.view_of())
+    if m1 == META_ID_INVALID { base_meta } else { m1 }
+}
+
+/// Reads stored XP (`0..=1200`) from an Experience Capsule `meta_id`.
+pub fn read_xp_capsule(cat: MaCatalog, meta_id: u32) -> i32 needs { marrow.WorldRead } {
+    let v: u32 = read_comp_u32(meta_id, cat.c_xp_cap)
+    if v > EXP_CAPSULE_MAX.to_u32() { EXP_CAPSULE_MAX } else { v.to_i32() }
+}
+
+/// Writes stored XP + `minecraft:custom_model_data` fill stage onto an Experience Capsule.
+pub fn write_xp_capsule(base_meta: u32, xp: i32) -> u32 needs { marrow.WorldWrite } {
+    let c: i32 = std.num.clamp(xp, 0i32, EXP_CAPSULE_MAX)
+    let stage: u32 = xp_capsule_fill_stage(c)
+    let snbt: str = "{\"minecraft:custom_model_data\":{floats:[${stage}.0f]}}"
+    let ms: u32 = marrow.WorldWrite.component_intern_snbt(base_meta, marrow.SNBT_ITEM_COMPONENTS, snbt)
+    let ov: Vec<u8> = mcp1_u32(KEY_XP_CAPSULE, c.to_u32())
+    if ms != META_ID_INVALID {
+        let m2: u32 = marrow.WorldWrite.component_merge(ms, ov.view_of())
+        if m2 != META_ID_INVALID { return m2 }
+    }
+    let m1: u32 = marrow.WorldWrite.component_merge(base_meta, ov.view_of())
+    if m1 == META_ID_INVALID { base_meta } else { m1 }
+}
+
+/// Reads consumed uses on an Infusion Crystal.
+pub fn read_crystal_uses(cat: MaCatalog, meta_id: u32) -> u32 needs { marrow.WorldRead } {
+    read_comp_u32(meta_id, cat.c_crystal_uses)
+}
+
+/// Writes consumed uses + desaturated `minecraft:custom_model_data` tint onto an Infusion Crystal.
+pub fn write_crystal_uses(base_meta: u32, used: u32, max_uses: u32) -> u32 needs { marrow.WorldWrite } {
+    let col: i32 = rgb_to_signed_argb(crystal_tint_rgb(used, max_uses))
+    let snbt: str = "{\"minecraft:custom_model_data\":{colors:[${col}]}}"
+    let ms: u32 = marrow.WorldWrite.component_intern_snbt(base_meta, marrow.SNBT_ITEM_COMPONENTS, snbt)
+    let ov: Vec<u8> = mcp1_u32(KEY_CRYSTAL_USES, used)
+    if ms != META_ID_INVALID {
+        let m2: u32 = marrow.WorldWrite.component_merge(ms, ov.view_of())
+        if m2 != META_ID_INVALID { return m2 }
+    }
+    let m1: u32 = marrow.WorldWrite.component_merge(base_meta, ov.view_of())
+    if m1 == META_ID_INVALID { base_meta } else { m1 }
+}
+
+/// Reads `(filled, active)` from a Watering Can `meta_id`.
+pub fn read_watering_can(cat: MaCatalog, meta_id: u32) -> (bool, bool) needs { marrow.WorldRead } {
+    (read_comp_u32(meta_id, cat.c_wc_filled) != 0u32, read_comp_u32(meta_id, cat.c_wc_active) != 0u32)
+}
+
+/// Writes `(filled, active)` onto a Watering Can `meta_id`.
+pub fn write_watering_can(base_meta: u32, filled: bool, active: bool) -> u32 needs { marrow.WorldWrite } {
+    let p: component.ComponentPatch = component.ComponentPatch.new()
+    let bf: [u8; 4] = [0u8; 4]
+    let ba: [u8; 4] = [0u8; 4]
+    wire.put_u32_le(mut bf, 0u64, if filled { 1u32 } else { 0u32 })
+    wire.put_u32_le(mut ba, 0u64, if active { 1u32 } else { 0u32 })
+    component.ComponentPatch.set_key(mut p, KEY_WC_FILLED, bf)
+    component.ComponentPatch.set_key(mut p, KEY_WC_ACTIVE, ba)
+    let ov: Vec<u8> = component.encode_patch(p)
+    let m1: u32 = marrow.WorldWrite.component_merge(base_meta, ov.view_of())
+    if m1 == META_ID_INVALID { base_meta } else { m1 }
+}
+
+/// Reads `AugmentData` from a tinkerable item's `meta_id`.
+pub fn read_augments(cat: MaCatalog, meta_id: u32) -> AugmentData needs { marrow.WorldRead } {
+    if meta_id == component.META_ID_EMPTY || meta_id == META_ID_INVALID { return augment_data_empty() }
+    let buf: [u8; 4] = [0u8; 4]
+    let rc: i64 = marrow.WorldRead.component_read(meta_id, cat.c_augments, mut buf)
+    if rc != 4i64 { return augment_data_empty() }
+    decode_augment_bytes(buf)
+}
+
+/// Writes `AugmentData` onto a tinkerable item's `meta_id`.
+pub fn write_augments(base_meta: u32, d: AugmentData) -> u32 needs { marrow.WorldWrite } {
+    let raw: [u8; 4] = encode_augment_bytes(d)
+    let ov: Vec<u8> = mcp1_single(KEY_AUGMENTS, raw)
+    let m1: u32 = marrow.WorldWrite.component_merge(base_meta, ov.view_of())
+    if m1 == META_ID_INVALID { base_meta } else { m1 }
+}
+
+/// Writes `minecraft:damage` onto `base_meta` (for hoe crafting remainders).
+pub fn write_item_damage(base_meta: u32, dmg: u32) -> u32 needs { marrow.WorldWrite } {
+    let snbt: str = "{\"minecraft:damage\":${dmg}}"
+    let m: u32 = marrow.WorldWrite.component_intern_snbt(base_meta, marrow.SNBT_ITEM_COMPONENTS, snbt)
+    if m == META_ID_INVALID { base_meta } else { m }
+}
+
+/// Returns the maximum AOE radius among equipped augments (`0` if none).
+@budget(max_heap_allocs: 0)
+pub fn max_aoe_range(cat: MaCatalog, d: AugmentData) -> u8 {
+    let r: u8 = 0u8
+    if d.slot0.to_u64() < cat.augments.len() {
+        let a: view AugmentSpec = cat.augments[d.slot0.to_u64()]
+        if (a.kind == AUG_MINING_AOE || a.kind == AUG_TILLING_AOE || a.kind == AUG_PATHING_AOE) && a.amp > r {
+            r = a.amp
+        }
+    }
+    if d.slot1.to_u64() < cat.augments.len() {
+        let a: view AugmentSpec = cat.augments[d.slot1.to_u64()]
+        if (a.kind == AUG_MINING_AOE || a.kind == AUG_TILLING_AOE || a.kind == AUG_PATHING_AOE) && a.amp > r {
+            r = a.amp
+        }
+    }
+    r
+}

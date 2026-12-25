@@ -1,0 +1,1007 @@
+namespace mysticalagriculture
+
+// Recipe matching, block-state helpers, crop growth/harvesting, farmland
+// hydration, fertilizers, watering cans, sickles/scythes, augment runtime,
+// custom crafting (`on_craft_eval`), and item tooltips (`on_item_tooltip`).
+
+/// Converts a Minecraft numeric entity ID into a live Marrow `ai.EntityId`.
+@budget(max_heap_allocs: 0)
+pub fn live_entity_id(mc_id: u32) -> ai.EntityId {
+    if mc_id == 0u32 { ai.ENTITY_NULL } else { ai.EntityId { bits: (1u64 << 32u64) | mc_id.to_u64() } }
+}
+
+/// Returns a random `u32` in `[0, bound)` (or `0` when `bound == 0`).
+@budget(max_heap_allocs: 0)
+pub fn rng_u32(mut rng: prim.SplitMix64, bound: u32) -> u32 {
+    if bound == 0u32 { return 0u32 }
+    (rng.next_u64() % bound.to_u64()).to_u32()
+}
+
+/// Returns a random `i32` in `[lo, hi]` inclusive.
+@budget(max_heap_allocs: 0)
+pub fn rng_range(mut rng: prim.SplitMix64, lo: i32, hi: i32) -> i32 {
+    if hi <= lo { return lo }
+    let span: u32 = (hi - lo + 1i32).to_u32()
+    lo + rng_u32(mut rng, span).to_i32()
+}
+
+/// Drops a `MaStack` (preserving `meta_id`) at the center of `pos`.
+pub fn drop_stack_at(pos: PosKey, s: MaStack) needs { marrow.WorldWrite } {
+    if stack_is_empty(s) { return }
+    let rem: u32 = s.count
+    while rem > 0u32 {
+        let chunk: u32 = if rem > 64u32 { 64u32 } else { rem }
+        let wp: marrow.Vec3d = marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }
+        let vel: marrow.Vec3d = marrow.Vec3d { x: 0.0, y: 0.1, z: 0.0 }
+        let _: bool = marrow.WorldWrite.drop_item_ex(pos.dim, wp, vel, stack_to_handle(stack_new(s.item_hash, chunk, s.meta_id)), 10i32)
+        rem -= chunk
+    }
+}
+
+/// Gives `s` to `player_id`'s inventory (slots `0..36`), dropping any overflow at their feet.
+pub fn give_or_drop_player(cat: MaCatalog, player_id: u32, s: MaStack) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if stack_is_empty(s) { return }
+    let im: u32 = item_max_stack_live(cat, s.item_hash, s.meta_id)
+    let rem: u32 = s.count
+    let i: u16 = 0u16
+    while i < 36u16 && rem > 0u32 {
+        let cur: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(player_id, i))
+        if stack_same(cur, s) && cur.count < im {
+            let take: u32 = std.num.min(rem, im - cur.count)
+            if marrow.WorldWrite.set_player_slot(player_id, i, stack_to_handle(stack_new(cur.item_hash, cur.count + take, cur.meta_id))) {
+                rem -= take
+            }
+        }
+        i += 1u16
+    }
+    let j: u16 = 0u16
+    while j < 36u16 && rem > 0u32 {
+        let cur: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(player_id, j))
+        if stack_is_empty(cur) {
+            let take: u32 = std.num.min(rem, im)
+            if marrow.WorldWrite.set_player_slot(player_id, j, stack_to_handle(stack_new(s.item_hash, take, s.meta_id))) {
+                rem -= take
+            }
+        }
+        j += 1u16
+    }
+    if rem > 0u32 {
+        let p: marrow.Vec3d = marrow.WorldRead.player_pos(player_id)
+        let dim: i32 = marrow.WorldRead.player_dim(player_id)
+        let vel: marrow.Vec3d = marrow.Vec3d { x: 0.0, y: 0.05, z: 0.0 }
+        let _: bool = marrow.WorldWrite.drop_item_ex(dim, p, vel, stack_to_handle(stack_new(s.item_hash, rem, s.meta_id)), 10i32)
+    }
+}
+
+/// Queries live max stack size for `(item_hash, meta_id)`, falling back to `cat_max_stack_default`.
+pub fn item_max_stack_live(cat: MaCatalog, item_hash: u64, meta_id: u32) -> u32 needs { marrow.WorldRead } {
+    if item_hash == 0u64 { return 64u32 }
+    if cat_is_unstackable(cat, item_hash) { return 1u32 }
+    match marrow.WorldRead.item_details_for(item_hash, meta_id) {
+        .Some(d) => if d.max_stack >= 1u32 && d.max_stack <= 99u32 { d.max_stack } else { 64u32 },
+        .None => 64u32,
+    }
+}
+
+/// Returns `(block_hash, base_name)` by reading `WorldRead.block_state_name(sid)` up to `[`.
+pub fn state_block_hash(sid: u32) -> u64 needs { marrow.WorldRead } {
+    if sid == 0u32 { return 0u64 }
+    let buf: [u8; 160] = [0u8; 160]
+    let rc: i64 = marrow.WorldRead.block_state_name(sid, mut buf)
+    if rc <= 0i64 { return 0u64 }
+    let n: u64 = if rc.to_u64() > 160u64 { 160u64 } else { rc.to_u64() }
+    let end: u64 = 0u64
+    while end < n && buf[end] != 91u8 { // '['
+        end += 1u64
+    }
+    if (try std.text.from_utf8_slice(buf[0u64..end])) is .Ok { value } {
+        return prim.id_hash_full(value)
+    }
+    0u64
+}
+
+/// Reads an integer block-state property (`age`, `moisture`), returning `-1` if absent.
+pub fn state_int_prop(sid: u32, prop: str) -> i32 needs { marrow.WorldRead } {
+    if sid == 0u32 { return -1i32 }
+    let buf: [u8; 16] = [0u8; 16]
+    let rc: i32 = marrow.WorldRead.block_state_prop(sid, prop, mut buf)
+    if rc <= 0i32 || rc > 16i32 { return -1i32 }
+    if (try std.text.from_utf8_slice(buf[0u64..rc.to_u64()])) is .Ok { value } {
+        let v_opt: Option<u64> = try std.num.parse_u64(value)
+        if v_opt is .Some(v) {
+            if v <= 1000u64 { return v.to_i32() }
+        }
+    }
+    -1i32
+}
+
+/// Reads horizontal `facing` (`2` N, `3` S, `4` W, `5` E) from `sid`, defaulting to `2`.
+pub fn state_facing(sid: u32) -> u8 needs { marrow.WorldRead } {
+    let buf: [u8; 16] = [0u8; 16]
+    let rc: i32 = marrow.WorldRead.block_state_prop(sid, "facing", mut buf)
+    if rc <= 0i32 || rc > 16i32 { return 2u8 }
+    let b0: u8 = buf[0u64]
+    if b0 == 110u8 { return 2u8 } // 'n'
+    if b0 == 115u8 { return 3u8 } // 's'
+    if b0 == 119u8 { return 4u8 } // 'w'
+    if b0 == 101u8 { return 5u8 } // 'e'
+    2u8
+}
+
+/// Converts horizontal facing `2..=5` to its string name.
+@budget(max_heap_allocs: 0)
+pub fn facing_name(f: u8) -> str {
+    match f {
+        2u8 => "north",
+        3u8 => "south",
+        4u8 => "west",
+        5u8 => "east",
+        _ => "north",
+    }
+}
+
+/// Computes `(dx, dy, dz)` unit offset for face `0..=5` (D, U, N, S, W, E).
+@budget(max_heap_allocs: 0)
+pub fn face_offset(face: u8) -> (i32, i32, i32) {
+    match face {
+        0u8 => (0i32, -1i32, 0i32),
+        1u8 => (0i32, 1i32, 0i32),
+        2u8 => (0i32, 0i32, -1i32),
+        3u8 => (0i32, 0i32, 1i32),
+        4u8 => (-1i32, 0i32, 0i32),
+        5u8 => (1i32, 0i32, 0i32),
+        _ => (0i32, 0i32, 0i32),
+    }
+}
+
+/// Computes player look unit vector from Minecraft `(yaw, pitch)` in degrees.
+@budget(max_heap_allocs: 0)
+pub fn look_dir(yaw_deg: f32, pitch_deg: f32) -> marrow.Vec3d {
+    let rad: f64 = 0.017453292519943295
+    let y: f64 = yaw_deg.to_f64() * rad
+    let p: f64 = pitch_deg.to_f64() * rad
+    let cp: f64 = std.f64.cos(p)
+    marrow.Vec3d {
+        x: -std.f64.sin(y) * cp
+        y: -std.f64.sin(p)
+        z: std.f64.cos(y) * cp
+    }
+}
+
+/// Returns `true` when `sid` is a water block (or waterlogged).
+pub fn state_is_water(sid: u32, source_only: bool) -> bool needs { marrow.WorldRead } {
+    if sid == 0u32 { return false }
+    let ss: [u32; 1] = [sid]
+    let out: [marrow.BlockFacts; 1] = [marrow.BlockFacts { flags: 0u32, hardness: 0.0f32, first_box: 0u32, box_count: 0u32 }]
+    if marrow.WorldRead.block_facts(ss, mut out) == 0u32 { return false }
+    let fl: u32 = out[0u64].flags
+    if (fl & marrow.BLOCK_FLUID_WATER) == 0u32 { return false }
+    if source_only { (fl & marrow.BLOCK_FLUID_SOURCE) != 0u32 } else { true }
+}
+
+/// Returns `true` when `sid` is air.
+pub fn state_is_air(sid: u32) -> bool needs { marrow.WorldRead } {
+    if sid == 0u32 { return true }
+    let ss: [u32; 1] = [sid]
+    let out: [marrow.BlockFacts; 1] = [marrow.BlockFacts { flags: 0u32, hardness: 0.0f32, first_box: 0u32, box_count: 0u32 }]
+    if marrow.WorldRead.block_facts(ss, mut out) == 0u32 { return false }
+    (out[0u64].flags & marrow.BLOCK_AIR) != 0u32
+}
+
+/// Returns block hardness for `sid`.
+pub fn state_hardness(sid: u32) -> f32 needs { marrow.WorldRead } {
+    let ss: [u32; 1] = [sid]
+    let out: [marrow.BlockFacts; 1] = [marrow.BlockFacts { flags: 0u32, hardness: -1.0f32, first_box: 0u32, box_count: 0u32 }]
+    if marrow.WorldRead.block_facts(ss, mut out) == 0u32 { return -1.0f32 }
+    out[0u64].hardness
+}
+
+/// Sets a Mystical Agriculture crop's `age` (`0..=7`) at `pos`.
+pub fn set_crop_age(cat: MaCatalog, crop_idx: u64, pos: PosKey, age: i32) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let a: i32 = std.num.clamp(age, 0i32, 7i32)
+    let name: str = "mysticalagriculture:${cat.crops[crop_idx].id}_crop[age=${a}]"
+    let .Some(sid) = marrow.WorldRead.block_state_id(name) else { return false }
+    marrow.WorldWrite.set_block(pos.dim, pos.x, pos.y, pos.z, sid)
+    true
+}
+
+/// Sets an infused farmland's `moisture` (`0..=7`) at `pos`.
+pub fn set_farmland_moisture(tier: u8, pos: PosKey, moisture: i32) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let m: i32 = std.num.clamp(moisture, 0i32, 7i32)
+    let name: str = if tier == 0u8 {
+        "minecraft:farmland[moisture=${m}]"
+    } else {
+        "mysticalagriculture:${tier_prefix(tier)}_farmland[moisture=${m}]"
+    }
+    let .Some(sid) = marrow.WorldRead.block_state_id(name) else { return false }
+    marrow.WorldWrite.set_block(pos.dim, pos.x, pos.y, pos.z, sid)
+    true
+}
+
+/// Checks whether a Mystical Agriculture crop at `pos` is allowed to grow (light & effective farmland).
+pub fn crop_can_grow(cat: MaCatalog, cfg: MaConfig, crop_idx: u64, pos: PosKey) -> bool needs { marrow.WorldRead } {
+    let below_sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y - 1i32, pos.z)
+    let below_h: u64 = state_block_hash(below_sid)
+    let ft: u8 = cat_farmland_tier(cat, below_h)
+    if cfg.requires_effective_farmland {
+        if ft < cat.crops[crop_idx].tier_val { return false }
+    }
+    true
+}
+
+/// Performs one `randomTick` growth attempt on a Mystical Agriculture crop (returns `true` if grown).
+pub fn try_random_tick_ma_crop(
+    cat: MaCatalog,
+    cfg: MaConfig,
+    mut rng: prim.SplitMix64,
+    crop_idx: u64,
+    pos: PosKey,
+    sid: u32,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let age: i32 = state_int_prop(sid, "age")
+    if age < 0i32 || age >= 7i32 { return false }
+    if !crop_can_grow(cat, cfg, crop_idx, pos) { return false }
+    let (bl, sl) = marrow.WorldRead.light_at(pos.dim, pos.x, pos.y, pos.z)
+    let light: u8 = if bl > sl { bl } else { sl }
+    if light < 9u8 { return false }
+    let below_sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y - 1i32, pos.z)
+    let moist: i32 = state_int_prop(below_sid, "moisture")
+    // Vanilla CropBlock.getGrowthSpeed approximation: moist farmland ~4.0 -> 1/7, dry ~2.0 -> 1/13.
+    let denom: u32 = if moist > 0i32 { 7u32 } else { 13u32 }
+    if rng_u32(mut rng, denom) == 0u32 {
+        return set_crop_age(cat, crop_idx, pos, age + 1i32)
+    }
+    false
+}
+
+/// Checks if water exists within `[-4..=4, 0..=1, -4..=4]` of farmland `pos` (vanilla `isNearWater`).
+pub fn farmland_near_water(pos: PosKey) -> bool needs { marrow.WorldRead } {
+    let dy: i32 = 0i32
+    while dy <= 1i32 {
+        let dz: i32 = -4i32
+        while dz <= 4i32 {
+            let dx: i32 = -4i32
+            while dx <= 4i32 {
+                if state_is_water(marrow.WorldRead.get_block(pos.dim, pos.x + dx, pos.y + dy, pos.z + dz), false) {
+                    return true
+                }
+                dx += 1i32
+            }
+            dz += 1i32
+        }
+        dy += 1i32
+    }
+    false
+}
+
+/// Applies `FertilizedEssence` (`instant = false`, `+2..5` stages) or `MysticalFertilizer` (`instant = true`, max age).
+pub fn apply_ma_fertilizer(
+    cat: MaCatalog,
+    cfg: MaConfig,
+    mut rng: prim.SplitMix64,
+    pos: PosKey,
+    instant: bool,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z)
+    if sid == 0u32 { return false }
+    let bh: u64 = state_block_hash(sid)
+    if cat_find_crop_by_block(cat, bh) is .Some(ci) {
+        let age: i32 = state_int_prop(sid, "age")
+        if age < 0i32 || age >= 7i32 { return false }
+        if !crop_can_grow(cat, cfg, ci, pos) { return false }
+        let next_age: i32 = if instant { 7i32 } else { std.num.min(7i32, age + rng_range(mut rng, 2i32, 5i32)) }
+        if set_crop_age(cat, ci, pos, next_age) {
+            let _: bool = marrow.WorldWrite.level_event(pos.dim, 1505u32, pos.x, pos.y, pos.z, 0u32)
+            return true
+        }
+        return false
+    }
+    // Vanilla CropBlock / BonemealableBlock
+    if instant {
+        if marrow.WorldRead.block_plant_info(sid) is .Some(pi) {
+            if pi.kind == marrow.PLANT_CROP && !pi.is_mature && pi.max_age > 0u16 {
+                let grew: bool = false
+                let k: u32 = 0u32
+                while k < 8u32 {
+                    if marrow.WorldWrite.apply_bonemeal(pos.dim, pos.x, pos.y, pos.z) {
+                        grew = true
+                    } else {
+                        break
+                    }
+                    k += 1u32
+                }
+                if grew {
+                    let _: bool = marrow.WorldWrite.level_event(pos.dim, 1505u32, pos.x, pos.y, pos.z, 0u32)
+                    return true
+                }
+            }
+        }
+    }
+    if marrow.WorldWrite.apply_bonemeal(pos.dim, pos.x, pos.y, pos.z) {
+        let _: bool = marrow.WorldWrite.level_event(pos.dim, 1505u32, pos.x, pos.y, pos.z, 0u32)
+        return true
+    }
+    false
+}
+
+/// Performs one watering pulse centered at `center` with square side `range` and `chance_pct`.
+pub fn do_water_area(
+    cat: MaCatalog,
+    cfg: MaConfig,
+    mut rng: prim.SplitMix64,
+    center: PosKey,
+    range: u8,
+    chance_pct: u8,
+) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let half: i32 = (range.to_i32() - 1i32) / 2i32
+    let splash_h: u64 = mc_hash("splash")
+    let dz: i32 = -half
+    while dz <= half {
+        let dx: i32 = -half
+        while dx <= half {
+            let dy: i32 = -1i32
+            while dy <= 1i32 {
+                let p: PosKey = pos_key(center.dim, center.x + dx, center.y + dy, center.z + dz)
+                let sid: u32 = marrow.WorldRead.get_block(p.dim, p.x, p.y, p.z)
+                if sid != 0u32 {
+                    let bh: u64 = state_block_hash(sid)
+                    if bh == cat.h_mc_farmland {
+                        if state_int_prop(sid, "moisture") < 7i32 {
+                            let _: bool = set_farmland_moisture(0u8, p, 7i32)
+                        }
+                    } else {
+                        let ft: u8 = cat_farmland_tier(cat, bh)
+                        if ft > 0u8 {
+                            if state_int_prop(sid, "moisture") < 7i32 {
+                                let _: bool = set_farmland_moisture(ft, p, 7i32)
+                            }
+                        } else if cat_find_crop_by_block(cat, bh) is .Some(ci) {
+                            if rng_u32(mut rng, 100u32) < chance_pct.to_u32() {
+                                let _: bool = try_random_tick_ma_crop(cat, cfg, mut rng, ci, p, sid)
+                            }
+                        }
+                    }
+                }
+                dy += 1i32
+            }
+            if rng_u32(mut rng, 3u32) == 0u32 {
+                let wp: marrow.Vec3d = marrow.Vec3d { x: (center.x + dx).to_f64() + 0.5, y: center.y.to_f64() + 1.05, z: (center.z + dz).to_f64() + 0.5 }
+                let dl: marrow.Vec3d = marrow.Vec3d { x: 0.3, y: 0.05, z: 0.3 }
+                let _: bool = marrow.WorldWrite.spawn_particle(center.dim, splash_h, wp, dl, 0.05f32, 2u32, 0u64, 0u32)
+            }
+            dx += 1i32
+        }
+        dz += 1i32
+    }
+}
+
+// ---- Recipe matching ----
+
+/// Tests whether `stack` matches `ing` using live `Data.tag_has` and `MCP1` components.
+pub fn ing_matches(cat: MaCatalog, rb: MaRecipeBook, ing: IngSpec, s: MaStack) -> bool needs { marrow.WorldRead, marrow.Data } {
+    if ing.kind == ING_EMPTY { return stack_is_empty(s) }
+    if stack_is_empty(s) { return false }
+    if ing.kind == ING_ITEM { return s.item_hash == ing.hash }
+    if ing.kind == ING_ITEM2 { return s.item_hash == ing.hash || s.item_hash == ing.alt_hash }
+    if ing.kind == ING_TAG {
+        if ing.hash == cat.h_tag_crystals {
+            return s.item_hash == cat.h_crystal || s.item_hash == cat.h_master_crystal
+        }
+        return marrow.Data.tag_has(ing.hash, resource.key_from_bits(s.item_hash))
+    }
+    if ing.kind == ING_SOUL_JAR {
+        if s.item_hash != cat.h_soul_jar { return false }
+        let d: SoulJarData = read_soul_jar(cat, s.meta_id)
+        if d.soul_idx != ing.aux || d.soul_idx.to_u64() >= cat.souls.len() { return false }
+        return d.milli >= cat.souls[d.soul_idx.to_u64()].req_milli
+    }
+    if ing.kind == ING_XP_CAP {
+        if s.item_hash != cat.h_xp_capsule { return false }
+        return read_xp_capsule(cat, s.meta_id) >= EXP_CAPSULE_MAX
+    }
+    if ing.kind == ING_ANY {
+        let start: u64 = ing.pool_start.to_u64()
+        let end: u64 = start + ing.pool_len.to_u64()
+        let i: u64 = start
+        while i < end && i < rb.alt_pool.len() {
+            let (h, is_tag) = rb.alt_pool[i]
+            if is_tag {
+                if marrow.Data.tag_has(h, resource.key_from_bits(s.item_hash)) { return true }
+            } else if s.item_hash == h {
+                return true
+            }
+            i += 1u64
+        }
+        return false
+    }
+    false
+}
+
+/// Looks up `(burn_ticks, remainder_hash)` for a furnace fuel item (`(0, 0)` if not a fuel).
+pub fn lookup_fuel(rb: MaRecipeBook, item_hash: u64) -> (i32, u64) needs { marrow.Data } {
+    if item_hash == 0u64 { return (0i32, 0u64) }
+    let i: u64 = 0u64
+    while i < rb.fuels.len() {
+        let f: FuelEntry = rb.fuels[i]
+        if !f.is_tag && f.hash == item_hash { return (f.ticks, f.remainder_hash) }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < rb.fuels.len() {
+        let f: FuelEntry = rb.fuels[j]
+        if f.is_tag && marrow.Data.tag_has(f.hash, resource.key_from_bits(item_hash)) {
+            return (f.ticks, f.remainder_hash)
+        }
+        j += 1u64
+    }
+    (0i32, 0u64)
+}
+
+/// Finds a matching `InfusionRecipe` index for `center` and 8 `ped_stacks` (unordered).
+pub fn match_infusion(cat: MaCatalog, rb: MaRecipeBook, center: MaStack, ped_stacks: [MaStack; 8]) -> Option<u64> needs { marrow.WorldRead, marrow.Data } {
+    if stack_is_empty(center) { return .None }
+    let non_empty: u8 = 0u8
+    let k: u64 = 0u64
+    while k < 8u64 {
+        if !stack_is_empty(ped_stacks[k]) { non_empty += 1u8 }
+        k += 1u64
+    }
+    let ri: u64 = 0u64
+    while ri < rb.infusion.len() {
+        let r: view InfusionRecipe = rb.infusion[ri]
+        if r.count == non_empty && (r.crop_idx == 255u8 || (r.crop_idx.to_u64() < cat.crops.len() && cat.crops[r.crop_idx.to_u64()].enabled)) {
+            if ing_matches(cat, rb, r.input, center) {
+                let used: [bool; 8] = [false; 8]
+                let ok: bool = true
+                let ii: u64 = 0u64
+                while ii < r.count.to_u64() {
+                    let found: bool = false
+                    let pi: u64 = 0u64
+                    while pi < 8u64 {
+                        if !used[pi] && !stack_is_empty(ped_stacks[pi]) && ing_matches(cat, rb, r.ings[ii], ped_stacks[pi]) {
+                            used[pi] = true
+                            found = true
+                            break
+                        }
+                        pi += 1u64
+                    }
+                    if !found {
+                        ok = false
+                        break
+                    }
+                    ii += 1u64
+                }
+                if ok { return .Some(ri) }
+            }
+        }
+        ri += 1u64
+    }
+    .None
+}
+
+/// Finds a matching `AwakeningRecipe` index for `center`, 4 `peds`, and 4 `vessels`.
+/// Also returns `vessel_map[ess_i] = vessel_slot_i` for atomic consumption.
+pub fn match_awakening(
+    cat: MaCatalog,
+    rb: MaRecipeBook,
+    center: MaStack,
+    peds: [MaStack; 4],
+    vessels: [MaStack; 4],
+) -> Option<(u64, [u8; 4])> needs { marrow.WorldRead, marrow.Data } {
+    if stack_is_empty(center) { return .None }
+    let ri: u64 = 0u64
+    while ri < rb.awakening.len() {
+        let r: view AwakeningRecipe = rb.awakening[ri]
+        if ing_matches(cat, rb, r.input, center) {
+            let pused: [bool; 4] = [false; 4]
+            let pok: bool = true
+            let ii: u64 = 0u64
+            while ii < 4u64 {
+                let found: bool = false
+                let pi: u64 = 0u64
+                while pi < 4u64 {
+                    if !pused[pi] && ing_matches(cat, rb, r.ings[ii], peds[pi]) {
+                        pused[pi] = true
+                        found = true
+                        break
+                    }
+                    pi += 1u64
+                }
+                if !found {
+                    pok = false
+                    break
+                }
+                ii += 1u64
+            }
+            if pok {
+                let vused: [bool; 4] = [false; 4]
+                let vmap: [u8; 4] = [0u8; 4]
+                let vok: bool = true
+                let ei: u64 = 0u64
+                while ei < 4u64 {
+                    let found: bool = false
+                    let vi: u64 = 0u64
+                    while vi < 4u64 {
+                        if !vused[vi] && vessels[vi].item_hash == r.ess_hash[ei] && vessels[vi].count >= r.ess_count[ei] {
+                            vused[vi] = true
+                            vmap[ei] = vi.to_u8()
+                            found = true
+                            break
+                        }
+                        vi += 1u64
+                    }
+                    if !found {
+                        vok = false
+                        break
+                    }
+                    ei += 1u64
+                }
+                if vok { return .Some((ri, vmap)) }
+            }
+        }
+        ri += 1u64
+    }
+    .None
+}
+
+/// Evaluates the Enchanter's 3 slots, returning `(recipe_idx, level, swapped, out_hash)` if valid.
+pub fn match_enchanter(cat: MaCatalog, rb: MaRecipeBook, s0: MaStack, s1: MaStack, target: MaStack) -> Option<(u64, u8, bool, u64)> needs { marrow.WorldRead, marrow.Data } {
+    if stack_is_empty(target) { return .None }
+    let is_book: bool = target.item_hash == cat.h_mc_book
+    let cur_enchs: [marrow.ItemEnchantment; 32] = [marrow.ItemEnchantment { hash: 0u64, level: 0u32 }; 32]
+    let ec: u32 = if is_book { 0u32 } else { marrow.WorldRead.item_enchantments_for(target.item_hash, target.meta_id, mut cur_enchs) }
+    let ec_n: u64 = if ec.to_u64() > 32u64 { 32u64 } else { ec.to_u64() }
+
+    let ri: u64 = 0u64
+    while ri < rb.enchanter.len() {
+        let r: view EnchanterRecipe = rb.enchanter[ri]
+        let swapped: bool = false
+        let matched: bool = false
+        if ing_matches(cat, rb, r.ing0, s0) && ing_matches(cat, rb, r.ing1, s1) {
+            matched = true
+            swapped = false
+        } else if ing_matches(cat, rb, r.ing0, s1) && ing_matches(cat, rb, r.ing1, s0) {
+            matched = true
+            swapped = true
+        }
+        if matched {
+            let a_cnt: u32 = if swapped { s1.count } else { s0.count }
+            let b_cnt: u32 = if swapped { s0.count } else { s1.count }
+            let l0: u32 = if r.cnt0 > 0u32 { a_cnt / r.cnt0 } else { r.max_level.to_u32() }
+            let l1: u32 = if r.ing1.kind == ING_EMPTY || r.cnt1 == 0u32 { r.max_level.to_u32() } else { b_cnt / r.cnt1 }
+            let lvl_u: u32 = std.num.min(std.num.min(l0, l1), r.max_level.to_u32())
+            if lvl_u >= 1u32 {
+                if is_book {
+                    return .Some((ri, lvl_u.to_u8(), swapped, cat.h_mc_ench_book))
+                }
+                let can_sup: bool = if r.supported_is_tag {
+                    marrow.Data.tag_has(r.supported_hash, resource.key_from_bits(target.item_hash))
+                } else {
+                    target.item_hash == r.supported_hash
+                }
+                if can_sup {
+                    let compat: bool = true
+                    let ei: u64 = 0u64
+                    while ei < ec_n {
+                        let ce: marrow.ItemEnchantment = cur_enchs[ei]
+                        if ce.hash == r.ench_hash {
+                            if ce.level >= lvl_u { compat = false }
+                        } else if r.excl_mask != 0u16 {
+                            // Check if existing enchantment shares a vanilla exclusive set.
+                            let oi: u64 = 0u64
+                            while oi < rb.enchanter.len() {
+                                if rb.enchanter[oi].ench_hash == ce.hash && (rb.enchanter[oi].excl_mask & r.excl_mask) != 0u16 {
+                                    compat = false
+                                    break
+                                }
+                                oi += 1u64
+                            }
+                        }
+                        ei += 1u64
+                    }
+                    if compat {
+                        return .Some((ri, lvl_u.to_u8(), swapped, target.item_hash))
+                    }
+                }
+            }
+        }
+        ri += 1u64
+    }
+    .None
+}
+
+/// Builds the enchanted output `MaStack` for an Enchanter match via `component_intern_snbt`.
+pub fn build_enchanter_output(cat: MaCatalog, rb: MaRecipeBook, target: MaStack, ri: u64, lvl: u8) -> MaStack needs { marrow.WorldWrite } {
+    let eid: str = rb.enchanter[ri].ench_id.clone()
+    if target.item_hash == cat.h_mc_book {
+        let snbt: str = "{\"minecraft:stored_enchantments\":{\"${eid}\":${lvl}}}"
+        let mid: u32 = marrow.WorldWrite.component_intern_snbt(component.META_ID_EMPTY, marrow.SNBT_ITEM_COMPONENTS, snbt)
+        if mid == META_ID_INVALID { return stack_empty() }
+        return stack_new(cat.h_mc_ench_book, 1u32, mid)
+    }
+    let snbt: str = "{\"minecraft:enchantments\":{\"${eid}\":${lvl}}}"
+    let mid: u32 = marrow.WorldWrite.component_intern_snbt(target.meta_id, marrow.SNBT_ITEM_COMPONENTS, snbt)
+    if mid == META_ID_INVALID { return stack_empty() }
+    stack_new(target.item_hash, 1u32, mid)
+}
+
+/// Matches a `ReprocessorRecipe`.
+@budget(max_heap_allocs: 0)
+pub fn match_reprocessor(rb: MaRecipeBook, input_hash: u64) -> Option<ReprocessorRecipe> {
+    let i: u64 = 0u64
+    while i < rb.reprocessor.len() {
+        if rb.reprocessor[i].input_hash == input_hash { return .Some(rb.reprocessor[i]) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Matches a `SmeltRecipe`.
+pub fn match_smelting(cat: MaCatalog, rb: MaRecipeBook, input: MaStack) -> Option<SmeltRecipe> needs { marrow.WorldRead, marrow.Data } {
+    let i: u64 = 0u64
+    while i < rb.smelting.len() {
+        if ing_matches(cat, rb, rb.smelting[i].input, input) { return .Some(rb.smelting[i]) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Matches a `SoulExtractionRecipe`.
+pub fn match_soul_extraction(cat: MaCatalog, rb: MaRecipeBook, input: MaStack) -> Option<SoulExtractionRecipe> needs { marrow.WorldRead, marrow.Data } {
+    let i: u64 = 0u64
+    while i < rb.soul_extraction.len() {
+        if ing_matches(cat, rb, rb.soul_extraction[i].input, input) { return .Some(rb.soul_extraction[i]) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Matches a `SpawnerRecipe`.
+pub fn match_spawner(cat: MaCatalog, rb: MaRecipeBook, input: MaStack) -> Option<SpawnerRecipe> needs { marrow.WorldRead, marrow.Data } {
+    let i: u64 = 0u64
+    while i < rb.spawner.len() {
+        if ing_matches(cat, rb, rb.spawner[i].input, input) { return .Some(rb.spawner[i]) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Matches an `OreInfusionRecipe`, returning `(recipe, swapped)`.
+pub fn match_ore_infusion(cat: MaCatalog, rb: MaRecipeBook, s0: MaStack, s1: MaStack) -> Option<(OreInfusionRecipe, bool)> needs { marrow.WorldRead, marrow.Data } {
+    if stack_is_empty(s0) || stack_is_empty(s1) { return .None }
+    let i: u64 = 0u64
+    while i < rb.ore_infusion.len() {
+        let r: OreInfusionRecipe = rb.ore_infusion[i]
+        if s0.count >= r.cnt0 && s1.count >= r.cnt1 && ing_matches(cat, rb, r.ing0, s0) && ing_matches(cat, rb, r.ing1, s1) {
+            return .Some((r, false))
+        }
+        if s1.count >= r.cnt0 && s0.count >= r.cnt1 && ing_matches(cat, rb, r.ing0, s1) && ing_matches(cat, rb, r.ing1, s0) {
+            return .Some((r, true))
+        }
+        i += 1u64
+    }
+    .None
+}
+
+// ---- Custom crafting (`on_craft_eval`) ----
+
+/// Evaluates all `marrow:custom_crafting` recipes (8 crystal, 86 transfer, 7 farmland_till, soul_jar_empty, seed_crafting).
+pub fn eval_custom_craft(cat: MaCatalog, rb: MaRecipeBook, cfg: MaConfig, ci: marrow.CraftInput) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let w: u64 = ci.width.to_u64()
+    let h: u64 = ci.height.to_u64()
+    let total: u64 = w * h
+    if total == 0u64 || total > 9u64 || ci.slots.len() < total { return }
+    let empty_rem: [marrow.StackHandle; 0] = []
+
+    // 1. soul_jar_empty
+    if ci.recipe_hash == cat.h_rec_soul_jar_empty {
+        let found: u32 = 0u32
+        let ok: bool = true
+        let i: u64 = 0u64
+        while i < total {
+            let s: MaStack = stack_from_handle(ci.slots[i])
+            if !stack_is_empty(s) {
+                if s.item_hash == cat.h_soul_jar && read_soul_jar(cat, s.meta_id).milli > 0u32 {
+                    found += 1u32
+                } else {
+                    ok = false
+                }
+            }
+            i += 1u64
+        }
+        if ok && found == 1u32 {
+            let _: bool = marrow.WorldWrite.set_craft_output(stack_to_handle(stack_new(cat.h_soul_jar, 1u32, 0u32)), empty_rem)
+        }
+        return
+    }
+
+    // 2. seed_crafting (3x3, only when cfg.seed_crafting_recipes is true)
+    if ci.recipe_hash == cat.h_rec_seed_crafting {
+        if !cfg.seed_crafting_recipes || w != 3u64 || h != 3u64 { return }
+        let center: MaStack = stack_from_handle(ci.slots[4u64])
+        let peds: [MaStack; 8] = [
+            stack_from_handle(ci.slots[0u64]), stack_from_handle(ci.slots[1u64]),
+            stack_from_handle(ci.slots[2u64]), stack_from_handle(ci.slots[3u64]),
+            stack_from_handle(ci.slots[5u64]), stack_from_handle(ci.slots[6u64]),
+            stack_from_handle(ci.slots[7u64]), stack_from_handle(ci.slots[8u64]),
+        ]
+        if match_infusion(cat, rb, center, peds) is .Some(ri) {
+            if rb.infusion[ri].crop_idx != 255u8 {
+                let out: MaStack = stack_new(rb.infusion[ri].result_hash, 1u32, 0u32)
+                let _: bool = marrow.WorldWrite.set_craft_output(stack_to_handle(out), empty_rem)
+            }
+        }
+        return
+    }
+
+    // 3. farmland_till (7 shapeless recipes: hoe + dirt + optional essence; damages hoe by 1)
+    let fi: u64 = 0u64
+    while fi < rb.farmland_till.len() {
+        let ft: FarmlandTillSpec = rb.farmland_till[fi]
+        if ft.id_hash == ci.recipe_hash {
+            let hoe_idx: i32 = -1i32
+            let got_dirt: bool = false
+            let got_ess: bool = ft.essence_hash == 0u64
+            let bad: bool = false
+            let i: u64 = 0u64
+            while i < total {
+                let s: MaStack = stack_from_handle(ci.slots[i])
+                if !stack_is_empty(s) {
+                    if !got_dirt && s.item_hash == cat.h_mc_dirt {
+                        got_dirt = true
+                    } else if !got_ess && s.item_hash == ft.essence_hash {
+                        got_ess = true
+                    } else if hoe_idx < 0i32 && marrow.Data.tag_has(cat.h_tag_hoes, resource.key_from_bits(s.item_hash)) {
+                        hoe_idx = i.to_i32()
+                    } else {
+                        bad = true
+                    }
+                }
+                i += 1u64
+            }
+            if !bad && got_dirt && got_ess && hoe_idx >= 0i32 {
+                let rems: [marrow.StackHandle; 9] = [marrow.stack_handle_empty(); 9]
+                let hs: MaStack = stack_from_handle(ci.slots[hoe_idx.to_u64()])
+                let keep_hoe: MaStack = match marrow.WorldRead.item_details_for(hs.item_hash, hs.meta_id) {
+                    .Some(det) => {
+                        if det.max_damage == 0u32 || (det.flags & marrow.ITEM_FLAG_UNBREAKABLE) != 0u32 {
+                            stack_new(hs.item_hash, 1u32, hs.meta_id)
+                        } else if det.damage + 1u32 >= det.max_damage {
+                            stack_empty()
+                        } else {
+                            stack_new(hs.item_hash, 1u32, write_item_damage(hs.meta_id, det.damage + 1u32))
+                        }
+                    },
+                    .None => stack_new(hs.item_hash, 1u32, hs.meta_id),
+                }
+                rems[hoe_idx.to_u64()] = stack_to_handle(keep_hoe)
+                let _: bool = marrow.WorldWrite.set_craft_output(
+                    stack_to_handle(stack_new(ft.result_hash, 1u32, 0u32)),
+                    rems[0u64..total],
+                )
+            }
+            return
+        }
+        fi += 1u64
+    }
+
+    // 4. Shaped custom (8 crystal + 86 transfer_damage / transfer_components)
+    let si: u64 = 0u64
+    while si < rb.shaped_custom.len() {
+        let r: view ShapedCustomRecipe = rb.shaped_custom[si]
+        if r.id_hash == ci.recipe_hash {
+            if r.width.to_u64() != w || r.height.to_u64() != h { return }
+            let ok: bool = true
+            let i: u64 = 0u64
+            while i < total {
+                if !ing_matches(cat, rb, r.ings[i], stack_from_handle(ci.slots[i])) {
+                    ok = false
+                    break
+                }
+                i += 1u64
+            }
+            if !ok { return }
+            if r.mode == 0u8 {
+                // Infusion crystal recipe: keep master crystal forever, increment basic crystal uses (break at max).
+                let rems: [marrow.StackHandle; 9] = [marrow.stack_handle_empty(); 9]
+                let k: u64 = 0u64
+                while k < total {
+                    let s: MaStack = stack_from_handle(ci.slots[k])
+                    if s.item_hash == cat.h_master_crystal {
+                        rems[k] = stack_to_handle(stack_new(cat.h_master_crystal, 1u32, s.meta_id))
+                    } else if s.item_hash == cat.h_crystal {
+                        let used: u32 = read_crystal_uses(cat, s.meta_id)
+                        let next_used: u32 = used + 1u32
+                        if next_used < cfg.infusion_crystal_uses {
+                            let nm: u32 = write_crystal_uses(s.meta_id, next_used, cfg.infusion_crystal_uses)
+                            rems[k] = stack_to_handle(stack_new(cat.h_crystal, 1u32, nm))
+                        }
+                    }
+                    k += 1u64
+                }
+                let _: bool = marrow.WorldWrite.set_craft_output(
+                    stack_to_handle(stack_new(r.result_hash, r.result_count, 0u32)),
+                    rems[0u64..total],
+                )
+            } else {
+                // Transfer components (and damage/enchantments/augments) from the source gear/watering-can slot.
+                let src_meta: u32 = 0u32
+                if r.transfer_slot.to_u64() < total {
+                    src_meta = stack_from_handle(ci.slots[r.transfer_slot.to_u64()]).meta_id
+                } else {
+                    let k: u64 = 0u64
+                    while k < total {
+                        let s: MaStack = stack_from_handle(ci.slots[k])
+                        if cat_find_tinkerable(cat, s.item_hash).is_some() || cat_find_watering_can(cat, s.item_hash).is_some() || s.meta_id != 0u32 {
+                            src_meta = s.meta_id
+                            if cat_find_tinkerable(cat, s.item_hash).is_some() { break }
+                        }
+                        k += 1u64
+                    }
+                }
+                let _: bool = marrow.WorldWrite.set_craft_output(
+                    stack_to_handle(stack_new(r.result_hash, r.result_count, src_meta)),
+                    empty_rem,
+                )
+            }
+            return
+        }
+        si += 1u64
+    }
+}
+
+// ---- Tooltips (`on_item_tooltip`) ----
+
+/// Builds Mystical Agriculture hover tooltip lines (shared by `on_item_tooltip` and in-GUI tooltips).
+pub fn build_tooltip_lines(cat: MaCatalog, cfg: MaConfig, ih: u64, mid: u32, adv: bool) -> Vec<str> needs { marrow.WorldRead } {
+    let out: Vec<str> = Vec.new<str>()
+
+    if ih == cat.h_crystal {
+        let used: u32 = read_crystal_uses(cat, mid)
+        let rem: u32 = if used >= cfg.infusion_crystal_uses { 0u32 } else { cfg.infusion_crystal_uses - used }
+        out.push("§7Uses Left: §f${rem}")
+        return out
+    }
+    if ih == cat.h_master_crystal {
+        out.push("§7Uses Left: §dUnlimited")
+        return out
+    }
+    if ih == cat.h_soul_jar {
+        let d: SoulJarData = read_soul_jar(cat, mid)
+        if d.soul_idx == SOUL_NONE || d.soul_idx.to_u64() >= cat.souls.len() {
+            out.push("§7Empty")
+        } else {
+            let st: view SoulTypeSpec = cat.souls[d.soul_idx.to_u64()]
+            out.push("§7${st.display} (${format_milli_souls(d.milli)}/${st.req_milli / 1000u32})")
+            if adv { out.push("§8MST ID: mysticalagriculture:${st.id}") }
+        }
+        return out
+    }
+    if ih == cat.h_xp_capsule {
+        let xp: i32 = read_xp_capsule(cat, mid)
+        out.push("§7${xp} / ${EXP_CAPSULE_MAX} Experience Points")
+        return out
+    }
+    if ih == cat.h_fert_essence {
+        out.push("§7${cfg.fertilized_essence_bps / 100u32}% drop chance from Resource Crops")
+        return out
+    }
+    if ih == cat.h_myst_fert {
+        out.push("§7Instantly grows a crop to maturity.")
+        return out
+    }
+    let dk: u8 = cat_dagger_kind(cat, ih)
+    if dk == 1u8 {
+        out.push("§aPassive Attuned")
+        out.push("§7Grants additional souls from peaceful creatures.")
+        return out
+    }
+    if dk == 2u8 {
+        out.push("§cHostile Attuned")
+        out.push("§7Grants additional souls from hostile creatures.")
+        return out
+    }
+    if dk == 3u8 {
+        out.push("§dCreative Attuned")
+        out.push("§7Grants *infinite* souls from all creatures.")
+        return out
+    }
+    if cat_find_watering_can(cat, ih) is .Some(wc) {
+        let (filled, active) = read_watering_can(cat, mid)
+        let cc: str = if wc.tier == 0u8 { "§f" } else { tier_color_code(wc.tier) }
+        out.push("§7Area: ${cc}${wc.range}x${wc.range}")
+        out.push(if filled { "§bFilled" } else { "§7Empty (use on water)" })
+        if wc.tier > 0u8 {
+            out.push(if active { "§aAuto-Water: ON" } else { "§7Sneak + Right-Click to toggle" })
+        }
+        return out
+    }
+    let ft: u8 = cat_farmland_tier(cat, ih)
+    if ft > 0u8 {
+        let tv: u8 = if ft == 6u8 { 5u8 } else { ft }
+        out.push("§7Tier: ${tier_color_code(tv)}${tv}")
+        return out
+    }
+    let at: u8 = cat_accelerator_tier(cat, ih)
+    if at > 0u8 {
+        let tv: u8 = if at == 6u8 { 5u8 } else { at }
+        out.push("§7Grows the plant above it faster.")
+        out.push("§7Range: ${tier_color_code(tv)}${at.to_u32() * 9u32} §7Blocks")
+        return out
+    }
+    let ut: u8 = cat_upgrade_tier(cat, ih)
+    if ut > 0u8 {
+        let tv: u8 = if ut == 6u8 { 5u8 } else { ut }
+        let cc: str = tier_color_code(tv)
+        out.push("§7Tier: ${cc}${tv}")
+        out.push("§7Speed: ${cc}${upgrade_op_time(1000i32, ut) / 10i32}% time  §7Fuel: ${cc}${upgrade_fuel_usage(1i32, ut)}x")
+        out.push("§7Capacity: ${cc}${upgrade_fuel_cap(1i32, ut)}x  §7Range: ${cc}+${upgrade_added_range(ut)}")
+        return out
+    }
+    if ih == cat.be_blocks[(BE_INFUSION_ALTAR - 1u8).to_u64()] || ih == cat.be_blocks[(BE_AWAKENING_ALTAR - 1u8).to_u64()] {
+        out.push("§7Activate with a Wand or Redstone signal.")
+        return out
+    }
+    if cat_find_crop_by_seed(cat, ih) is .Some(ci) {
+        let c: view CropSpec = cat.crops[ci]
+        let tlbl: str = if c.tier == 0u8 { "Elemental" } else { "${c.tier_val}" }
+        out.push("§7Tier: ${tier_color_code(c.tier_val)}${tlbl}")
+        if cfg.requires_effective_farmland {
+            out.push("§7Requires Tier ${c.tier_val}+ Farmland")
+        }
+        if adv { out.push("§8Crop ID: mysticalagriculture:${c.id}") }
+        return out
+    }
+    if cat_find_augment(cat, ih) is .Some(ai_idx) {
+        let a: view AugmentSpec = cat.augments[ai_idx.to_u64()]
+        out.push("§7Tier: ${tier_color_code(a.tier)}${a.tier}")
+        if adv { out.push("§8Augment ID: mysticalagriculture:${a.id}") }
+        return out
+    }
+    if cat_find_tinkerable(cat, ih) is .Some(ts) {
+        if ts.gear_kind == 5u8 { out.push("§cNot Yet Implemented") }
+        out.push("§7Tier: ${tier_color_code(ts.tier)}${ts.tier}")
+        if ts.aoe_range > 0u8 {
+            let side: u32 = ts.aoe_range.to_u32() * 2u32 + 1u32
+            out.push("§7Area: ${tier_color_code(ts.tier)}${side}x${side}")
+        }
+        if ts.draw_speed_pct > 0u16 {
+            out.push("§7Draw Speed: §f${ts.draw_speed_pct / 100u16}.${(ts.draw_speed_pct % 100u16) / 10u16}x  §7Bonus Damage: §f+${ts.bonus_dmg_tenths / 10u16}.${ts.bonus_dmg_tenths % 10u16}")
+        }
+        if ts.mat_tier == 6u8 && ts.gear_kind >= 13u8 && cfg.awakened_supremium_set_bonus {
+            out.push("§7Set Bonus: §6Plant Growth AOE")
+        }
+        let ad: AugmentData = read_augments(cat, mid)
+        if ad.slot0 != AUG_SLOT_EMPTY || ad.slot1 != AUG_SLOT_EMPTY {
+            out.push("§7Augments:")
+            if ad.slot0.to_u64() < cat.augments.len() {
+                out.push(" §8- §f${cat.augments[ad.slot0.to_u64()].display}")
+            }
+            if ad.slot1.to_u64() < cat.augments.len() {
+                out.push(" §8- §f${cat.augments[ad.slot1.to_u64()].display}")
+            }
+            if ad.off_h != 0i8 || ad.off_v != 0i8 {
+                out.push("§7AOE Offset: §f(${ad.off_h}, ${ad.off_v})")
+            }
+        } else {
+            out.push("§8Augment Slots: ${ts.slots}")
+        }
+        return out
+    }
+    if cat_find_harvest_tool(cat, ih) is .Some(ht) {
+        let side: u32 = ht.range.to_u32() * 2u32 + 1u32
+        out.push("§7Area: §f${side}x${side}")
+    }
+    out
+}
+
+/// Emits Mystical Agriculture hover tooltip lines for `ctx`.
+pub fn emit_item_tooltip(cat: MaCatalog, cfg: MaConfig, ctx: marrow.TooltipContext) needs { marrow.Ui, marrow.WorldRead } {
+    let adv: bool = (ctx.flags & marrow.TOOLTIP_FLAG_ADVANCED) != 0u32
+    let lines: Vec<str> = build_tooltip_lines(cat, cfg, ctx.item_hash, ctx.meta_id, adv)
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let _: bool = marrow.Ui.tooltip_add_line(lines[i], 0xAAAAAAFFu32, 0u8)
+        i += 1u64
+    }
+}

@@ -1,0 +1,18 @@
+{
+  "type": "marrow:custom_crafting",
+  "id": "mysticalagriculture:soulium_dagger",
+  "category": "equipment",
+  "pattern": [
+    " D ",
+    "ISI",
+    " D "
+  ],
+  "key": {
+    "D": "mysticalagriculture:soulium_dust",
+    "I": "mysticalagriculture:soulium_ingot",
+    "S": "minecraft:golden_sword"
+  },
+  "result": {
+    "id": "mysticalagriculture:soulium_dagger"
+  }
+}

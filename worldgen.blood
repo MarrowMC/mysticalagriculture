@@ -1,0 +1,255 @@
+namespace mysticalagriculture
+
+// Deterministic `HOOK_CHUNK_GEN` ore and Soulstone cluster generator matching
+// upstream `data/mysticalagriculture/worldgen/` and `SoulstoneFeature.java`:
+// - Prosperity Ore: Overworld, count 12, size 8, Y -60..=24 (stone + deepslate)
+// - Inferium Ore:   Overworld, count 16, size 8, Y -32..=64 (stone + deepslate)
+// - Soulstone:      Nether,    count 4,  size 64, Y 0..=128 (netherrack, with
+//                   `souliumOreChance` embedded `soulium_ore`, default 5%).
+// Always tags placed mod blocks with `marrow.mod_block_state(def_idx)`.
+
+/// Cached runtime block state IDs for world generation.
+@derive(Copy, Eq)
+pub struct WgStateCache {
+    /// Whether the cache has been populated.
+    pub ready: bool
+    /// `minecraft:stone` state ID.
+    pub stone: u32
+    /// `minecraft:granite` state ID.
+    pub granite: u32
+    /// `minecraft:diorite` state ID.
+    pub diorite: u32
+    /// `minecraft:andesite` state ID.
+    pub andesite: u32
+    /// `minecraft:deepslate` state ID.
+    pub deepslate: u32
+    /// `minecraft:tuff` state ID.
+    pub tuff: u32
+    /// `minecraft:netherrack` state ID.
+    pub netherrack: u32
+    /// `mysticalagriculture:prosperity_ore` tagged state.
+    pub pros_ore: u32
+    /// `mysticalagriculture:deepslate_prosperity_ore` tagged state.
+    pub ds_pros_ore: u32
+    /// `mysticalagriculture:inferium_ore` tagged state.
+    pub inf_ore: u32
+    /// `mysticalagriculture:deepslate_inferium_ore` tagged state.
+    pub ds_inf_ore: u32
+    /// `mysticalagriculture:soulstone` tagged state.
+    pub soulstone: u32
+    /// `mysticalagriculture:soulium_ore` tagged state.
+    pub soulium_ore: u32
+}
+
+/// Returns an uninitialized `WgStateCache`.
+@budget(max_heap_allocs: 0)
+pub fn WgStateCache.empty() -> WgStateCache {
+    WgStateCache {
+        ready: false,
+        stone: 0u32, granite: 0u32, diorite: 0u32, andesite: 0u32,
+        deepslate: 0u32, tuff: 0u32, netherrack: 0u32,
+        pros_ore: 0u32, ds_pros_ore: 0u32, inf_ore: 0u32, ds_inf_ore: 0u32,
+        soulstone: 0u32, soulium_ore: 0u32,
+    }
+}
+
+priv fn mod_blk_sid(path: str) -> u32 needs { marrow.Data } {
+    match marrow.Data.find_def_id(content.TBL_BLOCK.to_u8(), ma_hash(path)) {
+        .Some(idx) => marrow.mod_block_state(idx),
+        .None => 0u32,
+    }
+}
+
+priv fn mc_blk_sid(name: str) -> u32 needs { marrow.WorldRead } {
+    marrow.WorldRead.block_state_id(name) ?? 0u32
+}
+
+/// Populates `WgStateCache` once per world load.
+pub fn wg_ensure_cache(mut c: WgStateCache) needs { marrow.WorldRead, marrow.Data } {
+    if c.ready { return }
+    c.stone = mc_blk_sid("minecraft:stone")
+    c.granite = mc_blk_sid("minecraft:granite")
+    c.diorite = mc_blk_sid("minecraft:diorite")
+    c.andesite = mc_blk_sid("minecraft:andesite")
+    c.deepslate = mc_blk_sid("minecraft:deepslate[axis=y]")
+    if c.deepslate == 0u32 { c.deepslate = mc_blk_sid("minecraft:deepslate") }
+    c.tuff = mc_blk_sid("minecraft:tuff")
+    c.netherrack = mc_blk_sid("minecraft:netherrack")
+    c.pros_ore = mod_blk_sid("prosperity_ore")
+    c.ds_pros_ore = mod_blk_sid("deepslate_prosperity_ore")
+    c.inf_ore = mod_blk_sid("inferium_ore")
+    c.ds_inf_ore = mod_blk_sid("deepslate_inferium_ore")
+    c.soulstone = mod_blk_sid("soulstone")
+    c.soulium_ore = mod_blk_sid("soulium_ore")
+    c.ready = true
+}
+
+/// Deterministic chunk seed mixer.
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+pub fn wg_chunk_seed(world_seed: u64, dim: i32, cx: i32, cz: i32, salt: u64) -> u64 {
+    let hx: u64 = (cx.to_i64() & 0xFFFF_FFFFi64).to_u64()
+    let hz: u64 = (cz.to_i64() & 0xFFFF_FFFFi64).to_u64()
+    let hd: u64 = (dim.to_i64() & 0xFFFF_FFFFi64).to_u64()
+    world_seed ^ (hx * 0x9E37_79B9_7F4A_7C15u64) ^ (hz * 0xBF58_476D_1CE4_E5B9u64) ^ (hd * 0x94D0_49BB_1331_11EBu64) ^ salt
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_stone_rep(c: WgStateCache, sid: u32) -> bool {
+    sid != 0u32 && (sid == c.stone || sid == c.granite || sid == c.diorite || sid == c.andesite)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_deepslate_rep(c: WgStateCache, sid: u32) -> bool {
+    sid != 0u32 && (sid == c.deepslate || sid == c.tuff)
+}
+
+priv fn place_overworld_vein(
+    c: WgStateCache,
+    mut rng: prim.SplitMix64,
+    dim: i32,
+    bx: i32,
+    bz: i32,
+    ox: i32,
+    oy: i32,
+    oz: i32,
+    min_y: i32,
+    max_y: i32,
+    size: u32,
+    stone_ore: u32,
+    ds_ore: u32,
+) -> u32 needs { marrow.WorldRead, marrow.WorldWrite } {
+    let placed: u32 = 0u32
+    let px: i32 = ox
+    let py: i32 = oy
+    let pz: i32 = oz
+    let step: u32 = 0u32
+    while step < size {
+        if px >= bx && px < bx + 16i32 && pz >= bz && pz < bz + 16i32 && py >= min_y && py <= max_y {
+            let cur: u32 = marrow.WorldRead.get_block(dim, px, py, pz)
+            if stone_ore != 0u32 && is_stone_rep(c, cur) {
+                marrow.WorldWrite.set_block(dim, px, py, pz, stone_ore)
+                placed += 1u32
+            } else if ds_ore != 0u32 && is_deepslate_rep(c, cur) {
+                marrow.WorldWrite.set_block(dim, px, py, pz, ds_ore)
+                placed += 1u32
+            }
+        }
+        let dir: u64 = rng.next_u64() % 6u64
+        match dir {
+            0u64 => { px += 1i32 },
+            1u64 => { px -= 1i32 },
+            2u64 => { py += 1i32 },
+            3u64 => { py -= 1i32 },
+            4u64 => { pz += 1i32 },
+            _ => { pz -= 1i32 },
+        }
+        step += 1u32
+    }
+    placed
+}
+
+priv fn place_soulstone_cluster(
+    c: WgStateCache,
+    mut rng: prim.SplitMix64,
+    dim: i32,
+    bx: i32,
+    bz: i32,
+    ox: i32,
+    oy: i32,
+    oz: i32,
+    soulium_bps: u32,
+) -> u32 needs { marrow.WorldRead, marrow.WorldWrite } {
+    if c.soulstone == 0u32 || c.netherrack == 0u32 { return 0u32 }
+    let placed: u32 = 0u32
+    // Compact ellipsoid approximating vanilla OreFeature(size=64) (~48-64 blocks) clamped to chunk.
+    let rx: i32 = 3i32
+    let ry: i32 = 2i32
+    let rz: i32 = 3i32
+    let dy: i32 = -ry
+    while dy <= ry {
+        let py: i32 = oy + dy
+        if py >= 1i32 && py <= 126i32 {
+            let dz: i32 = -rz
+            while dz <= rz {
+                let pz: i32 = oz + dz
+                if pz >= bz && pz < bz + 16i32 {
+                    let dx: i32 = -rx
+                    while dx <= rx {
+                        let px: i32 = ox + dx
+                        if px >= bx && px < bx + 16i32 {
+                            let d2: i32 = dx * dx * 4i32 + dy * dy * 9i32 + dz * dz * 4i32
+                            if d2 <= 36i32 && placed < 64u32 {
+                                let cur: u32 = marrow.WorldRead.get_block(dim, px, py, pz)
+                                if cur == c.netherrack {
+                                    let roll: u32 = (rng.next_u64() % 10000u64).to_u32()
+                                    let out_sid: u32 = if c.soulium_ore != 0u32 && roll < soulium_bps { c.soulium_ore } else { c.soulstone }
+                                    marrow.WorldWrite.set_block(dim, px, py, pz, out_sid)
+                                    placed += 1u32
+                                }
+                            }
+                        }
+                        dx += 1i32
+                    }
+                }
+                dz += 1i32
+            }
+        }
+        dy += 1i32
+    }
+    placed
+}
+
+/// Generates Mystical Agriculture ores (Overworld) or Soulstone/Soulium (Nether) in `(dim, cx, cz)`.
+pub fn wg_generate_chunk(
+    c: WgStateCache,
+    cfg: MaConfig,
+    world_seed: u64,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+) -> u32 needs { marrow.WorldRead, marrow.WorldWrite } {
+    if !c.ready { return 0u32 }
+    let bx: i32 = cx * 16i32
+    let bz: i32 = cz * 16i32
+    let total: u32 = 0u32
+    if dim == 0i32 {
+        let (min_y, max_y): (i32, i32) = match marrow.WorldRead.world_info(dim) {
+            .Some(wi) => (wi.min_y + 1i32, wi.min_y + wi.height - 2i32),
+            .None => (-63i32, 318i32),
+        }
+        if cfg.generate_prosperity_ore && (c.pros_ore != 0u32 || c.ds_pros_ore != 0u32) {
+            let rng: prim.SplitMix64 = prim.SplitMix64.new(wg_chunk_seed(world_seed, dim, cx, cz, 0x5052_4F53u64))
+            let i: u32 = 0u32
+            while i < 12u32 {
+                let ox: i32 = bx + (rng.next_u64() % 16u64).to_i32()
+                let oz: i32 = bz + (rng.next_u64() % 16u64).to_i32()
+                let oy: i32 = -60i32 + (rng.next_u64() % 85u64).to_i32()
+                total += place_overworld_vein(c, mut rng, dim, bx, bz, ox, oy, oz, min_y, max_y, 8u32, c.pros_ore, c.ds_pros_ore)
+                i += 1u32
+            }
+        }
+        if cfg.generate_inferium_ore && (c.inf_ore != 0u32 || c.ds_inf_ore != 0u32) {
+            let rng: prim.SplitMix64 = prim.SplitMix64.new(wg_chunk_seed(world_seed, dim, cx, cz, 0x494E_4645u64))
+            let i: u32 = 0u32
+            while i < 16u32 {
+                let ox: i32 = bx + (rng.next_u64() % 16u64).to_i32()
+                let oz: i32 = bz + (rng.next_u64() % 16u64).to_i32()
+                let oy: i32 = -32i32 + (rng.next_u64() % 97u64).to_i32()
+                total += place_overworld_vein(c, mut rng, dim, bx, bz, ox, oy, oz, min_y, max_y, 8u32, c.inf_ore, c.ds_inf_ore)
+                i += 1u32
+            }
+        }
+    } else if dim == -1i32 && cfg.generate_soulstone {
+        let rng: prim.SplitMix64 = prim.SplitMix64.new(wg_chunk_seed(world_seed, dim, cx, cz, 0x534F_554Cu64))
+        let i: u32 = 0u32
+        while i < 4u32 {
+            let ox: i32 = bx + (rng.next_u64() % 16u64).to_i32()
+            let oz: i32 = bz + (rng.next_u64() % 16u64).to_i32()
+            let oy: i32 = 4i32 + (rng.next_u64() % 120u64).to_i32()
+            total += place_soulstone_cluster(c, mut rng, dim, bx, bz, ox, oy, oz, cfg.soulium_ore_bps)
+            i += 1u32
+        }
+    }
+    total
+}

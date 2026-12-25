@@ -1,0 +1,18 @@
+{
+  "type": "marrow:custom_crafting",
+  "id": "mysticalagriculture:gear/inferium_pickaxe",
+  "category": "equipment",
+  "pattern": [
+    " G ",
+    "ISI",
+    " G "
+  ],
+  "key": {
+    "G": "mysticalagriculture:inferium_gemstone",
+    "I": "mysticalagriculture:inferium_ingot",
+    "S": "minecraft:diamond_pickaxe"
+  },
+  "result": {
+    "id": "mysticalagriculture:inferium_pickaxe"
+  }
+}

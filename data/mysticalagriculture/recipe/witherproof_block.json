@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    " E ",
+    "ESE",
+    " E "
+  ],
+  "key": {
+    "E": "mysticalagriculture:wither_skeleton_essence",
+    "S": "mysticalagriculture:soulstone"
+  },
+  "result": {
+    "id": "mysticalagriculture:witherproof_block"
+  }
+}

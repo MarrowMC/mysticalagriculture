@@ -1,0 +1,244 @@
+namespace mysticalagriculture
+
+// 3D world-space rendering (`on_world_render_instanced`):
+// - Bobbing, spinning 3D items above Infusion/Awakening Altars and Pedestals.
+// - Flat, facing-rotated 3D items atop Tinkering Tables and Enchanters.
+// - Textured, tinted 3D essence-fill cuboid inside Essence Vessels using the
+//   upstream `essence_vessel_contents.png` texture (0.2..0.8 XZ, 0.75..1.15 Y).
+// (Ghost pedestal/vessel preview awaits GAP-BG2-03; spinning miniature mob
+// inside Soulium Spawner awaits GAP-MA-06.)
+
+/// Cached GPU handles and reusable per-frame scratch buffers for 3D rendering.
+pub struct MaRenderCache {
+    /// Whether uploading the Essence Vessel fill-cube mesh was attempted.
+    pub vessel_attempted: bool
+    /// Uploaded texture handle for `essence_vessel_contents.png` (`0` if none).
+    pub vessel_tex: u32
+    /// Uploaded unit-cube (`[-0.5, 0.5]` XZ, `[0, 1]` Y) mesh handle (`0` if none).
+    pub vessel_mesh: u32
+    /// Reusable per-frame `WorldItemInstance` list.
+    pub items: Vec<marrow.WorldItemInstance>
+    /// Reusable per-frame `MeshInstance` list for Essence Vessels.
+    pub vessels: Vec<marrow.MeshInstance>
+}
+
+/// Creates an empty `MaRenderCache`.
+pub fn MaRenderCache.new() -> MaRenderCache {
+    MaRenderCache {
+        vessel_attempted: false
+        vessel_tex: 0u32
+        vessel_mesh: 0u32
+        items: Vec.new<marrow.WorldItemInstance>()
+        vessels: Vec.new<marrow.MeshInstance>()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quat_yaw(rad: f64) -> [f32; 4] {
+    let h: f64 = rad * 0.5
+    [0.0f32, std.f64.sin(h).to_f32(), 0.0f32, std.f64.cos(h).to_f32()]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let (ax, ay, az, aw) = (a[0u64], a[1u64], a[2u64], a[3u64])
+    let (bx, by, bz, bw) = (b[0u64], b[1u64], b[2u64], b[3u64])
+    [
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quat_flat_facing(facing: u8) -> [f32; 4] {
+    let yaw: f64 = match facing {
+        2u8 => 3.141592653589793,
+        3u8 => 0.0,
+        4u8 => -1.5707963267948966,
+        _ => 1.5707963267948966,
+    }
+    let qy: [f32; 4] = quat_yaw(yaw)
+    // Rotate +90 deg around X so FIXED item lies flat on the tabletop.
+    let s: f32 = 0.70710678f32
+    let qx: [f32; 4] = [s, 0.0f32, 0.0f32, s]
+    quat_mul(qy, qx)
+}
+
+priv fn ensure_vessel_mesh(mut rc: MaRenderCache) -> u32 needs { marrow.Gpu, marrow.Assets } {
+    if rc.vessel_attempted { return rc.vessel_mesh }
+    rc.vessel_attempted = true
+
+    // Upload a crisp 4x4 subtle-grain white RGBA8 texture (tinted per instance by essence RGB).
+    let px: [u8; 64] = [
+        245u8, 245u8, 245u8, 255u8, 228u8, 228u8, 228u8, 255u8, 250u8, 250u8, 250u8, 255u8, 232u8, 232u8, 232u8, 255u8,
+        230u8, 230u8, 230u8, 255u8, 255u8, 255u8, 255u8, 255u8, 224u8, 224u8, 224u8, 255u8, 242u8, 242u8, 242u8, 255u8,
+        248u8, 248u8, 248u8, 255u8, 226u8, 226u8, 226u8, 255u8, 246u8, 246u8, 246u8, 255u8, 235u8, 235u8, 235u8, 255u8,
+        225u8, 225u8, 225u8, 255u8, 240u8, 240u8, 240u8, 255u8, 232u8, 232u8, 232u8, 255u8, 252u8, 252u8, 252u8, 255u8,
+    ]
+    let tid: u32 = marrow.Gpu.texture_upload_rgba8(4u32, 4u32, px, marrow.TEX_FLAG_NEAREST)
+    if tid == 0u32 { return 0u32 }
+
+    let vb: mesh.Vertex32Builder = mesh.Vertex32Builder.with_capacity(24u64, 36u64)
+    let uv: mesh.SpriteUv = mesh.SpriteUv { u0: 0.0f32, v0: 0.0f32, u1: 1.0f32, v1: 1.0f32 }
+    // Top (+Y)
+    let _ = vb.emit_quad([-0.5f32, 1.0f32, -0.5f32], [-0.5f32, 1.0f32, 0.5f32], [0.5f32, 1.0f32, 0.5f32], [0.5f32, 1.0f32, -0.5f32], [0.0f32, 1.0f32, 0.0f32], uv, 0u8, 0u8)
+    // Bottom (-Y)
+    let _ = vb.emit_quad([-0.5f32, 0.0f32, 0.5f32], [-0.5f32, 0.0f32, -0.5f32], [0.5f32, 0.0f32, -0.5f32], [0.5f32, 0.0f32, 0.5f32], [0.0f32, -1.0f32, 0.0f32], uv, 0u8, 0u8)
+    // South (+Z)
+    let _ = vb.emit_quad([-0.5f32, 1.0f32, 0.5f32], [-0.5f32, 0.0f32, 0.5f32], [0.5f32, 0.0f32, 0.5f32], [0.5f32, 1.0f32, 0.5f32], [0.0f32, 0.0f32, 1.0f32], uv, 0u8, 0u8)
+    // North (-Z)
+    let _ = vb.emit_quad([0.5f32, 1.0f32, -0.5f32], [0.5f32, 0.0f32, -0.5f32], [-0.5f32, 0.0f32, -0.5f32], [-0.5f32, 1.0f32, -0.5f32], [0.0f32, 0.0f32, -1.0f32], uv, 0u8, 0u8)
+    // East (+X)
+    let _ = vb.emit_quad([0.5f32, 1.0f32, 0.5f32], [0.5f32, 0.0f32, 0.5f32], [0.5f32, 0.0f32, -0.5f32], [0.5f32, 1.0f32, -0.5f32], [1.0f32, 0.0f32, 0.0f32], uv, 0u8, 0u8)
+    // West (-X)
+    let _ = vb.emit_quad([-0.5f32, 1.0f32, -0.5f32], [-0.5f32, 0.0f32, -0.5f32], [-0.5f32, 0.0f32, 0.5f32], [-0.5f32, 1.0f32, 0.5f32], [-1.0f32, 0.0f32, 0.0f32], uv, 0u8, 0u8)
+
+    let mhash: u64 = marrow.channel_hash("mysticalagriculture:vessel_fill_cube")
+    let flags: u32 = (marrow.MESH_FLAG_UNSHADED | marrow.MESH_FLAG_WORLD_LIT).to_u32()
+    let mid: u32 = marrow.Gpu.mesh_upload_v32(mhash, vb.verts.view_of(), vb.indices.view_of(), flags)
+    if mid == 0u32 {
+        let _ = marrow.Gpu.tex_destroy(tid)
+        return 0u32
+    }
+    if !marrow.Gpu.mesh_set_texture(mid, tid) {
+        let _ = marrow.Gpu.mesh_unregister(mid)
+        let _ = marrow.Gpu.tex_destroy(tid)
+        return 0u32
+    }
+    rc.vessel_tex = tid
+    rc.vessel_mesh = mid
+    mid
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_block_scale(cat: MaCatalog, ih: u64) -> bool {
+    let i: u64 = 0u64
+    while i < cat.block_item_hashes.len() {
+        if cat.block_item_hashes[i] == ih { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// Renders all visible Mystical Agriculture 3D block-entity items and Essence Vessel fills.
+pub fn render_world_nodes(
+    mut rc: MaRenderCache,
+    cat: MaCatalog,
+    w: MaWorld,
+    now_ns: u64,
+) needs { marrow.Gpu, marrow.Assets, marrow.WorldRead } {
+    if w.nodes.is_empty() { return }
+    let cam: marrow.CameraPose = marrow.Gpu.camera_pose()
+    let t: f64 = (now_ns % 3_600_000_000_000u64).to_f64() / 800_000_000.0
+    let bob: f64 = std.f64.sin(t) * 0.045
+    let spin_q: [f32; 4] = quat_yaw(t * 0.6981317) // 40 deg/unit matching upstream
+    let cap: u64 = marrow.WORLD_ITEM_MAX_PER_FRAME.to_u64()
+
+    rc.items.clear()
+    rc.vessels.clear()
+
+    let i: u64 = 0u64
+    while i < w.nodes.len() {
+        let n: MaNode = w.nodes[i]
+        if n.pos.dim == cam.dim {
+            let dx: f64 = n.pos.x.to_f64() + 0.5 - cam.x
+            let dy: f64 = n.pos.y.to_f64() + 0.5 - cam.y
+            let dz: f64 = n.pos.z.to_f64() + 0.5 - cam.z
+            if dx * dx + dy * dy + dz * dz <= 4096.0 { // 64-block render distance
+                if n.kind == BE_INFUSION_ALTAR || n.kind == BE_AWAKENING_ALTAR {
+                    let s: MaStack = if !stack_is_empty(n.slots[1u64]) { n.slots[1u64] } else { n.slots[0u64] }
+                    if !stack_is_empty(s) && rc.items.len() < cap {
+                        let sc: f32 = if is_block_scale(cat, s.item_hash) { 0.55f32 } else { 0.45f32 }
+                        rc.items.push(marrow.WorldItemInstance {
+                            item_hash: s.item_hash, meta_id: s.meta_id,
+                            display_ctx: marrow.ITEM_DISPLAY_FIXED, space: marrow.WORLD_ITEM_SPACE_WORLD,
+                            block_light: 15u8, sky_light: 15u8,
+                            pos: [n.pos.x.to_f64() + 0.5, n.pos.y.to_f64() + 1.15 + bob, n.pos.z.to_f64() + 0.5],
+                            quat: spin_q, scale: [sc, sc, sc],
+                            flags: marrow.WORLD_ITEM_FLAG_AUTO_LIGHT | marrow.WORLD_ITEM_FLAG_MIN_LIGHT,
+                            pad: 0u16,
+                        })
+                    }
+                } else if n.kind == BE_INFUSION_PEDESTAL || n.kind == BE_AWAKENING_PEDESTAL {
+                    let s: MaStack = n.slots[0u64]
+                    if !stack_is_empty(s) && rc.items.len() < cap {
+                        let sc: f32 = if is_block_scale(cat, s.item_hash) { 0.55f32 } else { 0.45f32 }
+                        rc.items.push(marrow.WorldItemInstance {
+                            item_hash: s.item_hash, meta_id: s.meta_id,
+                            display_ctx: marrow.ITEM_DISPLAY_FIXED, space: marrow.WORLD_ITEM_SPACE_WORLD,
+                            block_light: 15u8, sky_light: 15u8,
+                            pos: [n.pos.x.to_f64() + 0.5, n.pos.y.to_f64() + 1.2 + bob, n.pos.z.to_f64() + 0.5],
+                            quat: spin_q, scale: [sc, sc, sc],
+                            flags: marrow.WORLD_ITEM_FLAG_AUTO_LIGHT | marrow.WORLD_ITEM_FLAG_MIN_LIGHT,
+                            pad: 0u16,
+                        })
+                    }
+                } else if n.kind == BE_TINKERING_TABLE {
+                    let s: MaStack = n.slots[0u64]
+                    if !stack_is_empty(s) && rc.items.len() < cap {
+                        rc.items.push(marrow.WorldItemInstance {
+                            item_hash: s.item_hash, meta_id: s.meta_id,
+                            display_ctx: marrow.ITEM_DISPLAY_FIXED, space: marrow.WORLD_ITEM_SPACE_WORLD,
+                            block_light: 15u8, sky_light: 15u8,
+                            pos: [n.pos.x.to_f64() + 0.5, n.pos.y.to_f64() + 0.90, n.pos.z.to_f64() + 0.5],
+                            quat: quat_flat_facing(n.facing), scale: [0.55f32, 0.55f32, 0.55f32],
+                            flags: marrow.WORLD_ITEM_FLAG_AUTO_LIGHT | marrow.WORLD_ITEM_FLAG_MIN_LIGHT,
+                            pad: 0u16,
+                        })
+                    }
+                } else if n.kind == BE_ENCHANTER {
+                    let s: MaStack = n.slots[2u64]
+                    if !stack_is_empty(s) && rc.items.len() < cap {
+                        rc.items.push(marrow.WorldItemInstance {
+                            item_hash: s.item_hash, meta_id: s.meta_id,
+                            display_ctx: marrow.ITEM_DISPLAY_FIXED, space: marrow.WORLD_ITEM_SPACE_WORLD,
+                            block_light: 15u8, sky_light: 15u8,
+                            pos: [n.pos.x.to_f64() + 0.5, n.pos.y.to_f64() + 1.03, n.pos.z.to_f64() + 0.5],
+                            quat: quat_flat_facing(n.facing), scale: [0.5f32, 0.5f32, 0.5f32],
+                            flags: marrow.WORLD_ITEM_FLAG_AUTO_LIGHT | marrow.WORLD_ITEM_FLAG_MIN_LIGHT,
+                            pad: 0u16,
+                        })
+                    }
+                } else if n.kind == BE_ESSENCE_VESSEL {
+                    let s: MaStack = n.slots[0u64]
+                    if !stack_is_empty(s) {
+                        let rgb: u32 = vessel_essence_color(cat, s.item_hash)
+                        if rgb != 0u32 {
+                            let frac: f32 = std.num.clamp(s.count.to_f32() / ESSENCE_VESSEL_CAP.to_f32(), 0.05f32, 1.0f32)
+                            let fh: f32 = 0.4f32 * frac
+                            let (bl, sl) = marrow.WorldRead.light_at(n.pos.dim, n.pos.x, n.pos.y + 1i32, n.pos.z)
+                            let rgba: u32 = (rgb << 8u32) | 0xFFu32
+                            rc.vessels.push(marrow.MeshInstance {
+                                rel_pos_sx: [
+                                    (n.pos.x.to_f64() + 0.5 - cam.x).to_f32(),
+                                    (n.pos.y.to_f64() + 0.75 - cam.y).to_f32(),
+                                    (n.pos.z.to_f64() + 0.5 - cam.z).to_f32(),
+                                    0.58f32,
+                                ],
+                                quat: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+                                scale_yz: [fh, 0.58f32],
+                                uv_rect: [0u16, 0u16, 65535u16, 65535u16],
+                                rgba_le: marrow.pack_rgba_le(rgba),
+                                light_mat: [marrow.pack_mesh_light(if bl < 6u8 { 6u8 } else { bl }), marrow.pack_mesh_light(if sl < 10u8 { 10u8 } else { sl }), 0u8, 255u8],
+                                meta: [0u16, 0u16, marrow.MESH_FLAG_UNSHADED | marrow.MESH_FLAG_WORLD_LIT, 0u16],
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+
+    if !rc.items.is_empty() {
+        let _: u32 = marrow.Gpu.world_item_draw(rc.items.view_of())
+    }
+    if !rc.vessels.is_empty() {
+        let mid: u32 = ensure_vessel_mesh(mut rc)
+        if mid != 0u32 {
+            marrow.Gpu.mesh_draw_instanced(mid, rc.vessels.view_of())
+        }
+    }
+}

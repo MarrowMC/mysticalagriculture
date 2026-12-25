@@ -1,0 +1,112 @@
+// Unofficial Marrow port of BlakeBr0/MysticalAgriculture (26.1.2-9.0.12, MIT).
+// Not made by, endorsed by, or affiliated with BlakeBr0 or upstream contributors.
+Mod {
+    id: "mysticalagriculture"
+    name: "Mystical Agriculture (Unofficial Marrow Port)"
+    version: "0.0.1"
+    description: "Grow all your resources with 136 essence crops, tiered farmland, growth accelerators, Infusion and Awakening altars, Tinkering Table augments, Soul Jars, and upgradeable machines. Unofficial Marrow port of BlakeBr0/MysticalAgriculture (26.1.2-9.0.12)."
+    side: .Both
+    sdk: "^0.3.7"
+    mc: ["26.4.1"]
+    license: "MIT"
+    icon: "assets/mysticalagriculture/icon.png"
+    homepage: "https://github.com/MarrowMC/mysticalagriculture"
+    issues: "https://github.com/MarrowMC/mysticalagriculture/issues"
+    repo: "https://github.com/MarrowMC/mysticalagriculture"
+    authors: ["MarrowMC", "BlakeBr0 (upstream)"]
+    contributors: [
+        Credit { name: "MarrowMC (unofficial port)", role: "Author", homepage: "https://github.com/MarrowMC/mysticalagriculture" },
+        Credit { name: "BlakeBr0 (upstream)", role: "Author", homepage: "https://github.com/BlakeBr0/MysticalAgriculture" },
+        Credit { name: "Mark719 (upstream)", role: "Contributor" },
+        Credit { name: "xun468 (upstream)", role: "Contributor" },
+        Credit { name: "Cavemanrockx (upstream)", role: "Contributor" }
+    ]
+    links: [
+        Link { key: "mysticalagriculture.upstream", url: "https://github.com/BlakeBr0/MysticalAgriculture" }
+    ]
+    namespaces: ["mysticalagriculture"]
+    has_config_screen: true
+    caps: [.Render, .Machine, .WorldRead, .WorldWrite, .Hud, .Input, .Assets, .Net, .Gen, .Save]
+    hooks: [
+        .Init,
+        .Shutdown,
+        .ServerTick,
+        .ClientTick,
+        .Input,
+        .Hud2d,
+        .ItemTooltip,
+        .WorldRenderInstanced,
+        .BlockPlace,
+        .BlockBreak,
+        .BlockInteract,
+        .ChunkGen,
+        .WorldLoad,
+        .WorldSave,
+        .PlayerJoin,
+        .PlayerLeave,
+        .NetC2s,
+        .NetS2c,
+        .CombatDamage,
+        .ItemAction,
+        .LootModify,
+        .LivingDeath,
+        .XpOrb,
+        .ConfigReload,
+        .CommandExec,
+        .ScreenLifecycle,
+        .PortIo,
+        .CraftEval,
+        .BlockEvent,
+        .Dispense,
+    ]
+    commands: [
+        Command {
+            name: "mysticalagriculture"
+            side: .Server
+            perm_level: 0
+            executable: true
+            children: [
+                Literal { name: "help", perm_level: 0, executable: true },
+                Literal { name: "config", perm_level: 0, executable: true },
+                Literal { name: "get", perm_level: 0, executable: true },
+                Literal {
+                    name: "set"
+                    perm_level: 2
+                    children: [
+                        Arg {
+                            name: "key"
+                            kind: .Word
+                            suggestions: [
+                                "inferiumDropChance",
+                                "infusionCrystalUses",
+                                "growthAcceleratorCooldown",
+                                "fertilizedEssenceChance",
+                                "secondarySeedDrops",
+                                "requiresEffectiveFarmland",
+                                "witherDropsEssence",
+                                "witherDropsCognizant",
+                                "dragonDropsEssence",
+                                "dragonDropsCognizant",
+                                "essenceFarmlandConversion",
+                                "seedCraftingRecipes",
+                                "unbreakableSupremiumArmor",
+                                "fakePlayerWatering",
+                                "awakenedSupremiumSetBonus",
+                                "generateProsperityOre",
+                                "generateInferiumOre",
+                                "generateSoulstone",
+                                "souliumOreChance"
+                            ]
+                            children: [
+                                Arg { name: "value", kind: .Word, executable: true, suggestions: ["true", "false"] }
+                            ]
+                        }
+                    ]
+                },
+                Literal { name: "reload", perm_level: 2, executable: true },
+                Literal { name: "reset", perm_level: 2, executable: true }
+            ]
+        }
+    ]
+    deps: []
+}

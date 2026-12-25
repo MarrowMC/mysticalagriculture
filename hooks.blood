@@ -1,0 +1,2571 @@
+namespace mysticalagriculture
+
+// SDK v3 lifecycle hook entrypoints anchored behind an 8-byte `std.Box<MaLiveState>`
+// so Windows JVM render-thread stack frames stay well under 128 KiB.
+// All UI/screen state is strictly session-only and cleared on `on_world_load`,
+// `on_player_leave`, and `on_shutdown` (zero ghost screens).
+
+priv const MAX_C2S_PER_TICK: u32 = 32u32
+priv const MAX_REACH_SQ: f64 = 64.0
+priv const SLOT_GUARD_TICKS: u64 = 6u64
+
+/// Pending `set_player_slot` guard to ignore stale host-mirror echoes.
+@derive(Copy, Eq)
+pub struct SlotGuard {
+    /// Expected stack written to the host.
+    pub expected: MaStack
+    /// Server tick until which stale mirror values are ignored.
+    pub until_tick: u64
+}
+
+/// Per-player tracked augment ability state (server-only, never persisted).
+@derive(Copy, Eq)
+pub struct PlayerAbilityState {
+    /// Player entity ID.
+    pub player_id: u32
+    /// Whether this mod currently granted creative flight.
+    pub flight_granted: bool
+    /// Whether `step_assist_augment` modifier is currently applied.
+    pub step_applied: bool
+    /// Currently applied `health_boost_augment` amount (`0` = none).
+    pub health_boost: i32
+    /// Currently applied `strength_augment` amount (`0` = none).
+    pub strength_boost: i32
+    /// Currently applied `speed_augment` amplifier (`0` = none).
+    pub speed_amp: u8
+    /// Last server tick `AbsorptionAugment` was granted.
+    pub last_absorption_tick: i64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ability_state_new(pid: u32) -> PlayerAbilityState {
+    PlayerAbilityState {
+        player_id: pid, flight_granted: false, step_applied: false,
+        health_boost: 0i32, strength_boost: 0i32, speed_amp: 0u8,
+        last_absorption_tick: -100000i64,
+    }
+}
+
+/// Live mutable mod state stored on the heap behind `std.Box<MaLiveState>`.
+pub struct MaLiveState {
+    /// Whether `on_server_tick` has executed in this process (integrated server).
+    pub has_local_server: bool
+    /// Whether the last `on_world_load` failed (blocks overwriting a good save).
+    pub load_failed: bool
+    /// Whether `world` has unsaved mutations.
+    pub dirty: bool
+    /// Monotonic server tick counter.
+    pub server_tick: u64
+    /// Monotonic client tick counter.
+    pub client_tick: u64
+    /// Deterministic PRNG.
+    pub rng: prim.SplitMix64
+    /// Active 19-option configuration.
+    pub cfg: MaConfig
+    /// Precomputed item/block/crop/augment/soul catalog.
+    pub cat: MaCatalog
+    /// Precomputed recipe book.
+    pub rb: MaRecipeBook
+    /// Persistent world block entities and growth accelerators.
+    pub world: MaWorld
+    /// Worldgen block-state ID cache.
+    pub wg: WgStateCache
+    /// Per-player active augment ability cache.
+    pub abilities: Vec<PlayerAbilityState>
+    /// 3D render cache (client).
+    pub rc: MaRenderCache
+
+    // --- Strictly session-only UI & open-container state (never saved) ---
+    /// Currently open container screen ID (`SCREEN_NONE` when closed).
+    pub active_screen: u16
+    /// Position of the open container node.
+    pub active_pos: PosKey
+    /// Player entity ID holding the open container.
+    pub active_player: u32
+    /// Whether the host `MarrowScreen` has been observed open.
+    pub saw_host_open: bool
+    /// Whether a client-requested close awaits server refund.
+    pub pending_srv_close: bool
+    /// Server-authoritative cursor-carried stack.
+    pub carried: MaStack
+    /// Cached Enchanter output preview stack.
+    pub ench_preview: MaStack
+    /// Cached 36-slot player inventory snapshot for the open container.
+    pub pinv: [MaStack; 36]
+    /// Stale-echo guards for `set_player_slot`.
+    pub pinv_guard: [SlotGuard; 36]
+    /// Local queued C2S actions (integrated server; validated identically to remote C2S).
+    pub pending_c2s: Vec<MaC2s>
+    /// Config screen state.
+    pub cfg_ui: ConfigScreenUi
+    /// Deferred ticks before opening config screen (avoids `ChatScreen` close race).
+    pub pending_cfg_open: u8
+    /// Previous-frame key states for edge detection.
+    pub prev_esc: bool
+    /// Previous-frame `E` key state.
+    pub prev_e: bool
+    /// Previous-frame arrow key mask (for `Ctrl+Arrow` AOE offset).
+    pub prev_arrows: u8
+    /// Per-tick C2S packet counter.
+    pub c2s_this_tick: u32
+    /// Reusable C2S receive buffer (heap).
+    pub c2s_buf: Vec<u8>
+    /// Reusable S2C receive buffer (heap).
+    pub s2c_buf: Vec<u8>
+}
+
+/// 8-byte state anchor wrapping `std.Box<MaLiveState>`.
+pub struct MaStateAnchor {
+    /// Heap-boxed live state.
+    pub inner: std.Box<MaLiveState>
+}
+
+priv fn new_anchor() -> MaStateAnchor {
+    let cat: MaCatalog = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let g0: SlotGuard = SlotGuard { expected: stack_empty(), until_tick: 0u64 }
+    let st: MaLiveState = MaLiveState {
+        has_local_server: false, load_failed: false, dirty: false,
+        server_tick: 0u64, client_tick: 0u64,
+        rng: prim.SplitMix64.new(0x4D59_5354_4147_5249u64),
+        cfg: MaConfig.default(), cat, rb, world: MaWorld.new(),
+        wg: WgStateCache.empty(), abilities: Vec.new<PlayerAbilityState>(),
+        rc: MaRenderCache.new(),
+        active_screen: SCREEN_NONE, active_pos: pos_key(0i32, 0i32, 0i32, 0i32),
+        active_player: 0u32, saw_host_open: false, pending_srv_close: false,
+        carried: stack_empty(), ench_preview: stack_empty(),
+        pinv: [stack_empty(); 36], pinv_guard: [g0; 36],
+        pending_c2s: Vec.new<MaC2s>(), cfg_ui: ConfigScreenUi.new(),
+        pending_cfg_open: 0u8, prev_esc: false, prev_e: false, prev_arrows: 0u8,
+        c2s_this_tick: 0u32,
+        c2s_buf: Vec.filled<u8>(128u64, 0u8),
+        s2c_buf: Vec.filled<u8>(128u64, 0u8),
+    }
+    MaStateAnchor { inner: std.Box.new<MaLiveState>(move st) }
+}
+
+priv fn hk_claim() -> Option<marrow.StateLease<MaStateAnchor>> needs { marrow.Core } {
+    marrow.state_claim<MaStateAnchor>(|| new_anchor())
+}
+
+priv fn hk_clear_ui(mut st: MaLiveState) {
+    st.active_screen = SCREEN_NONE
+    st.active_player = 0u32
+    st.saw_host_open = false
+    st.pending_srv_close = false
+    st.carried = stack_empty()
+    st.ench_preview = stack_empty()
+    st.pending_c2s.clear()
+    st.cfg_ui = ConfigScreenUi.new()
+    st.pending_cfg_open = 0u8
+}
+
+priv fn hk_detect_mod(target: str) -> bool needs { marrow.Core } {
+    if target.is_empty() { return false }
+    let cnt: u32 = marrow.Core.mod_count()
+    let lim: u32 = if cnt > 1024u32 { 1024u32 } else { cnt }
+    let buf: [u8; 64] = [0u8; 64]
+    let i: u32 = 0u32
+    while i < lim {
+        let rc: i64 = marrow.Core.mod_id(i, mut buf)
+        if rc > 0i64 && rc.to_u64() == target.len() && rc.to_u64() <= 64u64 {
+            if (try std.text.from_utf8_slice(buf[0u64..rc.to_u64()])) is .Ok { value } {
+                if value == target { return true }
+            }
+        }
+        i += 1u32
+    }
+    false
+}
+
+priv fn hk_refresh_crop_enablement(mut st: MaLiveState) needs { marrow.Core, marrow.WorldWrite } {
+    let i: u64 = 0u64
+    while i < st.cat.crops.len() {
+        let en: bool = if st.cat.crops[i].core_vanilla {
+            true
+        } else if !st.cat.crops[i].req_mod_a.is_empty() {
+            hk_detect_mod(st.cat.crops[i].req_mod_a) || hk_detect_mod(st.cat.crops[i].req_mod_b)
+        } else {
+            // Common c:-tag crops (tin, steel, etc.) stay disabled unless a tech mod is loaded.
+            hk_detect_mod("mekanism") || hk_detect_mod("enderio") || hk_detect_mod("modernindustrialization") || hk_detect_mod("create")
+        }
+        st.cat.crops[i].enabled = en
+        let _: bool = marrow.WorldWrite.item_set_runtime_props(st.cat.crops[i].seed_hash, marrow.ITEM_RT_ENABLED, -1i32, en)
+        if st.cat.crops[i].id != "inferium" {
+            let _: bool = marrow.WorldWrite.item_set_runtime_props(st.cat.crops[i].essence_hash, marrow.ITEM_RT_ENABLED, -1i32, en)
+        }
+        i += 1u64
+    }
+}
+
+priv fn hk_register_ports(pos: PosKey, kind: u8) needs { marrow.WorldWrite } {
+    if kind == BE_NONE || kind == BE_TINKERING_TABLE { return }
+    let f: u8 = 0u8
+    while f < 6u8 {
+        if marrow.WorldWrite.port_register(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ITEM, marrow.PORT_ACCESS_BOTH, 64i64) {
+            let _: bool = marrow.WorldWrite.port_set_flags(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ITEM, marrow.PORT_FLAG_DYNAMIC)
+        }
+        if be_is_powered(kind) {
+            if marrow.WorldWrite.port_register(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_ACCESS_INSERT, (BASE_FUEL_CAP * 7i32).to_i64()) {
+                let _: bool = marrow.WorldWrite.port_set_flags(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_FLAG_DYNAMIC)
+            }
+        }
+        f += 1u8
+    }
+}
+
+priv fn hk_unregister_ports(pos: PosKey, kind: u8) needs { marrow.WorldWrite } {
+    let f: u8 = 0u8
+    while f < 6u8 {
+        let _: bool = marrow.WorldWrite.port_unregister(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ITEM)
+        if be_is_powered(kind) {
+            let _: bool = marrow.WorldWrite.port_unregister(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ENERGY)
+        }
+        f += 1u8
+    }
+}
+
+priv fn hk_sync_machine_state(n: MaNode) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if !be_is_powered(n.kind) { return }
+    let bp: str = be_block_path(n.kind)
+    if bp.is_empty() { return }
+    let fn_s: str = facing_name(n.facing)
+    let rs: str = if n.active { "true" } else { "false" }
+    let name: str = "mysticalagriculture:${bp}[facing=${fn_s},running=${rs}]"
+    if marrow.WorldRead.block_state_id(name) is .Some(sid) {
+        marrow.WorldWrite.set_block(n.pos.dim, n.pos.x, n.pos.y, n.pos.z, sid)
+    }
+}
+
+priv fn hk_player_alive_creative(pid: u32) -> (bool, bool) needs { marrow.WorldRead } {
+    match marrow.WorldRead.player_vitals(pid) {
+        .Some(v) => ((v.flags & marrow.PLAYER_FLAG_DEAD) == 0u32 && v.health > 0.0f32, v.game_mode == marrow.GAME_MODE_CREATIVE),
+        .None => (false, false),
+    }
+}
+
+priv fn hk_first_player() -> u32 needs { marrow.WorldRead } {
+    let buf: [u32; 4] = [0u32; 4]
+    let n: u32 = marrow.WorldRead.player_list(mut buf)
+    if n > 0u32 { buf[0u64] } else { 0u32 }
+}
+
+priv fn hk_hand_slot(pid: u32, flags: u32, hand: u8) -> Option<u16> needs { marrow.WorldRead } {
+    if (flags & EV_OFFHAND) != 0u32 || hand == 1u8 { return .Some(SLOT_OFFHAND) }
+    let sel: u32 = marrow.WorldRead.player_selected_slot(pid.to_u64())
+    if sel > 8u32 { .None } else { .Some(sel.to_u16()) }
+}
+
+priv fn hk_sync_pinv(mut st: MaLiveState, pid: u32, force: bool) needs { marrow.WorldRead } {
+    let i: u64 = 0u64
+    while i < 36u64 {
+        let live: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, i.to_u16()))
+        if force || st.server_tick >= st.pinv_guard[i].until_tick || live == st.pinv_guard[i].expected {
+            st.pinv[i] = live
+            st.pinv_guard[i].until_tick = 0u64
+        }
+        i += 1u64
+    }
+}
+
+priv fn hk_flush_pinv(mut st: MaLiveState, pid: u32, before: [MaStack; 36]) needs { marrow.WorldWrite } {
+    let i: u64 = 0u64
+    while i < 36u64 {
+        if st.pinv[i] != before[i] {
+            let _: bool = marrow.WorldWrite.set_player_slot(pid, i.to_u16(), stack_to_handle(st.pinv[i]))
+            st.pinv_guard[i] = SlotGuard { expected: st.pinv[i], until_tick: st.server_tick + SLOT_GUARD_TICKS }
+        }
+        i += 1u64
+    }
+}
+
+priv fn hk_refresh_enchanter_preview(mut st: MaLiveState, n: MaNode) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    if n.kind != BE_ENCHANTER {
+        st.ench_preview = stack_empty()
+        return
+    }
+    match match_enchanter(st.cat, st.rb, n.slots[0u64], n.slots[1u64], n.slots[2u64]) {
+        .Some((ri, lvl, _, _)) => {
+            st.ench_preview = build_enchanter_output(st.cat, st.rb, n.slots[2u64], ri, lvl)
+        },
+        .None => { st.ench_preview = stack_empty() },
+    }
+}
+
+priv fn hk_close_screen_server(mut st: MaLiveState) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if st.active_screen == SCREEN_NONE {
+        st.pending_srv_close = false
+        return
+    }
+    let pid: u32 = st.active_player
+    let pos: PosKey = st.active_pos
+    let carried: MaStack = st.carried
+    st.carried = stack_empty()
+    if !stack_is_empty(carried) {
+        if pid != 0u32 {
+            hk_sync_pinv(mut st, pid, false)
+            let before: [MaStack; 36] = st.pinv
+            let im: u32 = item_max_stack_live(st.cat, carried.item_hash, carried.meta_id)
+            let left: MaStack = pinv_insert(st.cat, mut st.pinv, carried, im)
+            hk_flush_pinv(mut st, pid, before)
+            if !stack_is_empty(left) { drop_stack_at(pos, left) }
+        } else {
+            drop_stack_at(pos, carried)
+        }
+    }
+    let keep_cfg: ConfigScreenUi = st.cfg_ui
+    hk_clear_ui(mut st)
+    st.cfg_ui = keep_cfg
+    let _: bool = marrow.WorldWrite.close_screen(marrow.LOCAL_PLAYER_ID)
+}
+
+priv fn hk_open_screen_server(mut st: MaLiveState, pid: u32, sid: u16, pos: PosKey) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    if st.active_screen != SCREEN_NONE {
+        hk_close_screen_server(mut st)
+    }
+    st.active_screen = sid
+    st.active_pos = pos
+    st.active_player = pid
+    st.saw_host_open = false
+    st.pending_srv_close = false
+    st.carried = stack_empty()
+    hk_sync_pinv(mut st, pid, true)
+    if sid == SCREEN_ENCHANTER {
+        if world_find_node(st.world, pos) is .Some(ni) {
+            let n: MaNode = st.world.nodes[ni]
+            hk_refresh_enchanter_preview(mut st, n)
+        }
+    } else {
+        st.ench_preview = stack_empty()
+    }
+    let _: bool = marrow.WorldWrite.open_screen(pid, sid, pos.dim, pos.x, pos.y, pos.z)
+}
+
+priv fn hk_send_c2s(mut st: MaLiveState, pkt: MaC2s) needs { marrow.Net } {
+    if st.has_local_server {
+        if st.pending_c2s.len() < 64u64 { st.pending_c2s.push(pkt) }
+        return
+    }
+    let buf: [u8; 32] = [0u8; 32]
+    let n: u64 = encode_c2s(pkt, mut buf)
+    if n > 0u64 {
+        let _: bool = marrow.Net.send_server(st.cat.chan_c2s, buf[0u64..n])
+    }
+}
+
+priv fn hk_sync_tinkering_after_click(cat: MaCatalog, mut n: MaNode, tflag: u8) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if n.kind != BE_TINKERING_TABLE || tflag == 0u8 { return }
+    if tflag == 1u8 {
+        // Slot 0 (tinkerable) changed: mirror its equipped augments into display slots 1 & 2.
+        let s0: MaStack = n.slots[0u64]
+        if stack_is_empty(s0) {
+            n.slots[1u64] = stack_empty()
+            n.slots[2u64] = stack_empty()
+        } else {
+            let ad: AugmentData = read_augments(cat, s0.meta_id)
+            n.slots[1u64] = if ad.slot0.to_u64() < cat.augments.len() { stack_new(cat.augments[ad.slot0.to_u64()].item_hash, 1u32, 0u32) } else { stack_empty() }
+            n.slots[2u64] = if ad.slot1.to_u64() < cat.augments.len() { stack_new(cat.augments[ad.slot1.to_u64()].item_hash, 1u32, 0u32) } else { stack_empty() }
+        }
+    } else if tflag == 2u8 {
+        // Slot 1 or 2 (augment) changed: persist directly onto slot 0's MCP1 `meta_id`.
+        let s0: MaStack = n.slots[0u64]
+        if !stack_is_empty(s0) {
+            let ad: AugmentData = read_augments(cat, s0.meta_id)
+            ad.slot0 = cat_find_augment(cat, n.slots[1u64].item_hash) ?? AUG_SLOT_EMPTY
+            ad.slot1 = cat_find_augment(cat, n.slots[2u64].item_hash) ?? AUG_SLOT_EMPTY
+            let mr: i32 = max_aoe_range(cat, ad).to_i32()
+            ad.off_h = std.num.clamp(ad.off_h.to_i32(), -mr, mr).to_i8()
+            ad.off_v = std.num.clamp(ad.off_v.to_i32(), -mr, mr).to_i8()
+            let nm: u32 = write_augments(s0.meta_id, ad)
+            n.slots[0u64] = stack_new(s0.item_hash, 1u32, nm)
+        }
+    }
+}
+
+priv fn hk_handle_c2s(mut st: MaLiveState, sender_id: u32, pkt: MaC2s) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    if sender_id == 0u32 { return }
+    match pkt {
+        .Close => {
+            if st.active_screen != SCREEN_NONE && st.active_player == sender_id {
+                hk_close_screen_server(mut st)
+            }
+        },
+        .SaveConfig { cfg } => {
+            if marrow.WorldRead.player_perm_level(sender_id) >= 2u8 {
+                st.cfg = cfg
+                config_save(cfg)
+            }
+        },
+        .AoeOffset { dh, dv } => {
+            let (alive, _) = hk_player_alive_creative(sender_id)
+            if !alive { return }
+            let sel: u32 = marrow.WorldRead.player_selected_slot(sender_id.to_u64())
+            if sel > 8u32 { return }
+            let hs: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(sender_id, sel.to_u16()))
+            if cat_find_tinkerable(st.cat, hs.item_hash).is_none() { return }
+            let ad: AugmentData = read_augments(st.cat, hs.meta_id)
+            let mr: i32 = max_aoe_range(st.cat, ad).to_i32()
+            if mr <= 0i32 { return }
+            let nh: i8 = std.num.clamp(ad.off_h.to_i32() + dh.to_i32(), -mr, mr).to_i8()
+            let nv: i8 = std.num.clamp(ad.off_v.to_i32() + dv.to_i32(), -mr, mr).to_i8()
+            if nh != ad.off_h || nv != ad.off_v {
+                ad.off_h = nh
+                ad.off_v = nv
+                let nm: u32 = write_augments(hs.meta_id, ad)
+                let _: bool = marrow.WorldWrite.set_player_slot(sender_id, sel.to_u16(), stack_to_handle(stack_new(hs.item_hash, 1u32, nm)))
+                let _: bool = marrow.WorldWrite.send_player_message(sender_id, marrow.MSG_KIND_ACTIONBAR, "AOE Offset: (${nh}, ${nv})")
+            }
+        },
+        .Click { screen_id, vslot, act, arg } => {
+            if st.active_screen == SCREEN_NONE || st.active_screen != screen_id || st.active_player != sender_id { return }
+            let (alive, creative) = hk_player_alive_creative(sender_id)
+            if !alive {
+                hk_close_screen_server(mut st)
+                return
+            }
+            let pos: PosKey = st.active_pos
+            if marrow.WorldRead.player_dim(sender_id) != pos.dim {
+                hk_close_screen_server(mut st)
+                return
+            }
+            let pp: marrow.Vec3d = marrow.WorldRead.player_pos(sender_id)
+            let dx: f64 = pp.x - (pos.x.to_f64() + 0.5)
+            let dy: f64 = pp.y - (pos.y.to_f64() + 0.5)
+            let dz: f64 = pp.z - (pos.z.to_f64() + 0.5)
+            if dx * dx + dy * dy + dz * dz > MAX_REACH_SQ {
+                hk_close_screen_server(mut st)
+                return
+            }
+            let .Some(ni) = world_find_node(st.world, pos) else {
+                hk_close_screen_server(mut st)
+                return
+            }
+            hk_sync_pinv(mut st, sender_id, false)
+            let before: [MaStack; 36] = st.pinv
+            let n: MaNode = st.world.nodes[ni]
+
+            // Special atomic Enchanter output take
+            if vslot == VSLOT_ENCH_OUT && n.kind == BE_ENCHANTER {
+                if act != ACT_PICKUP_ALL && act != ACT_PICKUP_HALF && act != ACT_QUICK_MOVE { return }
+                let .Some((ri, lvl, swapped, _)) = match_enchanter(st.cat, st.rb, n.slots[0u64], n.slots[1u64], n.slots[2u64]) else { return }
+                let out: MaStack = build_enchanter_output(st.cat, st.rb, n.slots[2u64], ri, lvl)
+                if stack_is_empty(out) { return }
+                let accepted: bool = false
+                if act == ACT_QUICK_MOVE {
+                    let left: MaStack = pinv_insert(st.cat, mut st.pinv, out, 1u32)
+                    if stack_is_empty(left) { accepted = true }
+                } else if stack_is_empty(st.carried) {
+                    st.carried = out
+                    accepted = true
+                }
+                if accepted {
+                    let c0: u32 = st.rb.enchanter[ri].cnt0 * lvl.to_u32()
+                    let c1: u32 = st.rb.enchanter[ri].cnt1 * lvl.to_u32()
+                    let d0: u32 = if swapped { c1 } else { c0 }
+                    let d1: u32 = if swapped { c0 } else { c1 }
+                    if d0 > 0u32 && n.slots[0u64].count >= d0 {
+                        n.slots[0u64] = stack_new(n.slots[0u64].item_hash, n.slots[0u64].count - d0, n.slots[0u64].meta_id)
+                    }
+                    if d1 > 0u32 && n.slots[1u64].count >= d1 {
+                        n.slots[1u64] = stack_new(n.slots[1u64].item_hash, n.slots[1u64].count - d1, n.slots[1u64].meta_id)
+                    }
+                    n.slots[2u64] = stack_empty()
+                    st.world.nodes[ni] = n
+                    st.dirty = true
+                    marrow.Save.mark_dirty()
+                    hk_flush_pinv(mut st, sender_id, before)
+                    hk_refresh_enchanter_preview(mut st, n)
+                    marrow.WorldWrite.play_sound(mc_hash("block.enchantment_table.use"), 0u64, pos.dim, marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }, 1.0f32, 1.0f32, 0u16)
+                }
+                return
+            }
+
+            let src_s: MaStack = if vslot >= 0i32 && vslot.to_u64() < be_slot_count(n.kind) {
+                if act == ACT_HOTBAR_SWAP && arg <= 8u8 { st.pinv[arg.to_u64()] } else { n.slots[vslot.to_u64()] }
+            } else if vslot >= VSLOT_PLAYER_BASE && vslot < VSLOT_PLAYER_BASE + 36i32 {
+                st.pinv[(vslot - VSLOT_PLAYER_BASE).to_u64()]
+            } else {
+                stack_empty()
+            }
+            let c_fuel: bool = lookup_fuel(st.rb, st.carried.item_hash).0 > 0i32
+            let s_fuel: bool = lookup_fuel(st.rb, src_s.item_hash).0 > 0i32
+            let c_max: u32 = item_max_stack_live(st.cat, st.carried.item_hash, st.carried.meta_id)
+            let s_max: u32 = item_max_stack_live(st.cat, src_s.item_hash, src_s.meta_id)
+            let carried: MaStack = st.carried
+            let out: ClickOutcome = apply_node_click(st.cat, mut n, mut st.pinv, mut carried, vslot, act, arg, c_fuel, s_fuel, c_max, s_max, creative)
+            if out.changed {
+                st.carried = carried
+                if out.tink_slot_changed != 0u8 {
+                    hk_sync_tinkering_after_click(st.cat, mut n, out.tink_slot_changed)
+                }
+                st.world.nodes[ni] = n
+                st.dirty = true
+                marrow.Save.mark_dirty()
+                hk_flush_pinv(mut st, sender_id, before)
+                if !stack_is_empty(out.dropped) { drop_stack_at(pos, out.dropped) }
+                if n.kind == BE_ENCHANTER { hk_refresh_enchanter_preview(mut st, n) }
+            }
+        },
+    }
+}
+
+priv fn hk_spawn_item_stream(dim: i32, from: PosKey, to: PosKey, item_hash: u64, progress: i32) needs { marrow.WorldWrite } {
+    if item_hash == 0u64 { return }
+    let fx: f64 = from.x.to_f64() + 0.5
+    let fy: f64 = from.y.to_f64() + 1.25
+    let fz: f64 = from.z.to_f64() + 0.5
+    let dx: f64 = to.x.to_f64() + 0.5 - fx
+    let dz: f64 = to.z.to_f64() + 0.5 - fz
+    let t: f64 = ((progress % 20i32).to_f64()) / 20.0
+    let px: f64 = fx + dx * t
+    let pz: f64 = fz + dz * t
+    let py: f64 = fy + std.f64.sin(t * 3.14159265) * 0.45
+    let _: bool = marrow.WorldWrite.spawn_particle(
+        dim, mc_hash("item"),
+        marrow.Vec3d { x: px, y: py, z: pz },
+        marrow.Vec3d { x: 0.06, y: 0.06, z: 0.06 },
+        0.02f32, 3u32, item_hash, marrow.PARTICLE_FLAG_ITEM,
+    )
+    let _: bool = marrow.WorldWrite.spawn_particle(
+        dim, mc_hash("enchant"),
+        marrow.Vec3d { x: px, y: py + 0.1, z: pz },
+        marrow.Vec3d { x: 0.08, y: 0.08, z: 0.08 },
+        0.05f32, 2u32, 0u64, 0u32,
+    )
+}
+
+priv fn hk_has_redstone(pos: PosKey) -> bool needs { marrow.WorldRead } {
+    marrow.WorldRead.redstone_get(pos.dim, pos.x, pos.y, pos.z) > 0u8
+}
+
+priv fn hk_tick_infusion_altar(mut st: MaLiveState, ni: u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let n: MaNode = st.world.nodes[ni]
+    let pos: PosKey = n.pos
+    if stack_is_empty(n.slots[0u64]) || !stack_is_empty(n.slots[1u64]) {
+        if n.active || n.progress != 0i32 || n.preview_hash != 0u64 {
+            n.active = false
+            n.progress = 0i32
+            n.preview_hash = 0u64
+            st.world.nodes[ni] = n
+        }
+        return
+    }
+    let ped_idx: [i64; 8] = [-1i64; 8]
+    let ped_st: [MaStack; 8] = [stack_empty(); 8]
+    let k: u64 = 0u64
+    while k < 8u64 {
+        let (dx, dz) = INFUSION_OFFSETS[k]
+        if world_find_node(st.world, pos_key(pos.dim, pos.x + dx, pos.y, pos.z + dz)) is .Some(pi) {
+            if st.world.nodes[pi].kind == BE_INFUSION_PEDESTAL {
+                ped_idx[k] = pi.to_i64()
+                ped_st[k] = st.world.nodes[pi].slots[0u64]
+            }
+        }
+        k += 1u64
+    }
+    let m: Option<u64> = match_infusion(st.cat, st.rb, n.slots[0u64], ped_st)
+    n.preview_hash = match m { .Some(ri) => st.rb.infusion[ri].result_hash, .None => 0u64 }
+    if !n.active && hk_has_redstone(pos) { n.active = true }
+    if n.active {
+        if m is .Some(ri) {
+            n.progress += 1i32
+            if n.progress >= ALTAR_CRAFT_TICKS {
+                // Atomic consume of all non-empty pedestals + center input.
+                let smoke: u64 = mc_hash("smoke")
+                let p: u64 = 0u64
+                while p < 8u64 {
+                    if ped_idx[p] >= 0i64 && !stack_is_empty(ped_st[p]) {
+                        let pi: u64 = ped_idx[p].to_u64()
+                        let pp: PosKey = st.world.nodes[pi].pos
+                        st.world.nodes[pi].slots[0u64] = stack_empty()
+                        let _: bool = marrow.WorldWrite.spawn_particle(pp.dim, smoke, marrow.Vec3d { x: pp.x.to_f64() + 0.5, y: pp.y.to_f64() + 1.2, z: pp.z.to_f64() + 0.5 }, marrow.Vec3d { x: 0.15, y: 0.15, z: 0.15 }, 0.02f32, 12u32, 0u64, 0u32)
+                    }
+                    p += 1u64
+                }
+                let out_meta: u32 = if st.rb.infusion[ri].transfer_components { n.slots[0u64].meta_id } else { 0u32 }
+                n.slots[1u64] = stack_new(st.rb.infusion[ri].result_hash, st.rb.infusion[ri].result_count, out_meta)
+                n.slots[0u64] = stack_empty()
+                n.progress = 0i32
+                n.active = false
+                n.preview_hash = 0u64
+                st.dirty = true
+                marrow.Save.mark_dirty()
+                let _: bool = marrow.WorldWrite.spawn_particle(pos.dim, mc_hash("happy_villager"), marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 1.1, z: pos.z.to_f64() + 0.5 }, marrow.Vec3d { x: 0.25, y: 0.2, z: 0.25 }, 0.05f32, 10u32, 0u64, 0u32)
+            } else if (n.progress % 2i32) == 0i32 {
+                let p: u64 = 0u64
+                while p < 8u64 {
+                    if ped_idx[p] >= 0i64 && !stack_is_empty(ped_st[p]) {
+                        hk_spawn_item_stream(pos.dim, st.world.nodes[ped_idx[p].to_u64()].pos, pos, ped_st[p].item_hash, n.progress)
+                    }
+                    p += 1u64
+                }
+            }
+        } else {
+            n.active = false
+            n.progress = 0i32
+        }
+    } else {
+        n.progress = 0i32
+    }
+    st.world.nodes[ni] = n
+}
+
+priv fn hk_tick_awakening_altar(mut st: MaLiveState, ni: u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let n: MaNode = st.world.nodes[ni]
+    let pos: PosKey = n.pos
+    if stack_is_empty(n.slots[0u64]) || !stack_is_empty(n.slots[1u64]) {
+        if n.active || n.progress != 0i32 || n.preview_hash != 0u64 {
+            n.active = false
+            n.progress = 0i32
+            n.preview_hash = 0u64
+            st.world.nodes[ni] = n
+        }
+        return
+    }
+    let ped_idx: [i64; 4] = [-1i64; 4]
+    let ped_st: [MaStack; 4] = [stack_empty(); 4]
+    let ves_idx: [i64; 4] = [-1i64; 4]
+    let ves_st: [MaStack; 4] = [stack_empty(); 4]
+    let k: u64 = 0u64
+    while k < 4u64 {
+        let (px, pz) = AWAKENING_PED_OFFSETS[k]
+        if world_find_node(st.world, pos_key(pos.dim, pos.x + px, pos.y, pos.z + pz)) is .Some(pi) {
+            if st.world.nodes[pi].kind == BE_AWAKENING_PEDESTAL {
+                ped_idx[k] = pi.to_i64()
+                ped_st[k] = st.world.nodes[pi].slots[0u64]
+            }
+        }
+        let (vx, vz) = AWAKENING_VESSEL_OFFSETS[k]
+        if world_find_node(st.world, pos_key(pos.dim, pos.x + vx, pos.y, pos.z + vz)) is .Some(vi) {
+            if st.world.nodes[vi].kind == BE_ESSENCE_VESSEL {
+                ves_idx[k] = vi.to_i64()
+                ves_st[k] = st.world.nodes[vi].slots[0u64]
+            }
+        }
+        k += 1u64
+    }
+    let m: Option<(u64, [u8; 4])> = match_awakening(st.cat, st.rb, n.slots[0u64], ped_st, ves_st)
+    n.preview_hash = match m { .Some((ri, _)) => st.rb.awakening[ri].result_hash, .None => 0u64 }
+    if !n.active && hk_has_redstone(pos) { n.active = true }
+    if n.active {
+        if m is .Some((ri, vmap)) {
+            n.progress += 1i32
+            if n.progress >= ALTAR_CRAFT_TICKS {
+                let smoke: u64 = mc_hash("smoke")
+                let p: u64 = 0u64
+                while p < 4u64 {
+                    if ped_idx[p] >= 0i64 {
+                        let pi: u64 = ped_idx[p].to_u64()
+                        let pp: PosKey = st.world.nodes[pi].pos
+                        st.world.nodes[pi].slots[0u64] = stack_empty()
+                        let _: bool = marrow.WorldWrite.spawn_particle(pp.dim, smoke, marrow.Vec3d { x: pp.x.to_f64() + 0.5, y: pp.y.to_f64() + 1.2, z: pp.z.to_f64() + 0.5 }, marrow.Vec3d { x: 0.15, y: 0.15, z: 0.15 }, 0.02f32, 12u32, 0u64, 0u32)
+                    }
+                    let vs_i: u64 = vmap[p].to_u64()
+                    if ves_idx[vs_i] >= 0i64 {
+                        let vi: u64 = ves_idx[vs_i].to_u64()
+                        let vp: PosKey = st.world.nodes[vi].pos
+                        let cur: MaStack = st.world.nodes[vi].slots[0u64]
+                        let need: u32 = st.rb.awakening[ri].ess_count[p]
+                        st.world.nodes[vi].slots[0u64] = stack_new(cur.item_hash, if cur.count > need { cur.count - need } else { 0u32 }, cur.meta_id)
+                        let _: bool = marrow.WorldWrite.spawn_particle(vp.dim, smoke, marrow.Vec3d { x: vp.x.to_f64() + 0.5, y: vp.y.to_f64() + 1.2, z: vp.z.to_f64() + 0.5 }, marrow.Vec3d { x: 0.15, y: 0.15, z: 0.15 }, 0.02f32, 12u32, 0u64, 0u32)
+                    }
+                    p += 1u64
+                }
+                let out_meta: u32 = if st.rb.awakening[ri].transfer_components { n.slots[0u64].meta_id } else { 0u32 }
+                n.slots[1u64] = stack_new(st.rb.awakening[ri].result_hash, st.rb.awakening[ri].result_count, out_meta)
+                n.slots[0u64] = stack_empty()
+                n.progress = 0i32
+                n.active = false
+                n.preview_hash = 0u64
+                st.dirty = true
+                marrow.Save.mark_dirty()
+                let _: bool = marrow.WorldWrite.spawn_particle(pos.dim, mc_hash("happy_villager"), marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 1.1, z: pos.z.to_f64() + 0.5 }, marrow.Vec3d { x: 0.25, y: 0.2, z: 0.25 }, 0.05f32, 10u32, 0u64, 0u32)
+            } else if (n.progress % 2i32) == 0i32 {
+                let p: u64 = 0u64
+                while p < 4u64 {
+                    if ped_idx[p] >= 0i64 && !stack_is_empty(ped_st[p]) {
+                        hk_spawn_item_stream(pos.dim, st.world.nodes[ped_idx[p].to_u64()].pos, pos, ped_st[p].item_hash, n.progress)
+                    }
+                    if ves_idx[p] >= 0i64 && !stack_is_empty(ves_st[p]) {
+                        hk_spawn_item_stream(pos.dim, st.world.nodes[ves_idx[p].to_u64()].pos, pos, ves_st[p].item_hash, n.progress)
+                    }
+                    p += 1u64
+                }
+            }
+        } else {
+            n.active = false
+            n.progress = 0i32
+        }
+    } else {
+        n.progress = 0i32
+    }
+    st.world.nodes[ni] = n
+}
+
+priv fn hk_can_fit_out(cat: MaCatalog, cur: MaStack, rh: u64, rc: u32) -> bool needs { marrow.WorldRead } {
+    if stack_is_empty(cur) { return true }
+    if cur.item_hash != rh || cur.meta_id != 0u32 { return false }
+    let im: u32 = item_max_stack_live(cat, rh, 0u32)
+    cur.count + rc <= im
+}
+
+priv fn hk_tick_powered(mut st: MaLiveState, ni: u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let n: MaNode = st.world.nodes[ni]
+    let (_, _, fuel_slot) = node_machine_base(n.kind)
+    let (op_t, fu, cap) = node_machine_stats(st.cat, n)
+    let (bt, rem_h) = if n.fuel_left <= 0i32 && !stack_is_empty(n.slots[fuel_slot]) {
+        lookup_fuel(st.rb, n.slots[fuel_slot].item_hash)
+    } else { (0i32, 0u64) }
+    let changed: bool = node_step_fuel(mut n, fuel_slot, fu, cap, bt, rem_h)
+    let was_run: bool = n.active
+    n.active = false
+
+    if n.kind == BE_FURNACE || n.kind == BE_REPROCESSOR {
+        let inp: MaStack = n.slots[0u64]
+        let res_opt: Option<(u64, u32)> = if stack_is_empty(inp) {
+            .None
+        } else if n.kind == BE_REPROCESSOR {
+            match match_reprocessor(st.rb, inp.item_hash) { .Some(r) => .Some((r.result_hash, r.result_count)), .None => .None }
+        } else {
+            match match_smelting(st.cat, st.rb, inp) { .Some(r) => .Some((r.result_hash, r.result_count)), .None => .None }
+        }
+        if res_opt is .Some((rh, rc)) {
+            if hk_can_fit_out(st.cat, n.slots[2u64], rh, rc) && n.energy >= fu {
+                n.active = true
+                n.energy -= fu
+                n.progress += 1i32
+                if n.progress >= op_t {
+                    n.progress = 0i32
+                    n.slots[0u64] = stack_new(inp.item_hash, inp.count - 1u32, inp.meta_id)
+                    let prev_c: u32 = if stack_is_empty(n.slots[2u64]) { 0u32 } else { n.slots[2u64].count }
+                    n.slots[2u64] = stack_new(rh, prev_c + rc, 0u32)
+                }
+                changed = true
+            }
+        } else if n.progress != 0i32 {
+            n.progress = 0i32
+            changed = true
+        }
+    } else if n.kind == BE_SOUL_EXTRACTOR {
+        let inp: MaStack = n.slots[0u64]
+        let jar: MaStack = n.slots[2u64]
+        let ok: bool = false
+        if !stack_is_empty(inp) && jar.item_hash == st.cat.h_soul_jar && jar.count == 1u32 {
+            if match_soul_extraction(st.cat, st.rb, inp) is .Some(r) {
+                let jd: SoulJarData = read_soul_jar(st.cat, jar.meta_id)
+                let req: u32 = st.cat.souls[r.soul_idx.to_u64()].req_milli
+                if (jd.soul_idx == SOUL_NONE || jd.soul_idx == r.soul_idx) && jd.milli < req {
+                    ok = true
+                    if n.energy >= fu {
+                        n.active = true
+                        n.energy -= fu
+                        n.progress += 1i32
+                        if n.progress >= op_t {
+                            n.progress = 0i32
+                            let nd: SoulJarData = jd
+                            let _ = soul_jar_add(mut nd, r.soul_idx, req, r.souls_milli)
+                            let nm: u32 = write_soul_jar(st.cat, jar.meta_id, nd)
+                            n.slots[2u64] = stack_new(st.cat.h_soul_jar, 1u32, nm)
+                            n.slots[0u64] = stack_new(inp.item_hash, inp.count - 1u32, inp.meta_id)
+                        }
+                        changed = true
+                    }
+                }
+            }
+        }
+        if !ok && n.progress != 0i32 {
+            n.progress = 0i32
+            changed = true
+        }
+    } else if n.kind == BE_ORE_INFUSER {
+        if match_ore_infusion(st.cat, st.rb, n.slots[0u64], n.slots[1u64]) is .Some((r, swapped)) {
+            if hk_can_fit_out(st.cat, n.slots[3u64], r.result_hash, r.result_count) && n.energy >= fu {
+                n.active = true
+                n.energy -= fu
+                n.progress += 1i32
+                if n.progress >= op_t {
+                    n.progress = 0i32
+                    let d0: u32 = if swapped { r.cnt1 } else { r.cnt0 }
+                    let d1: u32 = if swapped { r.cnt0 } else { r.cnt1 }
+                    n.slots[0u64] = stack_new(n.slots[0u64].item_hash, n.slots[0u64].count - d0, n.slots[0u64].meta_id)
+                    n.slots[1u64] = stack_new(n.slots[1u64].item_hash, n.slots[1u64].count - d1, n.slots[1u64].meta_id)
+                    let prev_c: u32 = if stack_is_empty(n.slots[3u64]) { 0u32 } else { n.slots[3u64].count }
+                    n.slots[3u64] = stack_new(r.result_hash, prev_c + r.result_count, 0u32)
+                }
+                changed = true
+            }
+        } else if n.progress != 0i32 {
+            n.progress = 0i32
+            changed = true
+        }
+    } else if n.kind == BE_SPAWNER {
+        let disabled: bool = hk_has_redstone(n.pos)
+        let inp: MaStack = n.slots[0u64]
+        if !disabled && !stack_is_empty(inp) {
+            if match_spawner(st.cat, st.rb, inp) is .Some(r) {
+                if inp.count >= r.input_count && n.energy >= fu && r.total_weight > 0u32 {
+                    n.active = true
+                    n.energy -= fu
+                    n.progress += 1i32
+                    if n.progress >= op_t {
+                        n.progress = 0i32
+                        // Pick weighted entity and find an open 2-block-tall spot within radius 3.
+                        let roll: u32 = rng_u32(mut st.rng, r.total_weight)
+                        let acc: u32 = 0u32
+                        let chosen: u64 = 0u64
+                        let wi: u64 = r.pool_start.to_u64()
+                        let wend: u64 = wi + r.pool_len.to_u64()
+                        while wi < wend && wi < st.rb.spawn_pool.len() {
+                            acc += st.rb.spawn_pool[wi].weight
+                            if roll < acc {
+                                chosen = st.rb.spawn_pool[wi].entity_hash
+                                break
+                            }
+                            wi += 1u64
+                        }
+                        if chosen != 0u64 {
+                            let sx: i32 = n.pos.x + rng_range(mut st.rng, -3i32, 3i32)
+                            let sz: i32 = n.pos.z + rng_range(mut st.rng, -3i32, 3i32)
+                            let sy: i32 = n.pos.y
+                            if (sx != n.pos.x || sz != n.pos.z)
+                                && state_is_air(marrow.WorldRead.get_block(n.pos.dim, sx, sy, sz))
+                                && state_is_air(marrow.WorldRead.get_block(n.pos.dim, sx, sy + 1i32, sz))
+                            {
+                                let sp: marrow.Vec3d = marrow.Vec3d { x: sx.to_f64() + 0.5, y: sy.to_f64(), z: sz.to_f64() + 0.5 }
+                                let eid: ai.EntityId = marrow.WorldWrite.spawn_entity_nbt(n.pos.dim, sp, chosen, "")
+                                if eid.bits != 0u64 {
+                                    n.slots[0u64] = stack_new(inp.item_hash, inp.count - r.input_count, inp.meta_id)
+                                    let _: bool = marrow.WorldWrite.spawn_particle(n.pos.dim, mc_hash("smoke"), marrow.Vec3d { x: sp.x, y: sp.y + 0.5, z: sp.z }, marrow.Vec3d { x: 0.3, y: 0.4, z: 0.3 }, 0.02f32, 12u32, 0u64, 0u32)
+                                }
+                            }
+                        }
+                    }
+                    changed = true
+                }
+            }
+        }
+    } else if n.kind == BE_HARVESTER {
+        let disabled: bool = hk_has_redstone(n.pos)
+        if !disabled && n.progress > op_t {
+            let tier: u8 = node_upgrade_tier(st.cat, n)
+            let range: i32 = 1i32 + upgrade_added_range(tier)
+            let si: i32 = n.scan_index
+            let tp: PosKey = harvester_next_pos(n.pos, n.facing, range, mut si)
+            n.scan_index = si
+            let sid: u32 = marrow.WorldRead.get_block(tp.dim, tp.x, tp.y, tp.z)
+            let bh: u64 = state_block_hash(sid)
+            if cat_find_crop_by_block(st.cat, bh) is .Some(ci) {
+                if state_int_prop(sid, "age") >= 7i32 && n.energy >= fu {
+                    let below_h: u64 = state_block_hash(marrow.WorldRead.get_block(tp.dim, tp.x, tp.y - 1i32, tp.z))
+                    let ft: u8 = cat_farmland_tier(st.cat, below_h)
+                    let is_inf: bool = st.cat.crops[ci].id == "inferium"
+                    let (ec, sc, fc) = roll_crop_drops(is_inf, st.cat.crops[ci].tier_val, ft, st.cfg, rng_u32(mut st.rng, 10000u32), rng_u32(mut st.rng, 10000u32), rng_u32(mut st.rng, 10000u32))
+                    // Keep 1 seed to replant; insert essence, bonus seed, and fertilized essence.
+                    let l1: MaStack = node_insert_range(st.cat, mut n, 1u64, 16u64, stack_new(st.cat.crops[ci].essence_hash, ec, 0u32), 64u32, false)
+                    if !stack_is_empty(l1) { drop_stack_at(tp, l1) }
+                    if sc > 1u32 {
+                        let l2: MaStack = node_insert_range(st.cat, mut n, 1u64, 16u64, stack_new(st.cat.crops[ci].seed_hash, sc - 1u32, 0u32), 64u32, false)
+                        if !stack_is_empty(l2) { drop_stack_at(tp, l2) }
+                    }
+                    if fc > 0u32 {
+                        let l3: MaStack = node_insert_range(st.cat, mut n, 1u64, 16u64, stack_new(st.cat.h_fert_essence, fc, 0u32), 64u32, false)
+                        if !stack_is_empty(l3) { drop_stack_at(tp, l3) }
+                    }
+                    let _: bool = set_crop_age(st.cat, ci, tp, 0i32)
+                    n.energy -= fu
+                } else if n.energy >= 10i32 {
+                    n.energy -= 10i32
+                }
+            }
+            n.progress = 0i32
+            changed = true
+        }
+        if !disabled && n.energy >= fu {
+            n.progress += 1i32
+            n.active = true
+            changed = true
+        }
+    }
+
+    if was_run != n.active {
+        hk_sync_machine_state(n)
+        changed = true
+    }
+    if changed {
+        st.world.nodes[ni] = n
+        st.dirty = true
+        if (st.server_tick % 20u64) == 0u64 { marrow.Save.mark_dirty() }
+    }
+}
+
+priv fn hk_find_or_add_ability(mut st: MaLiveState, pid: u32) -> u64 {
+    let i: u64 = 0u64
+    while i < st.abilities.len() {
+        if st.abilities[i].player_id == pid { return i }
+        i += 1u64
+    }
+    let idx: u64 = st.abilities.len()
+    st.abilities.push(ability_state_new(pid))
+    idx
+}
+
+priv fn hk_apply_eff(pid: u32, name: str, dur: i32, amp: u8) needs { marrow.WorldWrite } {
+    let _: bool = marrow.WorldWrite.player_effect(pid.to_u64(), mc_hash(name), dur, amp, true, false)
+}
+
+priv fn hk_tick_player_augments(mut st: MaLiveState, pid: u32) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(v) = marrow.WorldRead.player_vitals(pid) else { return }
+    let alive: bool = (v.flags & marrow.PLAYER_FLAG_DEAD) == 0u32 && v.health > 0.0f32
+    let sneaking: bool = (v.flags & marrow.PLAYER_FLAG_SNEAKING) != 0u32
+    let creative_or_spec: bool = v.game_mode == marrow.GAME_MODE_CREATIVE || v.game_mode == marrow.GAME_MODE_SPECTATOR
+    let ai_idx: u64 = hk_find_or_add_ability(mut st, pid)
+    let ps: PlayerAbilityState = st.abilities[ai_idx]
+    let eid: ai.EntityId = live_entity_id(pid)
+
+    let want_flight: bool = false
+    let want_step: bool = false
+    let want_no_fall: bool = false
+    let want_hp: i32 = 0i32
+    let want_str: i32 = 0i32
+    let want_spd: u8 = 0u8
+    let awk_count: u8 = 0u8
+
+    if alive {
+        let armor_slots: [u16; 4] = [SLOT_BOOTS, SLOT_LEGGINGS, SLOT_CHESTPLATE, SLOT_HELMET]
+        let k: u64 = 0u64
+        while k < 4u64 {
+            let s: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, armor_slots[k]))
+            if s.item_hash == st.cat.h_awk_armor[k] { awk_count += 1u8 }
+            if cat_find_tinkerable(st.cat, s.item_hash).is_some() {
+                let ad: AugmentData = read_augments(st.cat, s.meta_id)
+                let pair: [u8; 2] = [ad.slot0, ad.slot1]
+                let pi: u64 = 0u64
+                while pi < 2u64 {
+                    let aidx: u8 = pair[pi]
+                    if aidx.to_u64() < st.cat.augments.len() {
+                        let ak: u8 = st.cat.augments[aidx.to_u64()].kind
+                        let amp: u8 = st.cat.augments[aidx.to_u64()].amp
+                        if ak == AUG_FLIGHT { want_flight = true }
+                        else if ak == AUG_STEP_ASSIST && !sneaking { want_step = true }
+                        else if ak == AUG_NO_FALL { want_no_fall = true }
+                        else if ak == AUG_HEALTH_BOOST {
+                            let b: i32 = 4i32 * amp.to_i32()
+                            if b > want_hp { want_hp = b }
+                        } else if ak == AUG_SPEED {
+                            if amp > want_spd { want_spd = amp }
+                        } else if ak == AUG_ABSORPTION {
+                            let now: i64 = st.server_tick.to_i64()
+                            if ps.last_absorption_tick + 9600i64 < now {
+                                hk_apply_eff(pid, "absorption", 9600i32, amp)
+                                ps.last_absorption_tick = now
+                            }
+                        } else if (st.server_tick % 4u64) == 0u64 {
+                            match ak {
+                                AUG_LUCK => hk_apply_eff(pid, "luck", 40i32, amp),
+                                AUG_NIGHT_VISION => hk_apply_eff(pid, "night_vision", 240i32, 0u8),
+                                AUG_WATER_BREATHING => hk_apply_eff(pid, "water_breathing", 40i32, 0u8),
+                                AUG_JUMP_BOOST => hk_apply_eff(pid, "jump_boost", 40i32, amp),
+                                AUG_FIRE_RES => hk_apply_eff(pid, "fire_resistance", 40i32, 0u8),
+                                AUG_HASTE => hk_apply_eff(pid, "haste", 40i32, amp),
+                                AUG_SLOW_FALLING => hk_apply_eff(pid, "slow_falling", 10i32, 0u8),
+                                // Resistance augments (live removal of vanilla-applied effects awaits GAP-ART-04)
+                                AUG_NAUSEA_RES => hk_apply_eff(pid, "nausea", 0i32, 0u8),
+                                AUG_BLINDNESS_RES => hk_apply_eff(pid, "blindness", 0i32, 0u8),
+                                AUG_WEAKNESS_RES => hk_apply_eff(pid, "weakness", 0i32, 0u8),
+                                AUG_SLOWNESS_RES => hk_apply_eff(pid, "slowness", 0i32, 0u8),
+                                AUG_POISON_RES => hk_apply_eff(pid, "poison", 0i32, 0u8),
+                                AUG_MINING_FATIGUE_RES => hk_apply_eff(pid, "mining_fatigue", 0i32, 0u8),
+                                AUG_HUNGER_RES => hk_apply_eff(pid, "hunger", 0i32, 0u8),
+                                AUG_WITHER_RES => hk_apply_eff(pid, "wither", 0i32, 0u8),
+                                _ => {},
+                            }
+                        }
+                    }
+                    pi += 1u64
+                }
+            }
+            k += 1u64
+        }
+
+        // Main-hand Strength augment + active Essence Watering Can auto-water
+        let sel: u32 = marrow.WorldRead.player_selected_slot(pid.to_u64())
+        if sel <= 8u32 {
+            let mh: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, sel.to_u16()))
+            if cat_find_tinkerable(st.cat, mh.item_hash).is_some() {
+                let ad: AugmentData = read_augments(st.cat, mh.meta_id)
+                let pair: [u8; 2] = [ad.slot0, ad.slot1]
+                let pi: u64 = 0u64
+                while pi < 2u64 {
+                    let aidx: u8 = pair[pi]
+                    if aidx.to_u64() < st.cat.augments.len() && st.cat.augments[aidx.to_u64()].kind == AUG_STRENGTH {
+                        let b: i32 = 5i32 * st.cat.augments[aidx.to_u64()].amp.to_i32()
+                        if b > want_str { want_str = b }
+                    }
+                    pi += 1u64
+                }
+            } else if (st.server_tick % 4u64) == 0u64 {
+                if cat_find_watering_can(st.cat, mh.item_hash) is .Some(wc) {
+                    if wc.tier > 0u8 {
+                        let (filled, active) = read_watering_can(st.cat, mh.meta_id)
+                        if filled && active {
+                            if marrow.WorldRead.player_pose(pid) is .Some((pp, yaw, pitch)) {
+                                let eh: f64 = (marrow.WorldRead.player_eye_height(pid) ?? 1.62f32).to_f64()
+                                let orig: marrow.Vec3d = marrow.Vec3d { x: pp.x, y: pp.y + eh, z: pp.z }
+                                let dim: i32 = marrow.WorldRead.player_dim(pid)
+                                if marrow.WorldRead.raycast(dim, orig, look_dir(yaw, pitch), 5.0f32) is .Some(hit) {
+                                    let rng_aw: prim.SplitMix64 = st.rng
+                                    do_water_area(st.cat, st.cfg, mut rng_aw, pos_key(dim, hit.x, hit.y, hit.z), wc.range, wc.chance_pct)
+                                    st.rng = rng_aw
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Awakened Supremium full-set bonus: every 20 ticks, 11x11 plant growth AOE.
+        if awk_count == 4u8 && st.cfg.awakened_supremium_set_bonus && (st.server_tick % 20u64) == 0u64 {
+            let pp: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
+            let dim: i32 = marrow.WorldRead.player_dim(pid)
+            let cx: i32 = std.f64.floor(pp.x).to_i32()
+            let cy: i32 = std.f64.floor(pp.y).to_i32()
+            let cz: i32 = std.f64.floor(pp.z).to_i32()
+            let dz: i32 = -5i32
+            while dz <= 5i32 {
+                let dx: i32 = -5i32
+                while dx <= 5i32 {
+                    let p: PosKey = pos_key(dim, cx + dx, cy, cz + dz)
+                    let sid: u32 = marrow.WorldRead.get_block(dim, p.x, p.y, p.z)
+                    if sid != 0u32 {
+                        if cat_find_crop_by_block(st.cat, state_block_hash(sid)) is .Some(ci) {
+                            let rng_sb: prim.SplitMix64 = st.rng
+                            let _: bool = try_random_tick_ma_crop(st.cat, st.cfg, mut rng_sb, ci, p, sid)
+                            st.rng = rng_sb
+                        }
+                    }
+                    dx += 1i32
+                }
+                dz += 1i32
+            }
+        }
+    }
+
+    // Apply/revoke Flight
+    if want_flight && !ps.flight_granted {
+        let _: bool = marrow.WorldWrite.player_set_move(pid, marrow.MOVE_ALLOW_FLIGHT, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        ps.flight_granted = true
+    } else if !want_flight && ps.flight_granted {
+        if !creative_or_spec {
+            let _: bool = marrow.WorldWrite.player_set_move(pid, marrow.MOVE_UPDATE_FLIGHT, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        }
+        ps.flight_granted = false
+    }
+    if want_no_fall {
+        let _: bool = marrow.WorldWrite.player_set_move(pid, marrow.MOVE_NO_FALL_DAMAGE, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    }
+    // Step Assist (+1.0 step_height)
+    if want_step != ps.step_applied {
+        if want_step {
+            let _: bool = marrow.WorldWrite.entity_attr_modifier_set(eid, mc_hash("step_height"), "mysticalagriculture:step_assist_augment", 1.0, marrow.ATTR_OP_ADD_VALUE, false)
+        } else {
+            let _: bool = marrow.WorldWrite.entity_attr_modifier_remove(eid, mc_hash("step_height"), "mysticalagriculture:step_assist_augment")
+        }
+        ps.step_applied = want_step
+    }
+    // Health Boost (+4 * amp max_health)
+    if want_hp != ps.health_boost {
+        if want_hp > 0i32 {
+            let _: bool = marrow.WorldWrite.entity_attr_modifier_set(eid, mc_hash("max_health"), "mysticalagriculture:health_boost_augment", want_hp.to_f64(), marrow.ATTR_OP_ADD_VALUE, false)
+        } else {
+            let _: bool = marrow.WorldWrite.entity_attr_modifier_remove(eid, mc_hash("max_health"), "mysticalagriculture:health_boost_augment")
+            if v.health > 20.0f32 && alive {
+                let _: bool = marrow.WorldWrite.player_set_health(pid, 20.0f32)
+            }
+        }
+        ps.health_boost = want_hp
+    }
+    // Strength (+5 * amp attack_damage)
+    if want_str != ps.strength_boost {
+        if want_str > 0i32 {
+            let _: bool = marrow.WorldWrite.entity_attr_modifier_set(eid, mc_hash("attack_damage"), "mysticalagriculture:strength_augment", want_str.to_f64(), marrow.ATTR_OP_ADD_VALUE, false)
+        } else {
+            let _: bool = marrow.WorldWrite.entity_attr_modifier_remove(eid, mc_hash("attack_damage"), "mysticalagriculture:strength_augment")
+        }
+        ps.strength_boost = want_str
+    }
+    // Speed (+0.25 * amp multiplied base movement_speed)
+    if want_spd != ps.speed_amp {
+        if want_spd > 0u8 {
+            let _: bool = marrow.WorldWrite.entity_attr_modifier_set(eid, mc_hash("movement_speed"), "mysticalagriculture:speed_augment", want_spd.to_f64() * 0.25, marrow.ATTR_OP_ADD_MULTIPLIED_BASE, false)
+        } else {
+            let _: bool = marrow.WorldWrite.entity_attr_modifier_remove(eid, mc_hash("movement_speed"), "mysticalagriculture:speed_augment")
+        }
+        ps.speed_amp = want_spd
+    }
+    st.abilities[ai_idx] = ps
+}
+
+priv fn hk_refund_augments_on_break(cat: MaCatalog, pid: u32, ad: AugmentData) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if ad.slot0.to_u64() < cat.augments.len() {
+        give_or_drop_player(cat, pid, stack_new(cat.augments[ad.slot0.to_u64()].item_hash, 1u32, 0u32))
+    }
+    if ad.slot1.to_u64() < cat.augments.len() {
+        give_or_drop_player(cat, pid, stack_new(cat.augments[ad.slot1.to_u64()].item_hash, 1u32, 0u32))
+    }
+}
+
+priv fn hk_save_world(mut st: MaLiveState) needs { marrow.Save } {
+    if st.load_failed { return }
+    let blob: Vec<u8> = world_encode(st.world)
+    if marrow.Save.save_blob(MA_SAVE_KEY_WORLD, blob.view_of()) {
+        st.dirty = false
+    }
+}
+
+priv fn hk_poll_client_keys(mut st: MaLiveState) needs { marrow.Input, marrow.Ui, marrow.Net } {
+    let esc: bool = marrow.Input.key_down(marrow.KEY_ESCAPE)
+    let ekey: bool = marrow.Input.key_down(marrow.KEY_E)
+    let esc_edge: bool = esc && !st.prev_esc
+    let e_edge: bool = ekey && !st.prev_e
+    st.prev_esc = esc
+    st.prev_e = ekey
+
+    if st.cfg_ui.open && esc_edge {
+        st.cfg_ui.open = false
+        let _: bool = marrow.Ui.close_local_screen()
+        return
+    }
+    if st.active_screen != SCREEN_NONE && !st.pending_srv_close && (esc_edge || e_edge) {
+        st.pending_srv_close = true
+        hk_send_c2s(mut st, .Close)
+        return
+    }
+    // Ctrl + Arrow keys: adjust held AOE augment offset when no screen is open.
+    if !marrow.Ui.gui_screen_open() {
+        let ctrl: bool = marrow.Input.key_down(marrow.KEY_LEFT_CONTROL) || marrow.Input.key_down(marrow.KEY_RIGHT_CONTROL)
+        let mask: u8 = (if marrow.Input.key_down(marrow.KEY_LEFT) { 1u8 } else { 0u8 })
+            | (if marrow.Input.key_down(marrow.KEY_RIGHT) { 2u8 } else { 0u8 })
+            | (if marrow.Input.key_down(marrow.KEY_DOWN) { 4u8 } else { 0u8 })
+            | (if marrow.Input.key_down(marrow.KEY_UP) { 8u8 } else { 0u8 })
+        let edge: u8 = mask & (~st.prev_arrows)
+        st.prev_arrows = mask
+        if ctrl && edge != 0u8 {
+            let dh: i8 = if (edge & 1u8) != 0u8 { -1i8 } else if (edge & 2u8) != 0u8 { 1i8 } else { 0i8 }
+            let dv: i8 = if (edge & 4u8) != 0u8 { -1i8 } else if (edge & 8u8) != 0u8 { 1i8 } else { 0i8 }
+            if dh != 0i8 || dv != 0i8 {
+                hk_send_c2s(mut st, .AoeOffset { dh, dv })
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Public SDK v3 Hook Entrypoints
+// ============================================================================
+
+/// Mod initialization hook (`HOOK_INIT`).
+pub fn on_init() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    sl[0u64].cfg = config_load()
+    sl[0u64].rng = prim.SplitMix64.new(marrow.Core.rng_seed() ^ marrow.Core.monotonic_ns() ^ 0x4D41_3339u64)
+    hk_clear_ui(mut sl[0u64])
+}
+
+/// Mod shutdown hook (`HOOK_SHUTDOWN`).
+pub fn on_shutdown() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let .Ready { lease } = marrow.state_try_claim<MaStateAnchor>() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    if sl[0u64].active_screen != SCREEN_NONE {
+        hk_close_screen_server(mut sl[0u64])
+    }
+    if sl[0u64].dirty { hk_save_world(mut sl[0u64]) }
+    hk_clear_ui(mut sl[0u64])
+}
+
+/// Config reload hook (`HOOK_CONFIG_RELOAD`).
+pub fn on_config_reload() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    sl[0u64].cfg = config_load()
+}
+
+/// World load hook (`HOOK_WORLD_LOAD`): loads `MAS1` blob, refreshes crop gating, clears UI.
+pub fn on_world_load() needs { marrow.Core, marrow.WorldWrite, marrow.Save } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    hk_clear_ui(mut sl[0u64])
+    sl[0u64].abilities.clear()
+    sl[0u64].wg = WgStateCache.empty()
+    sl[0u64].cfg = config_load()
+    hk_refresh_crop_enablement(mut sl[0u64])
+
+    let probe: [u8; 0] = []
+    let len_rc: i64 = marrow.Save.load_blob(MA_SAVE_KEY_WORLD, mut probe)
+    if len_rc == -1i64 {
+        MaWorld.clear(mut sl[0u64].world)
+        sl[0u64].load_failed = false
+        sl[0u64].dirty = false
+        return
+    }
+    if len_rc < 16i64 || len_rc.to_u64() > MAX_SAVE_BYTES {
+        sl[0u64].load_failed = true
+        return
+    }
+    let n: u64 = len_rc.to_u64()
+    let buf: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    let got: i64 = marrow.Save.load_blob(MA_SAVE_KEY_WORLD, mut buf.view_of_mut())
+    if got != len_rc {
+        sl[0u64].load_failed = true
+        return
+    }
+    match world_decode(buf.view_of()) {
+        .Some(w) => {
+            sl[0u64].world = move w
+            sl[0u64].load_failed = false
+            sl[0u64].dirty = false
+            let i: u64 = 0u64
+            while i < sl[0u64].world.nodes.len() {
+                let nd: MaNode = sl[0u64].world.nodes[i]
+                hk_register_ports(nd.pos, nd.kind)
+                i += 1u64
+            }
+        },
+        .None => {
+            sl[0u64].load_failed = true
+        },
+    }
+}
+
+/// World save hook (`HOOK_WORLD_SAVE`).
+pub fn on_world_save() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    if sl[0u64].dirty { hk_save_world(mut sl[0u64]) }
+}
+
+/// Player join hook (`HOOK_PLAYER_JOIN`): syncs config.
+pub fn on_player_join() needs { marrow.Core, marrow.Net } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    if ev.player_id == 0u32 { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let buf: [u8; 25] = [0u8; 25]
+    buf[0u64] = S2C_CONFIG
+    let tmp: [u8; 24] = [0u8; 24]
+    if config_encode(sl[0u64].cfg, mut tmp) {
+        let i: u64 = 0u64
+        while i < 24u64 {
+            buf[1u64 + i] = tmp[i]
+            i += 1u64
+        }
+        let _: bool = marrow.Net.send_player(ev.player_id, sl[0u64].cat.chan_s2c, buf)
+    }
+}
+
+/// Player leave hook (`HOOK_PLAYER_LEAVE`): refunds open-screen cursor and drops ability cache.
+pub fn on_player_leave() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    if sl[0u64].active_screen != SCREEN_NONE && (ev.player_id == 0u32 || sl[0u64].active_player == ev.player_id) {
+        hk_close_screen_server(mut sl[0u64])
+    }
+    let i: u64 = 0u64
+    while i < sl[0u64].abilities.len() {
+        if sl[0u64].abilities[i].player_id == ev.player_id {
+            let last: u64 = sl[0u64].abilities.len() - 1u64
+            if i != last { sl[0u64].abilities[i] = sl[0u64].abilities[last] }
+            let _ = try sl[0u64].abilities.pop()
+            break
+        }
+        i += 1u64
+    }
+}
+
+/// Fixed-rate server tick (`HOOK_SERVER_TICK`).
+pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    sl[0u64].has_local_server = true
+    sl[0u64].server_tick += 1u64
+    sl[0u64].c2s_this_tick = 0u32
+
+    // 1. Drain local queued C2S actions (validated identically to network C2S).
+    if !sl[0u64].pending_c2s.is_empty() {
+        let q: Vec<MaC2s> = std.mem.replace<Vec<MaC2s>>(mut sl[0u64].pending_c2s, Vec.new<MaC2s>())
+        let pid: u32 = if sl[0u64].active_player != 0u32 { sl[0u64].active_player } else { hk_first_player() }
+        let qi: u64 = 0u64
+        while qi < q.len() && qi < MAX_C2S_PER_TICK.to_u64() {
+            hk_handle_c2s(mut sl[0u64], pid, q[qi])
+            qi += 1u64
+        }
+    }
+
+    // 2. Refresh player inventory snapshot for open container screen.
+    if sl[0u64].active_screen != SCREEN_NONE && sl[0u64].active_player != 0u32 {
+        let ap: u32 = sl[0u64].active_player
+        hk_sync_pinv(mut sl[0u64], ap, false)
+    }
+
+    // 3. Tick all loaded block entities + sync comparator signals.
+    let i: u64 = 0u64
+    while i < sl[0u64].world.nodes.len() {
+        let nd: MaNode = sl[0u64].world.nodes[i]
+        if marrow.WorldRead.is_loaded(nd.pos.dim, nd.pos.x >> 4i32, nd.pos.z >> 4i32) {
+            if nd.kind == BE_INFUSION_ALTAR {
+                hk_tick_infusion_altar(mut sl[0u64], i)
+            } else if nd.kind == BE_AWAKENING_ALTAR {
+                hk_tick_awakening_altar(mut sl[0u64], i)
+            } else if be_is_powered(nd.kind) {
+                hk_tick_powered(mut sl[0u64], i)
+            }
+            let after: MaNode = sl[0u64].world.nodes[i]
+            let cl: u8 = node_comparator_level(sl[0u64].cat, after)
+            if cl != after.last_comp {
+                marrow.WorldWrite.comparator_set(after.pos.dim, after.pos.x, after.pos.y, after.pos.z, cl)
+                sl[0u64].world.nodes[i].last_comp = cl
+            }
+        }
+        i += 1u64
+    }
+
+    // 4. Tick Growth Accelerators.
+    let cd_ticks: u32 = sl[0u64].cfg.growth_accelerator_cooldown * 20u32
+    let ai_i: u64 = 0u64
+    while ai_i < sl[0u64].world.accels.len() {
+        let a: GrowthAccel = sl[0u64].world.accels[ai_i]
+        if a.cooldown > 1u32 {
+            sl[0u64].world.accels[ai_i].cooldown = a.cooldown - 1u32
+        } else {
+            sl[0u64].world.accels[ai_i].cooldown = cd_ticks
+            if marrow.WorldRead.is_loaded(a.pos.dim, a.pos.x >> 4i32, a.pos.z >> 4i32) {
+                let range: i32 = a.tier.to_i32() * 9i32
+                let dy: i32 = 2i32
+                while dy <= range + 2i32 {
+                    let tp: PosKey = pos_key(a.pos.dim, a.pos.x, a.pos.y + dy, a.pos.z)
+                    let sid: u32 = marrow.WorldRead.get_block(tp.dim, tp.x, tp.y, tp.z)
+                    if sid != 0u32 {
+                        let bh: u64 = state_block_hash(sid)
+                        if cat_find_crop_by_block(sl[0u64].cat, bh) is .Some(ci) {
+                            let rng_l: prim.SplitMix64 = sl[0u64].rng
+                            let _: bool = try_random_tick_ma_crop(sl[0u64].cat, sl[0u64].cfg, mut rng_l, ci, tp, sid)
+                            sl[0u64].rng = rng_l
+                            break
+                        }
+                    }
+                    dy += 1i32
+                }
+            }
+        }
+        ai_i += 1u64
+    }
+
+    // 5. Tick player augments, Awakened Supremium set bonus, and active watering cans.
+    let pids: [u32; 64] = [0u32; 64]
+    let pn: u32 = marrow.WorldRead.player_list(mut pids)
+    let plim: u64 = if pn.to_u64() > 64u64 { 64u64 } else { pn.to_u64() }
+    let pi: u64 = 0u64
+    while pi < plim {
+        if pids[pi] != 0u32 {
+            hk_tick_player_augments(mut sl[0u64], pids[pi])
+        }
+        pi += 1u64
+    }
+}
+
+/// Fixed-rate client tick (`HOOK_CLIENT_TICK`).
+pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Net } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    sl[0u64].client_tick += 1u64
+    if sl[0u64].pending_cfg_open > 0u8 {
+        sl[0u64].pending_cfg_open -= 1u8
+        if sl[0u64].pending_cfg_open == 0u8 {
+            if marrow.Ui.open_local_screen(SCREEN_CONFIG) {
+                sl[0u64].cfg_ui = ConfigScreenUi { open: true, draft: sl[0u64].cfg, scroll_y: 0.0f32, return_parent: false }
+            }
+        }
+    }
+    hk_poll_client_keys(mut sl[0u64])
+    if sl[0u64].active_screen != SCREEN_NONE && !sl[0u64].pending_srv_close {
+        if marrow.Ui.gui_screen_open() {
+            sl[0u64].saw_host_open = true
+        } else if sl[0u64].saw_host_open {
+            sl[0u64].pending_srv_close = true
+            hk_send_c2s(mut sl[0u64], .Close)
+        }
+    }
+    if sl[0u64].cfg_ui.open && !marrow.Ui.gui_screen_open() {
+        sl[0u64].cfg_ui.open = false
+    }
+}
+
+/// Client input hook (`HOOK_INPUT`).
+pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Net } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    hk_poll_client_keys(mut sl[0u64])
+}
+
+/// Client screen lifecycle hook (`OPEN_CONFIG` from Mod Menu).
+pub fn on_screen_lifecycle() needs { marrow.Core, marrow.Ui } {
+    let .Some(ev) = marrow.Ui.screen_event() else { return }
+    if ev.kind != marrow.SCREEN_EVENT_OPEN_CONFIG { return }
+    let target: str = marrow.Core.command_text()
+    let is_self: bool = target.is_empty() || target == MA_NS || ev.target_mod_hash == prim.id_hash_full(MA_NS)
+    if !is_self { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let flags: u32 = marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_PAUSE | marrow.SCREEN_FLAG_MENU_BG
+    if marrow.Ui.open_local_screen_ex(SCREEN_CONFIG, flags) {
+        sl[0u64].cfg_ui = ConfigScreenUi { open: true, draft: sl[0u64].cfg, scroll_y: 0.0f32, return_parent: true }
+    }
+}
+
+/// 2D HUD and container/config screen hook (`HOOK_HUD_2D`).
+pub fn on_hud_2d() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.WorldRead, marrow.Net, marrow.Save } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+
+    if sl[0u64].cfg_ui.open && marrow.Ui.gui_screen_open() {
+        let sd: f32 = marrow.Input.scroll_delta()
+        let cui: ConfigScreenUi = sl[0u64].cfg_ui
+        let res: ConfigScreenAction = render_config_screen(mut cui, sd)
+        sl[0u64].cfg_ui = cui
+        if res.save {
+            sl[0u64].cfg = cui.draft
+            config_save(cui.draft)
+            hk_send_c2s(mut sl[0u64], .SaveConfig { cfg: cui.draft })
+        }
+        if res.close {
+            sl[0u64].cfg_ui.open = false
+            let _: bool = marrow.Ui.close_local_screen()
+        }
+        return
+    }
+
+    if sl[0u64].active_screen != SCREEN_NONE && !sl[0u64].pending_srv_close {
+        let (mx, my) = marrow.Input.mouse_pos()
+        let sid: u16 = sl[0u64].active_screen
+        let pos: PosKey = sl[0u64].active_pos
+        if world_find_node(sl[0u64].world, pos) is .Some(ni) {
+            let n: MaNode = sl[0u64].world.nodes[ni]
+            let pinv: [MaStack; 36] = sl[0u64].pinv
+            let carried: MaStack = sl[0u64].carried
+            let ep: MaStack = sl[0u64].ench_preview
+            let act: GuiAction = render_node_screen(sl[0u64].cat, sl[0u64].cfg, n, ep, pinv, carried, mx, my)
+            if act.act != ACT_NONE {
+                hk_send_c2s(mut sl[0u64], .Click { screen_id: sid, vslot: act.vslot, act: act.act, arg: act.arg })
+            }
+        }
+        return
+    }
+
+    // Crosshair HUD preview when looking at an Infusion/Awakening Altar with a matched recipe.
+    if !marrow.Ui.gui_screen_open() {
+        let pid: u32 = hk_first_player()
+        if pid != 0u32 {
+            if marrow.WorldRead.player_vitals(pid) is .Some(v) {
+                if v.target_kind == 1u8 {
+                    let dim: i32 = marrow.WorldRead.player_dim(pid)
+                    let tp: PosKey = pos_key(dim, v.target_bx, v.target_by, v.target_bz)
+                    if world_find_node(sl[0u64].world, tp) is .Some(ni) {
+                        let nd: MaNode = sl[0u64].world.nodes[ni]
+                        if (nd.kind == BE_INFUSION_ALTAR || nd.kind == BE_AWAKENING_ALTAR) && nd.preview_hash != 0u64 {
+                            render_altar_hud_preview(nd.preview_hash)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 3D world-space rendering hook (`HOOK_WORLD_RENDER_INSTANCED`).
+pub fn on_world_render_instanced() needs { marrow.Core, marrow.Gpu, marrow.Assets, marrow.WorldRead } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let now: u64 = marrow.Core.monotonic_ns()
+    let rc: MaRenderCache = std.mem.replace<MaRenderCache>(mut sl[0u64].rc, MaRenderCache.new())
+    render_world_nodes(mut rc, sl[0u64].cat, sl[0u64].world, now)
+    sl[0u64].rc = move rc
+}
+
+/// Item tooltip hook (`HOOK_ITEM_TOOLTIP`).
+pub fn on_item_tooltip() needs { marrow.Core, marrow.Ui, marrow.WorldRead } {
+    let .Some(ctx) = marrow.Ui.tooltip_context() else { return }
+    if ctx.kind != marrow.TOOLTIP_KIND_LINES { return }
+    if (ctx.flags & marrow.TOOLTIP_FLAG_HIDE_TOOLTIP) != 0u32 { return }
+    let .Ready { lease } = marrow.state_try_claim<MaStateAnchor>() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    emit_item_tooltip(sl[0u64].cat, sl[0u64].cfg, ctx)
+}
+
+/// Block placement hook (`HOOK_BLOCK_PLACE`).
+pub fn on_block_place() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let bh: u64 = if ev.block_hash != 0u64 { ev.block_hash } else { state_block_hash(ev.block_state_id) }
+    let pos: PosKey = pos_key(ev.dim, ev.x, ev.y, ev.z)
+    let kind: u8 = cat_be_kind(sl[0u64].cat, bh)
+    if kind != BE_NONE {
+        let f: u8 = state_facing(ev.block_state_id)
+        let _ = world_upsert_node(mut sl[0u64].world, pos, kind, f)
+        hk_register_ports(pos, kind)
+        sl[0u64].dirty = true
+        marrow.Save.mark_dirty()
+        return
+    }
+    let at: u8 = cat_accelerator_tier(sl[0u64].cat, bh)
+    if at > 0u8 {
+        world_upsert_accel(mut sl[0u64].world, pos, at, sl[0u64].cfg.growth_accelerator_cooldown * 20u32)
+        sl[0u64].dirty = true
+        marrow.Save.mark_dirty()
+    }
+}
+
+/// Block break hook (`HOOK_BLOCK_BREAK`): drops BE contents (no Tinkering Table augment dupe!),
+/// ore XP orbs, and triggers `MiningAOE` / `Sickle` AOE harvesting.
+pub fn on_block_break() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let pos: PosKey = pos_key(ev.dim, ev.x, ev.y, ev.z)
+    let bh: u64 = if ev.block_hash != 0u64 { ev.block_hash } else { state_block_hash(ev.block_state_id) }
+
+    if sl[0u64].active_screen != SCREEN_NONE && sl[0u64].active_pos == pos {
+        hk_close_screen_server(mut sl[0u64])
+    }
+    if world_remove_node(mut sl[0u64].world, pos) is .Some(n) {
+        hk_unregister_ports(pos, n.kind)
+        let sc: u64 = be_slot_count(n.kind)
+        let i: u64 = 0u64
+        while i < sc {
+            // Tinkering Table slots 1 & 2 mirror augments already stored inside slot 0's meta_id!
+            if !(n.kind == BE_TINKERING_TABLE && (i == 1u64 || i == 2u64)) {
+                drop_stack_at(pos, n.slots[i])
+            }
+            i += 1u64
+        }
+        drop_stack_at(pos, n.upgrade)
+        sl[0u64].dirty = true
+        marrow.Save.mark_dirty()
+    }
+    if cat_accelerator_tier(sl[0u64].cat, bh) > 0u8 {
+        world_remove_accel(mut sl[0u64].world, pos)
+        sl[0u64].dirty = true
+        marrow.Save.mark_dirty()
+    }
+
+    let pid: u32 = ev.player_id
+    if pid == 0u32 { return }
+    let (alive, creative) = hk_player_alive_creative(pid)
+    if !alive { return }
+
+    // Ore XP drops (non-creative, correct tool, no Silk Touch).
+    let (xp_lo, xp_hi) = cat_ore_xp(sl[0u64].cat, bh)
+    if xp_hi > 0i32 && !creative && marrow.event_can_harvest(ev) {
+        let sel: u32 = marrow.WorldRead.player_selected_slot(pid.to_u64())
+        let has_silk: bool = false
+        if sel <= 8u32 {
+            let enchs: [marrow.ItemEnchantment; 16] = [marrow.ItemEnchantment { hash: 0u64, level: 0u32 }; 16]
+            let ec: u32 = marrow.WorldRead.player_item_enchantments(pid, sel.to_u16(), mut enchs)
+            let sh: u64 = mc_hash("silk_touch")
+            let ei: u64 = 0u64
+            while ei < ec.to_u64() && ei < 16u64 {
+                if enchs[ei].hash == sh && enchs[ei].level > 0u32 { has_silk = true }
+                ei += 1u64
+            }
+        }
+        if !has_silk {
+            let amt: i32 = rng_range(mut sl[0u64].rng, xp_lo, xp_hi)
+            let _: bool = marrow.WorldWrite.spawn_xp_orb(pos.dim, marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }, amt)
+        }
+    }
+
+    // MiningAOE augment & Sickle AOE (skipped while sneaking).
+    if (ev.flags & EV_SNEAKING) != 0u32 { return }
+    let sel: u32 = marrow.WorldRead.player_selected_slot(pid.to_u64())
+    if sel > 8u32 { return }
+    let held: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, sel.to_u16()))
+    if stack_is_empty(held) { return }
+
+    // Sickle: break nearby leaves/flowers/grass in [-r..r, -1..1, -r..r].
+    if cat_find_harvest_tool(sl[0u64].cat, held.item_hash) is .Some(ht) {
+        if !ht.is_scythe {
+            let r: i32 = std.num.min(ht.range.to_i32(), 5i32)
+            let leaves_t: u64 = mc_hash("leaves")
+            let flowers_t: u64 = mc_hash("flowers")
+            let air_sid: u32 = marrow.WorldRead.block_state_id("minecraft:air") ?? 0u32
+            let ad: AugmentData = read_augments(sl[0u64].cat, held.meta_id)
+            let is_plant_root: bool = marrow.Data.tag_has(leaves_t, resource.key_from_bits(bh)) || marrow.Data.tag_has(flowers_t, resource.key_from_bits(bh)) || state_hardness(ev.block_state_id) == 0.0f32
+            if is_plant_root {
+                let dz: i32 = -r
+                while dz <= r {
+                    let dx: i32 = -r
+                    while dx <= r {
+                        if dx != 0i32 || dz != 0i32 {
+                            let tx: i32 = pos.x + dx
+                            let tz: i32 = pos.z + dz
+                            let tsid: u32 = marrow.WorldRead.get_block(pos.dim, tx, pos.y, tz)
+                            if !state_is_air(tsid) {
+                                let tbh: u64 = state_block_hash(tsid)
+                                if marrow.Data.tag_has(leaves_t, resource.key_from_bits(tbh)) || marrow.Data.tag_has(flowers_t, resource.key_from_bits(tbh)) {
+                                    if !creative {
+                                        let _: bool = marrow.WorldWrite.drop_block_loot(pos.dim, tx, pos.y, tz, tsid, pid, sel.to_u16(), 0u64, 0u32, 0u32)
+                                    }
+                                    marrow.WorldWrite.set_block(pos.dim, tx, pos.y, tz, air_sid)
+                                    let dr: marrow.ItemDamageResult = marrow.WorldWrite.damage_player_item(pid, sel.to_u16(), 1u32)
+                                    if dr.broke {
+                                        hk_refund_augments_on_break(sl[0u64].cat, pid, ad)
+                                        return
+                                    }
+                                }
+                            }
+                        }
+                        dx += 1i32
+                    }
+                    dz += 1i32
+                }
+            }
+            return
+        }
+    }
+
+    // MiningAOE augment on pickaxe/axe/shovel.
+    if cat_find_tinkerable(sl[0u64].cat, held.item_hash).is_some() {
+        let ad: AugmentData = read_augments(sl[0u64].cat, held.meta_id)
+        let rad: i32 = 0i32
+        if ad.slot0.to_u64() < sl[0u64].cat.augments.len() && sl[0u64].cat.augments[ad.slot0.to_u64()].kind == AUG_MINING_AOE {
+            rad = sl[0u64].cat.augments[ad.slot0.to_u64()].amp.to_i32()
+        }
+        if ad.slot1.to_u64() < sl[0u64].cat.augments.len() && sl[0u64].cat.augments[ad.slot1.to_u64()].kind == AUG_MINING_AOE {
+            let r2: i32 = sl[0u64].cat.augments[ad.slot1.to_u64()].amp.to_i32()
+            if r2 > rad { rad = r2 }
+        }
+        if rad <= 0i32 { return }
+        let base_h: f32 = state_hardness(ev.block_state_id)
+        if base_h < 0.2f32 { return }
+        let face: u8 = if ev.face <= 5u8 { ev.face } else {
+            match marrow.WorldRead.player_vitals(pid) { .Some(v) => v.target_face, .None => 2u8 }
+        }
+        let air_sid: u32 = marrow.WorldRead.block_state_id("minecraft:air") ?? 0u32
+        let oh: i32 = ad.off_h.to_i32()
+        let ov: i32 = ad.off_v.to_i32()
+        let u: i32 = -rad + oh
+        while u <= rad + oh {
+            let v: i32 = -rad + ov
+            while v <= rad + ov {
+                if u != 0i32 || v != 0i32 {
+                    let (tx, ty, tz): (i32, i32, i32) = if face <= 1u8 {
+                        (pos.x + u, pos.y, pos.z + v)
+                    } else if face == 2u8 || face == 3u8 {
+                        (pos.x + u, pos.y + v, pos.z)
+                    } else {
+                        (pos.x, pos.y + v, pos.z + u)
+                    }
+                    let tsid: u32 = marrow.WorldRead.get_block(pos.dim, tx, ty, tz)
+                    if !state_is_air(tsid) {
+                        let th: f32 = state_hardness(tsid)
+                        let tc: u32 = marrow.WorldRead.block_tool_check(pid, sel, tsid)
+                        let ok_tool: bool = (tc & marrow.TOOL_CHECK_CAN_HARVEST) != 0u32 && (tc & marrow.TOOL_CHECK_FAST_TOOL) != 0u32
+                        if th >= 0.0f32 && th <= base_h + 5.0f32 && ok_tool && world_find_node(sl[0u64].world, pos_key(pos.dim, tx, ty, tz)).is_none() {
+                            if !creative {
+                                let _: bool = marrow.WorldWrite.drop_block_loot(pos.dim, tx, ty, tz, tsid, pid, sel.to_u16(), 0u64, 0u32, 0u32)
+                            }
+                            let _: bool = marrow.WorldWrite.level_event(pos.dim, 2001u32, tx, ty, tz, tsid)
+                            marrow.WorldWrite.set_block(pos.dim, tx, ty, tz, air_sid)
+                            let dr: marrow.ItemDamageResult = marrow.WorldWrite.damage_player_item(pid, sel.to_u16(), 1u32)
+                            if dr.broke {
+                                hk_refund_augments_on_break(sl[0u64].cat, pid, ad)
+                                return
+                            }
+                        }
+                    }
+                }
+                v += 1i32
+            }
+            u += 1i32
+        }
+    }
+}
+
+/// Block right-click hook (`HOOK_BLOCK_INTERACT`): altars, pedestals, vessels, machines, farmland swap.
+pub fn on_block_interact() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    if ev.player_id == 0u32 { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let pid: u32 = ev.player_id
+    let (alive, creative) = hk_player_alive_creative(pid)
+    if !alive { return }
+    let pos: PosKey = pos_key(ev.dim, ev.x, ev.y, ev.z)
+    let bh: u64 = if ev.block_hash != 0u64 { ev.block_hash } else { state_block_hash(ev.block_state_id) }
+    let kind: u8 = cat_be_kind(sl[0u64].cat, bh)
+    if kind == BE_NONE { return }
+    if (ev.flags & EV_OFFHAND) != 0u32 || ev.hand == 1u8 { return }
+
+    // Ensure node exists even if placed via /setblock!
+    let ni: u64 = match world_find_node(sl[0u64].world, pos) {
+        .Some(i) => i,
+        .None => {
+            let f: u8 = state_facing(marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z))
+            let idx: u64 = world_upsert_node(mut sl[0u64].world, pos, kind, f)
+            hk_register_ports(pos, kind)
+            idx
+        },
+    }
+    let .Some(hslot) = hk_hand_slot(pid, ev.flags, ev.hand) else { return }
+    let held: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, hslot))
+    let sneaking: bool = (ev.flags & EV_SNEAKING) != 0u32
+
+    // GUI machines/tables
+    let sid: u16 = be_screen_id(kind)
+    if sid != SCREEN_NONE {
+        if sneaking && !stack_is_empty(held) {
+            // Allow sneaking + RMB with a machine upgrade to install/swap directly.
+            if be_is_powered(kind) && cat_upgrade_tier(sl[0u64].cat, held.item_hash) > 0u8 {
+                let prev: MaStack = sl[0u64].world.nodes[ni].upgrade
+                sl[0u64].world.nodes[ni].upgrade = stack_new(held.item_hash, 1u32, held.meta_id)
+                if !creative {
+                    let _: bool = marrow.WorldWrite.set_player_slot(pid, hslot, stack_to_handle(stack_new(held.item_hash, held.count - 1u32, held.meta_id)))
+                }
+                if !stack_is_empty(prev) { give_or_drop_player(sl[0u64].cat, pid, prev) }
+                sl[0u64].dirty = true
+                marrow.Save.mark_dirty()
+                marrow.Core.cancel_event()
+            }
+            return
+        }
+        hk_open_screen_server(mut sl[0u64], pid, sid, pos)
+        marrow.Core.cancel_event()
+        return
+    }
+
+    // Altars, Pedestals, Essence Vessel
+    let n: MaNode = sl[0u64].world.nodes[ni]
+    if kind == BE_INFUSION_ALTAR || kind == BE_AWAKENING_ALTAR {
+        if held.item_hash == sl[0u64].cat.h_wand {
+            n.active = true
+            sl[0u64].world.nodes[ni] = n
+            sl[0u64].dirty = true
+            marrow.Save.mark_dirty()
+            let _: bool = marrow.WorldWrite.player_swing(pid, 0u8)
+            marrow.Core.cancel_event()
+            return
+        }
+        if !stack_is_empty(n.slots[1u64]) {
+            let out: MaStack = n.slots[1u64]
+            n.slots[1u64] = stack_empty()
+            give_or_drop_player(sl[0u64].cat, pid, out)
+        } else if stack_is_empty(n.slots[0u64]) && !stack_is_empty(held) {
+            n.slots[0u64] = stack_new(held.item_hash, 1u32, held.meta_id)
+            if !creative {
+                let _: bool = marrow.WorldWrite.set_player_slot(pid, hslot, stack_to_handle(stack_new(held.item_hash, held.count - 1u32, held.meta_id)))
+            }
+        } else if !stack_is_empty(n.slots[0u64]) {
+            let prev: MaStack = n.slots[0u64]
+            n.slots[0u64] = stack_empty()
+            n.active = false
+            n.progress = 0i32
+            give_or_drop_player(sl[0u64].cat, pid, prev)
+        } else {
+            return
+        }
+        sl[0u64].world.nodes[ni] = n
+        sl[0u64].dirty = true
+        marrow.Save.mark_dirty()
+        marrow.Core.cancel_event()
+        return
+    }
+    if kind == BE_INFUSION_PEDESTAL || kind == BE_AWAKENING_PEDESTAL {
+        if stack_is_empty(n.slots[0u64]) && !stack_is_empty(held) {
+            n.slots[0u64] = stack_new(held.item_hash, 1u32, held.meta_id)
+            if !creative {
+                let _: bool = marrow.WorldWrite.set_player_slot(pid, hslot, stack_to_handle(stack_new(held.item_hash, held.count - 1u32, held.meta_id)))
+            }
+        } else if !stack_is_empty(n.slots[0u64]) {
+            let prev: MaStack = n.slots[0u64]
+            n.slots[0u64] = stack_empty()
+            give_or_drop_player(sl[0u64].cat, pid, prev)
+        } else {
+            return
+        }
+        sl[0u64].world.nodes[ni] = n
+        sl[0u64].dirty = true
+        marrow.Save.mark_dirty()
+        marrow.Core.cancel_event()
+        return
+    }
+    if kind == BE_ESSENCE_VESSEL {
+        let cur: MaStack = n.slots[0u64]
+        if !stack_is_empty(held) && cat_is_vessel_item(sl[0u64].cat, held.item_hash) && (stack_is_empty(cur) || stack_same(cur, held)) && cur.count < ESSENCE_VESSEL_CAP {
+            let room: u32 = ESSENCE_VESSEL_CAP - cur.count
+            let take: u32 = std.num.min(room, held.count)
+            n.slots[0u64] = stack_new(held.item_hash, cur.count + take, held.meta_id)
+            if !creative {
+                let _: bool = marrow.WorldWrite.set_player_slot(pid, hslot, stack_to_handle(stack_new(held.item_hash, held.count - take, held.meta_id)))
+            }
+        } else if !stack_is_empty(cur) && stack_is_empty(held) {
+            n.slots[0u64] = stack_empty()
+            give_or_drop_player(sl[0u64].cat, pid, cur)
+        } else {
+            return
+        }
+        sl[0u64].world.nodes[ni] = n
+        sl[0u64].dirty = true
+        marrow.Save.mark_dirty()
+        marrow.Core.cancel_event()
+    }
+}
+
+/// Item use hook (`HOOK_ITEM_ACTION`): fertilizers, essence farmland conversion, watering cans,
+/// experience capsule/droplet, scythe AOE harvest, and Tilling/Pathing AOE (plus basic hoe/shovel).
+pub fn on_item_action() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    if ev.player_id == 0u32 || !marrow.event_is_plain_item_use(ev) { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let pid: u32 = ev.player_id
+    let (alive, creative) = hk_player_alive_creative(pid)
+    if !alive { return }
+    let .Some(hslot) = hk_hand_slot(pid, ev.flags, ev.hand) else { return }
+    let held: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, hslot))
+    if stack_is_empty(held) || held.item_hash != ev.item_hash { return }
+    let sneaking: bool = (ev.flags & EV_SNEAKING) != 0u32
+    let on_block: bool = ev.face <= 5u8
+    let pos: PosKey = pos_key(ev.dim, ev.x, ev.y, ev.z)
+
+    // 1. Experience Droplet (in-air or on-block)
+    if held.item_hash == sl[0u64].cat.h_xp_droplet {
+        let used: u32 = if sneaking { held.count } else { 1u32 }
+        let xp: i32 = 0i32
+        let i: u32 = 0u32
+        while i < used {
+            xp += rng_range(mut sl[0u64].rng, 8i32, 12i32)
+            i += 1u32
+        }
+        let pp: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
+        let dim: i32 = marrow.WorldRead.player_dim(pid)
+        let _: bool = marrow.WorldWrite.spawn_xp_orb(dim, pp, xp)
+        if !creative {
+            let _: bool = marrow.WorldWrite.set_player_slot(pid, hslot, stack_to_handle(stack_new(held.item_hash, held.count - used, held.meta_id)))
+        }
+        marrow.Core.cancel_event()
+        return
+    }
+
+    // 2. Experience Capsule (RMB deposit 1 level, sneak-RMB withdraw 1 level)
+    if held.item_hash == sl[0u64].cat.h_xp_capsule && !on_block {
+        let stored: i32 = read_xp_capsule(sl[0u64].cat, held.meta_id)
+        let (lvl, prog, _tot) = marrow.WorldRead.player_xp(pid)
+        if sneaking {
+            if stored > 0i32 {
+                let give: i32 = std.num.min(stored, xp_to_give_to_player(lvl, prog))
+                if give > 0i32 {
+                    let nm: u32 = write_xp_capsule(held.meta_id, stored - give)
+                    if marrow.WorldWrite.set_player_slot(pid, hslot, stack_to_handle(stack_new(held.item_hash, 1u32, nm))) {
+                        let _ = marrow.WorldWrite.player_add_xp(pid, give)
+                        marrow.Core.cancel_event()
+                    }
+                }
+            }
+        } else if stored < EXP_CAPSULE_MAX && (lvl > 0i32 || prog > 0.0f32) {
+            let take: i32 = std.num.min(EXP_CAPSULE_MAX - stored, xp_to_take_from_player(lvl, prog))
+            if take > 0i32 {
+                let nm: u32 = write_xp_capsule(held.meta_id, stored + take)
+                if marrow.WorldWrite.set_player_slot(pid, hslot, stack_to_handle(stack_new(held.item_hash, 1u32, nm))) {
+                    let _ = marrow.WorldWrite.player_add_xp(pid, -take)
+                    marrow.Core.cancel_event()
+                }
+            }
+        }
+        return
+    }
+
+    // 3. Watering Cans (fill from water source, sneak-RMB toggle auto-water, RMB water area)
+    if cat_find_watering_can(sl[0u64].cat, held.item_hash) is .Some(wc) {
+        let (filled, active) = read_watering_can(sl[0u64].cat, held.meta_id)
+        if !filled {
+            if marrow.WorldRead.player_pose(pid) is .Some((pp, yaw, pitch)) {
+                let eh: f64 = (marrow.WorldRead.player_eye_height(pid) ?? 1.62f32).to_f64()
+                let orig: marrow.Vec3d = marrow.Vec3d { x: pp.x, y: pp.y + eh, z: pp.z }
+                let dim: i32 = marrow.WorldRead.player_dim(pid)
+                let flags: u32 = marrow.RAYCAST_OUTLINE | marrow.RAYCAST_HIT_FLUIDS | marrow.RAYCAST_FLUID_SOURCE_ONLY
+                if marrow.WorldRead.raycast_shapes(dim, orig, look_dir(yaw, pitch), 5.0f32, flags) is .Some(hit) {
+                    if state_is_water(hit.block_id, true) {
+                        let nm: u32 = write_watering_can(held.meta_id, true, false)
+                        let _: bool = marrow.WorldWrite.set_player_slot(pid, hslot, stack_to_handle(stack_new(held.item_hash, 1u32, nm)))
+                        marrow.WorldWrite.play_sound(mc_hash("item.bucket.fill"), 0u64, dim, pp, 1.0f32, 1.0f32, 0u16)
+                        marrow.Core.cancel_event()
+                        return
+                    }
+                }
+            }
+            return
+        }
+        if !on_block && sneaking && wc.tier > 0u8 {
+            let nm: u32 = write_watering_can(held.meta_id, true, !active)
+            let _: bool = marrow.WorldWrite.set_player_slot(pid, hslot, stack_to_handle(stack_new(held.item_hash, 1u32, nm)))
+            let _: bool = marrow.WorldWrite.send_player_message(pid, marrow.MSG_KIND_ACTIONBAR, if !active { "Auto-Water: ON" } else { "Auto-Water: OFF" })
+            marrow.Core.cancel_event()
+            return
+        }
+        if on_block && !active {
+            let rng_w: prim.SplitMix64 = sl[0u64].rng
+            do_water_area(sl[0u64].cat, sl[0u64].cfg, mut rng_w, pos, wc.range, wc.chance_pct)
+            sl[0u64].rng = rng_w
+            let _: bool = marrow.WorldWrite.player_swing(pid, ev.hand)
+            marrow.Core.cancel_event()
+        }
+        return
+    }
+
+    if !on_block { return }
+
+    // 4. Fertilized Essence & Mystical Fertilizer
+    if held.item_hash == sl[0u64].cat.h_fert_essence || held.item_hash == sl[0u64].cat.h_myst_fert {
+        let instant: bool = held.item_hash == sl[0u64].cat.h_myst_fert
+        let rng_f: prim.SplitMix64 = sl[0u64].rng
+        let grew_f: bool = apply_ma_fertilizer(sl[0u64].cat, sl[0u64].cfg, mut rng_f, pos, instant)
+        sl[0u64].rng = rng_f
+        if grew_f {
+            if !creative {
+                let _: bool = marrow.WorldWrite.set_player_slot(pid, hslot, stack_to_handle(stack_new(held.item_hash, held.count - 1u32, held.meta_id)))
+            }
+            let _: bool = marrow.WorldWrite.player_swing(pid, ev.hand)
+            marrow.Core.cancel_event()
+        }
+        return
+    }
+
+    // 5. Essence -> Infused Farmland conversion (tiers 1..=5, matching upstream EssenceItem)
+    let et: u8 = cat_essence_tier(sl[0u64].cat, held.item_hash)
+    if et >= 1u8 && et <= 5u8 && sl[0u64].cfg.essence_farmland_conversion {
+        let sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z)
+        let bh: u64 = state_block_hash(sid)
+        let cur_ft: u8 = cat_farmland_tier(sl[0u64].cat, bh)
+        if bh == sl[0u64].cat.h_mc_farmland || (cur_ft > 0u8 && cur_ft != et) {
+            let moist: i32 = std.num.max(0i32, state_int_prop(sid, "moisture"))
+            if set_farmland_moisture(et, pos, moist) {
+                if !creative {
+                    let _: bool = marrow.WorldWrite.set_player_slot(pid, hslot, stack_to_handle(stack_new(held.item_hash, held.count - 1u32, held.meta_id)))
+                }
+                if cur_ft > 0u8 && rng_u32(mut sl[0u64].rng, 100u32) < 25u32 {
+                    drop_stack_at(pos_key(pos.dim, pos.x, pos.y + 1i32, pos.z), stack_new(tier_essence_hash(cur_ft), 1u32, 0u32))
+                }
+                marrow.WorldWrite.play_sound(mc_hash("block.sand.break"), 0u64, pos.dim, marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }, 1.0f32, 1.0f32, 0u16)
+                marrow.Core.cancel_event()
+            }
+        }
+        return
+    }
+
+    // 6. Scythe right-click AOE harvest & replant of mature crops
+    if cat_find_harvest_tool(sl[0u64].cat, held.item_hash) is .Some(ht) {
+        if ht.is_scythe {
+            let r: i32 = std.num.min(ht.range.to_i32(), 8i32)
+            let ad: AugmentData = read_augments(sl[0u64].cat, held.meta_id)
+            let any: bool = false
+            let dz: i32 = -r
+            while dz <= r {
+                let dx: i32 = -r
+                while dx <= r {
+                    let tp: PosKey = pos_key(pos.dim, pos.x + dx, pos.y, pos.z + dz)
+                    let tsid: u32 = marrow.WorldRead.get_block(tp.dim, tp.x, tp.y, tp.z)
+                    let tbh: u64 = state_block_hash(tsid)
+                    if cat_find_crop_by_block(sl[0u64].cat, tbh) is .Some(ci) {
+                        if state_int_prop(tsid, "age") >= 7i32 {
+                            let below_h: u64 = state_block_hash(marrow.WorldRead.get_block(tp.dim, tp.x, tp.y - 1i32, tp.z))
+                            let ft: u8 = cat_farmland_tier(sl[0u64].cat, below_h)
+                            let (ec, sc, fc) = roll_crop_drops(sl[0u64].cat.crops[ci].id == "inferium", sl[0u64].cat.crops[ci].tier_val, ft, sl[0u64].cfg, rng_u32(mut sl[0u64].rng, 10000u32), rng_u32(mut sl[0u64].rng, 10000u32), rng_u32(mut sl[0u64].rng, 10000u32))
+                            drop_stack_at(tp, stack_new(sl[0u64].cat.crops[ci].essence_hash, ec, 0u32))
+                            if sc > 1u32 { drop_stack_at(tp, stack_new(sl[0u64].cat.crops[ci].seed_hash, sc - 1u32, 0u32)) }
+                            if fc > 0u32 { drop_stack_at(tp, stack_new(sl[0u64].cat.h_fert_essence, fc, 0u32)) }
+                            let _: bool = set_crop_age(sl[0u64].cat, ci, tp, 0i32)
+                            any = true
+                            let dr: marrow.ItemDamageResult = marrow.WorldWrite.damage_player_item(pid, hslot, 1u32)
+                            if dr.broke {
+                                hk_refund_augments_on_break(sl[0u64].cat, pid, ad)
+                                marrow.Core.cancel_event()
+                                return
+                            }
+                        }
+                    } else if marrow.WorldRead.block_plant_info(tsid) is .Some(pi) {
+                        if pi.kind == marrow.PLANT_CROP && pi.is_mature && pi.replant_state_id != 0u32 {
+                            let _: bool = marrow.WorldWrite.drop_block_loot(tp.dim, tp.x, tp.y, tp.z, tsid, pid, hslot, pi.clone_item_hash, 1u32, 0u32)
+                            marrow.WorldWrite.set_block(tp.dim, tp.x, tp.y, tp.z, pi.replant_state_id)
+                            any = true
+                            let dr: marrow.ItemDamageResult = marrow.WorldWrite.damage_player_item(pid, hslot, 1u32)
+                            if dr.broke {
+                                hk_refund_augments_on_break(sl[0u64].cat, pid, ad)
+                                marrow.Core.cancel_event()
+                                return
+                            }
+                        }
+                    }
+                    dx += 1i32
+                }
+                dz += 1i32
+            }
+            if any {
+                marrow.WorldWrite.play_sound(mc_hash("block.crop.break"), 0u64, pos.dim, marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }, 1.0f32, 1.0f32, 0u16)
+                marrow.Core.cancel_event()
+            }
+            return
+        }
+    }
+
+    // 7. Essence Hoe (Tilling + TillingAOE) and Essence Shovel (Pathing + PathingAOE)
+    if cat_find_tinkerable(sl[0u64].cat, held.item_hash) is .Some(ts) {
+        if (ts.gear_kind == 4u8 || ts.gear_kind == 2u8) && ev.face != 0u8 {
+            let is_hoe: bool = ts.gear_kind == 4u8
+            let ad: AugmentData = read_augments(sl[0u64].cat, held.meta_id)
+            let want_k: u8 = if is_hoe { AUG_TILLING_AOE } else { AUG_PATHING_AOE }
+            let rad: i32 = 0i32
+            if !sneaking {
+                if ad.slot0.to_u64() < sl[0u64].cat.augments.len() && sl[0u64].cat.augments[ad.slot0.to_u64()].kind == want_k {
+                    rad = sl[0u64].cat.augments[ad.slot0.to_u64()].amp.to_i32()
+                }
+                if ad.slot1.to_u64() < sl[0u64].cat.augments.len() && sl[0u64].cat.augments[ad.slot1.to_u64()].kind == want_k {
+                    rad = std.num.max(rad, sl[0u64].cat.augments[ad.slot1.to_u64()].amp.to_i32())
+                }
+            }
+            let out_name: str = if is_hoe { "minecraft:farmland[moisture=0]" } else { "minecraft:dirt_path" }
+            let .Some(out_sid) = marrow.WorldRead.block_state_id(out_name) else { return }
+            let h_grass: u64 = mc_hash("grass_block")
+            let h_dirt: u64 = sl[0u64].cat.h_mc_dirt
+            let h_path: u64 = mc_hash("dirt_path")
+            let h_coarse: u64 = mc_hash("coarse_dirt")
+            let h_podzol: u64 = mc_hash("podzol")
+            let h_myc: u64 = mc_hash("mycelium")
+            let any: bool = false
+            let dz: i32 = -rad + ad.off_v.to_i32()
+            while dz <= rad + ad.off_v.to_i32() {
+                let dx: i32 = -rad + ad.off_h.to_i32()
+                while dx <= rad + ad.off_h.to_i32() {
+                    let tx: i32 = pos.x + dx
+                    let tz: i32 = pos.z + dz
+                    if state_is_air(marrow.WorldRead.get_block(pos.dim, tx, pos.y + 1i32, tz)) {
+                        let tbh: u64 = state_block_hash(marrow.WorldRead.get_block(pos.dim, tx, pos.y, tz))
+                        let ok: bool = if is_hoe {
+                            tbh == h_dirt || tbh == h_grass || tbh == h_path
+                        } else {
+                            tbh == h_dirt || tbh == h_grass || tbh == h_coarse || tbh == h_podzol || tbh == h_myc
+                        }
+                        if ok {
+                            marrow.WorldWrite.set_block(pos.dim, tx, pos.y, tz, out_sid)
+                            any = true
+                            let dr: marrow.ItemDamageResult = marrow.WorldWrite.damage_player_item(pid, hslot, 1u32)
+                            if dr.broke {
+                                hk_refund_augments_on_break(sl[0u64].cat, pid, ad)
+                                marrow.Core.cancel_event()
+                                return
+                            }
+                        }
+                    }
+                    dx += 1i32
+                }
+                dz += 1i32
+            }
+            if any {
+                let snd: str = if is_hoe { "item.hoe.till" } else { "item.shovel.flatten" }
+                marrow.WorldWrite.play_sound(mc_hash(snd), 0u64, pos.dim, marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }, 1.0f32, 1.0f32, 0u16)
+                marrow.Core.cancel_event()
+            }
+        }
+    }
+}
+
+/// Extended `.BlockEvent` hook: crop `randomTick`, vanilla-bonemeal veto on MA crops, farmland hydration.
+pub fn on_block_event() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(ev) = marrow.WorldWrite.block_event() else { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let pos: PosKey = pos_key(ev.dim, ev.x, ev.y, ev.z)
+
+    if ev.kind == marrow.BEV_BONEMEAL_CHECK {
+        // Upstream MysticalCropBlock.isBonemealSuccess returns false (use Fertilized Essence / Mystical Fertilizer).
+        if cat_find_crop_by_block(sl[0u64].cat, ev.block_hash).is_some() {
+            let _: bool = marrow.WorldWrite.block_event_reply(marrow.BEV_REPLY_CANCEL, 0u32, 0u32)
+        }
+        return
+    }
+    if ev.kind == marrow.BEV_RANDOM_TICK {
+        if cat_find_crop_by_block(sl[0u64].cat, ev.block_hash) is .Some(ci) {
+            let rng_b: prim.SplitMix64 = sl[0u64].rng
+            let _: bool = try_random_tick_ma_crop(sl[0u64].cat, sl[0u64].cfg, mut rng_b, ci, pos, ev.state)
+            sl[0u64].rng = rng_b
+            return
+        }
+        let ft: u8 = cat_farmland_tier(sl[0u64].cat, ev.block_hash)
+        if ft > 0u8 {
+            let moist: i32 = std.num.max(0i32, state_int_prop(ev.state, "moisture"))
+            let raining: bool = match marrow.WorldRead.world_info(pos.dim) {
+                .Some(wi) => wi.rain > 0.2f32 && marrow.WorldRead.sees_sky(pos.dim, pos.x, pos.y + 1i32, pos.z),
+                .None => false,
+            }
+            if farmland_near_water(pos) || raining {
+                if moist < 7i32 { let _: bool = set_farmland_moisture(ft, pos, 7i32) }
+            } else if moist > 0i32 {
+                let _: bool = set_farmland_moisture(ft, pos, moist - 1i32)
+            }
+        }
+    }
+}
+
+/// Extended `.Dispense` hook: dispenses `FertilizedEssence` and `MysticalFertilizer` onto crops.
+pub fn on_dispense(ev: marrow.DispenseEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    if ev.is_dropper || ev.count == 0u32 { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    if ev.item_hash != sl[0u64].cat.h_fert_essence && ev.item_hash != sl[0u64].cat.h_myst_fert { return }
+    let (dx, dy, dz) = face_offset(ev.facing)
+    let tp: PosKey = pos_key(ev.dim, ev.x + dx, ev.y + dy, ev.z + dz)
+    let instant: bool = ev.item_hash == sl[0u64].cat.h_myst_fert
+    let rng_d: prim.SplitMix64 = sl[0u64].rng
+    let grew_d: bool = apply_ma_fertilizer(sl[0u64].cat, sl[0u64].cfg, mut rng_d, tp, instant)
+    sl[0u64].rng = rng_d
+    if grew_d {
+        let _: bool = marrow.WorldWrite.dispense_set_result(ev.item_hash, ev.meta_id, ev.count - 1u32)
+    } else {
+        let _: bool = marrow.WorldWrite.dispense_set_result(ev.item_hash, ev.meta_id, ev.count)
+    }
+}
+
+/// Loot modification hook (`HOOK_LOOT_MODIFY`): adds farmland-tier-aware secondary essence/seed,
+/// Inferium scaling, and Fertilized Essence drops on mature Mystical Agriculture crops.
+pub fn on_loot_modify() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(info) = marrow.WorldWrite.loot_info() else { return }
+    if info.block_hash == 0u64 { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let .Some(ci) = cat_find_crop_by_block(sl[0u64].cat, info.block_hash) else { return }
+    if state_int_prop(info.block_state_id, "age") < 7i32 { return }
+    let bx: i32 = std.f64.floor(info.origin_x).to_i32()
+    let by: i32 = std.f64.floor(info.origin_y).to_i32()
+    let bz: i32 = std.f64.floor(info.origin_z).to_i32()
+    let below_h: u64 = state_block_hash(marrow.WorldRead.get_block(info.dim, bx, by - 1i32, bz))
+    let ft: u8 = cat_farmland_tier(sl[0u64].cat, below_h)
+    let is_inf: bool = sl[0u64].cat.crops[ci].id == "inferium"
+    let (ec, sc, fc) = roll_crop_drops(is_inf, sl[0u64].cat.crops[ci].tier_val, ft, sl[0u64].cfg, rng_u32(mut sl[0u64].rng, 10000u32), rng_u32(mut sl[0u64].rng, 10000u32), rng_u32(mut sl[0u64].rng, 10000u32))
+    // Base loot table already gives 1 essence + 1 seed at age=7; add the bonus amounts only!
+    if ec > 1u32 { let _: bool = marrow.loot_add(sl[0u64].cat.crops[ci].essence_hash, ec - 1u32, 0u32) }
+    if sc > 1u32 { let _: bool = marrow.loot_add(sl[0u64].cat.crops[ci].seed_hash, sc - 1u32, 0u32) }
+    if fc > 0u32 { let _: bool = marrow.loot_add(sl[0u64].cat.h_fert_essence, fc, 0u32) }
+}
+
+/// Combat damage hook (`HOOK_COMBAT_DAMAGE`): `NoFallDamage` and `AttackAOE` augments.
+pub fn on_combat_damage() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let ci: marrow.CombatEventInfo = marrow.Core.combat_info()
+    if (ci.flags & marrow.COMBAT_FLAG_ITEM_ENTITY) != 0u32 { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+
+    // NoFallDamage on boots
+    if (ci.flags & marrow.COMBAT_FLAG_IS_FALL) != 0u32 {
+        let tid: u32 = (ci.target_id & 0xFFFF_FFFFu64).to_u32()
+        if tid != 0u32 {
+            let boots: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(tid, SLOT_BOOTS))
+            if cat_find_tinkerable(sl[0u64].cat, boots.item_hash).is_some() {
+                let ad: AugmentData = read_augments(sl[0u64].cat, boots.meta_id)
+                let has_nf: bool = (ad.slot0.to_u64() < sl[0u64].cat.augments.len() && sl[0u64].cat.augments[ad.slot0.to_u64()].kind == AUG_NO_FALL)
+                    || (ad.slot1.to_u64() < sl[0u64].cat.augments.len() && sl[0u64].cat.augments[ad.slot1.to_u64()].kind == AUG_NO_FALL)
+                if has_nf {
+                    marrow.WorldWrite.set_damage_out(0.0f32)
+                    marrow.Core.cancel_event()
+                }
+            }
+        }
+        return
+    }
+
+    // AttackAOE on main-hand sword (direct hits only, cooldown-gated to prevent recursion)
+    if (ci.flags & marrow.COMBAT_FLAG_DIRECT) != 0u32 && ci.attacker_id != 0u64 {
+        let aid: u32 = (ci.attacker_id & 0xFFFF_FFFFu64).to_u32()
+        let sel: u32 = marrow.WorldRead.player_selected_slot(aid.to_u64())
+        if sel <= 8u32 {
+            let mh: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(aid, sel.to_u16()))
+            if cat_find_tinkerable(sl[0u64].cat, mh.item_hash).is_some() && marrow.WorldRead.player_item_cooldown(aid, mh.item_hash) <= 0.0f32 {
+                let ad: AugmentData = read_augments(sl[0u64].cat, mh.meta_id)
+                let amp: u8 = 0u8
+                if ad.slot0.to_u64() < sl[0u64].cat.augments.len() && sl[0u64].cat.augments[ad.slot0.to_u64()].kind == AUG_ATTACK_AOE {
+                    amp = sl[0u64].cat.augments[ad.slot0.to_u64()].amp
+                }
+                if ad.slot1.to_u64() < sl[0u64].cat.augments.len() && sl[0u64].cat.augments[ad.slot1.to_u64()].kind == AUG_ATTACK_AOE {
+                    amp = std.num.max(amp, sl[0u64].cat.augments[ad.slot1.to_u64()].amp)
+                }
+                if amp > 0u8 {
+                    let teid: ai.EntityId = ai.EntityId { bits: ci.target_id }
+                    if marrow.WorldRead.entity_get(teid) is .Some(ti) {
+                        let rx: f64 = 1.5 * amp.to_f64()
+                        let ry: f64 = 0.25 * amp.to_f64()
+                        let mn: marrow.Vec3d = marrow.Vec3d { x: ti.bb_min.x - rx, y: ti.bb_min.y - ry, z: ti.bb_min.z - rx }
+                        let mx: marrow.Vec3d = marrow.Vec3d { x: ti.bb_max.x + rx, y: ti.bb_max.y + ry, z: ti.bb_max.z + rx }
+                        let buf: [ai.EntityId; 32] = [ai.ENTITY_NULL; 32]
+                        let cnt: u32 = marrow.WorldRead.entity_query_box(ti.dim, mn, mx, mut buf)
+                        let dmg: f32 = 5.0f32 + 5.0f32 * amp.to_f32()
+                        let aeid: ai.EntityId = live_entity_id(aid)
+                        let _: bool = marrow.WorldWrite.player_set_item_cooldown(aid, mh.item_hash, 12i32)
+                        let i: u64 = 0u64
+                        while i < cnt.to_u64() && i < 32u64 {
+                            let oe: ai.EntityId = buf[i]
+                            if (oe.bits & 0xFFFF_FFFFu64) != aid.to_u64() && (oe.bits & 0xFFFF_FFFFu64) != (ci.target_id & 0xFFFF_FFFFu64) {
+                                if marrow.WorldRead.entity_get(oe) is .Some(oi) {
+                                    if oi.health > 0.0f32 {
+                                        let _ = marrow.WorldWrite.apply_damage(oe, mc_hash("player_attack"), dmg, aeid)
+                                        let _: bool = marrow.WorldWrite.entity_knockback(oe, 0.4f32, ti.pos.x - oi.pos.x, ti.pos.z - oi.pos.z)
+                                    }
+                                }
+                            }
+                            i += 1u64
+                        }
+                        let _: bool = marrow.WorldWrite.spawn_particle(ti.dim, mc_hash("sweep_attack"), marrow.Vec3d { x: ti.pos.x, y: ti.pos.y + 0.8, z: ti.pos.z }, marrow.Vec3d { x: 0.0, y: 0.0, z: 0.0 }, 0.0f32, 1u32, 0u64, 0u32)
+                        marrow.WorldWrite.play_sound(mc_hash("entity.player.attack.sweep"), 0u64, ti.dim, ti.pos, 1.0f32, 1.0f32, 0u16)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Living death hook (`HOOK_LIVING_DEATH`): `MobDropHandler` (inferium, Wither/Dragon essence +
+/// Cognizant Dust) and `MobSoulHandler` (Soulium Daggers + `soul_siphoner` enchantment).
+pub fn on_living_death() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(ev) = marrow.WorldRead.living_death_event() else { return }
+    if ev.kind != marrow.LIVING_DEATH_EV_DEATH { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+
+    if (ev.flags & marrow.LIVING_DEATH_FLAG_IS_PLAYER) != 0u32 {
+        if ev.player_id != 0u32 && sl[0u64].active_player == ev.player_id {
+            hk_close_screen_server(mut sl[0u64])
+        }
+        return
+    }
+    let mob_drops: bool = marrow.WorldRead.game_rule_bool(ev.dim, mc_hash("mob_drops")) ?? true
+    let vel: marrow.Vec3d = marrow.Vec3d { x: 0.0, y: 0.1, z: 0.0 }
+    if mob_drops && ev.entity_type_hash != sl[0u64].cat.h_ent_player {
+        if rng_u32(mut sl[0u64].rng, 10000u32) < sl[0u64].cfg.inferium_drop_bps {
+            let _: bool = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, stack_to_handle(stack_new(sl[0u64].cat.tier_essences[0u64], 1u32, 0u32)), 10i32)
+        }
+    }
+
+    let aid: u32 = (ev.attacker_id.bits & 0xFFFF_FFFFu64).to_u32()
+    if aid == 0u32 { return }
+    if marrow.WorldRead.player_vitals(aid).is_none() { return }
+    let sel: u32 = marrow.WorldRead.player_selected_slot(aid.to_u64())
+    if sel > 8u32 { return }
+    let held: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(aid, sel.to_u16()))
+    if stack_is_empty(held) { return }
+
+    // 1. Soulium Dagger siphoning into Soul Jars (prefer already-started matching jars first!).
+    let dk: u8 = cat_dagger_kind(sl[0u64].cat, held.item_hash)
+    if dk != 255u8 {
+        if cat_find_soul_for_entity(sl[0u64].cat, ev.entity_type_hash) is .Some(sidx) {
+            let passive: bool = sl[0u64].cat.souls[sidx.to_u64()].passive
+            let req: u32 = sl[0u64].cat.souls[sidx.to_u64()].req_milli
+            let base_milli: u32 = match dk {
+                0u8 => 1000u32,
+                1u8 => if passive { 1500u32 } else { 1000u32 },
+                2u8 => if !passive { 1500u32 } else { 1000u32 },
+                _ => 1_000_000u32,
+            }
+            let enchs: [marrow.ItemEnchantment; 16] = [marrow.ItemEnchantment { hash: 0u64, level: 0u32 }; 16]
+            let ec: u32 = marrow.WorldRead.player_item_enchantments(aid, sel.to_u16(), mut enchs)
+            let siph_lvl: u32 = 0u32
+            let ei: u64 = 0u64
+            while ei < ec.to_u64() && ei < 16u64 {
+                if enchs[ei].hash == sl[0u64].cat.h_ench_siphoner { siph_lvl = enchs[ei].level }
+                ei += 1u64
+            }
+            let rem: u32 = if dk == 3u8 { base_milli } else { (base_milli * (10u32 + siph_lvl)) / 10u32 }
+            // Pass 0: partial matching jars; Pass 1: empty jars.
+            let pass: u8 = 0u8
+            while pass < 2u8 && rem > 0u32 {
+                let s: u16 = 0u16
+                while s < 36u16 && rem > 0u32 {
+                    let js: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(aid, s))
+                    if js.item_hash == sl[0u64].cat.h_soul_jar && js.count == 1u32 {
+                        let jd: SoulJarData = read_soul_jar(sl[0u64].cat, js.meta_id)
+                        let eligible: bool = if pass == 0u8 { jd.soul_idx == sidx && jd.milli < req } else { jd.soul_idx == SOUL_NONE }
+                        if eligible {
+                            let before: u32 = rem
+                            rem = soul_jar_add(mut jd, sidx, req, rem)
+                            if rem < before {
+                                let nm: u32 = write_soul_jar(sl[0u64].cat, js.meta_id, jd)
+                                let _: bool = marrow.WorldWrite.set_player_slot(aid, s, stack_to_handle(stack_new(sl[0u64].cat.h_soul_jar, 1u32, nm)))
+                            }
+                        }
+                    }
+                    s += 1u16
+                }
+                pass += 1u8
+            }
+        }
+    }
+
+    // 2. Wither & Ender Dragon essence + Mystical Enlightenment Cognizant Dust drops.
+    if mob_drops {
+        if cat_find_tinkerable(sl[0u64].cat, held.item_hash) is .Some(ts) {
+            let is_wither: bool = ev.entity_type_hash == sl[0u64].cat.h_ent_wither
+            let is_dragon: bool = ev.entity_type_hash == sl[0u64].cat.h_ent_dragon
+            if is_wither || is_dragon {
+                if is_wither && sl[0u64].cfg.wither_drops_essence {
+                    let c: u32 = rng_range(mut sl[0u64].rng, 1i32, 3i32).to_u32()
+                    let _: bool = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, stack_to_handle(stack_new(tier_essence_hash(ts.tier), c, 0u32)), 10i32)
+                }
+                if is_dragon && sl[0u64].cfg.dragon_drops_essence {
+                    let c: u32 = rng_range(mut sl[0u64].rng, 2i32, 4i32).to_u32()
+                    let _: bool = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, stack_to_handle(stack_new(tier_essence_hash(ts.tier), c, 0u32)), 10i32)
+                }
+                let enchs: [marrow.ItemEnchantment; 16] = [marrow.ItemEnchantment { hash: 0u64, level: 0u32 }; 16]
+                let ec: u32 = marrow.WorldRead.player_item_enchantments(aid, sel.to_u16(), mut enchs)
+                let enl: u32 = 0u32
+                let ei: u64 = 0u64
+                while ei < ec.to_u64() && ei < 16u64 {
+                    if enchs[ei].hash == sl[0u64].cat.h_ench_enlightenment { enl = enchs[ei].level }
+                    ei += 1u64
+                }
+                if enl > 0u32 {
+                    if is_wither && sl[0u64].cfg.wither_drops_cognizant {
+                        let _: bool = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, stack_to_handle(stack_new(sl[0u64].cat.h_cognizant, 4u32 + (enl - 1u32), 0u32)), 10i32)
+                    }
+                    if is_dragon && sl[0u64].cfg.dragon_drops_cognizant {
+                        let _: bool = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, stack_to_handle(stack_new(sl[0u64].cat.h_cognizant, 4u32 + enl * 2u32, 0u32)), 10i32)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// XP orb hook (`HOOK_XP_ORB`): absorbs picked-up XP orbs into carried Experience Capsules.
+pub fn on_xp_orb() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    let .Some(ev) = marrow.WorldRead.xp_orb_event() else { return }
+    if ev.kind != marrow.XP_ORB_EV_PICKUP || ev.player_id == 0u32 || ev.orb_value <= 0i32 { return }
+    if (ev.flags & marrow.XP_ORB_FLAG_PLAYER_ALIVE) == 0u32 || (ev.flags & marrow.XP_ORB_FLAG_PLAYER_SPECTATOR) != 0u32 { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+
+    let rem: i32 = ev.orb_value
+    let absorbed: bool = false
+    // Check offhand first, then 0..36 (matches upstream ExperienceCapsuleHandler).
+    let idx: u16 = 0u16
+    while idx < 37u16 && rem > 0i32 {
+        let slot: u16 = if idx == 0u16 { SLOT_OFFHAND } else { idx - 1u16 }
+        let s: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(ev.player_id, slot))
+        if s.item_hash == sl[0u64].cat.h_xp_capsule && s.count == 1u32 {
+            let cur: i32 = read_xp_capsule(sl[0u64].cat, s.meta_id)
+            if cur < EXP_CAPSULE_MAX {
+                let take: i32 = std.num.min(EXP_CAPSULE_MAX - cur, rem)
+                let nm: u32 = write_xp_capsule(s.meta_id, cur + take)
+                if marrow.WorldWrite.set_player_slot(ev.player_id, slot, stack_to_handle(stack_new(s.item_hash, 1u32, nm))) {
+                    rem -= take
+                    absorbed = true
+                }
+            }
+        }
+        idx += 1u16
+    }
+    if absorbed {
+        if rem <= 0i32 {
+            let _: bool = marrow.WorldWrite.entity_despawn(ev.orb_id)
+            let pkt: [u8; 1] = [S2C_XP_PICKUP]
+            let _: bool = marrow.Net.send_player(ev.player_id, sl[0u64].cat.chan_s2c, pkt)
+            marrow.Core.cancel_event()
+        } else {
+            let _: bool = marrow.WorldWrite.xp_orb_set(ev.orb_id, rem, ev.orb_count, 0i32, marrow.XP_ORB_SET_VALUE)
+        }
+    }
+}
+
+/// Extended `.CraftEval` hook for `marrow:custom_crafting` recipes.
+pub fn on_craft_eval() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let .Some(ci) = marrow.WorldWrite.craft_input() else { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    eval_custom_craft(sl[0u64].cat, sl[0u64].rb, sl[0u64].cfg, ci)
+}
+
+/// Extended `.PortIo` hook for sided `PortBus` item (hoppers/pipes) and FE energy transfer.
+pub fn on_port_io() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let .Some(req) = marrow.WorldWrite.port_io_request() else { return }
+    if req.domain != marrow.PORT_DOMAIN_ITEM && req.domain != marrow.PORT_DOMAIN_ENERGY { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let pos: PosKey = pos_key(req.dim, req.x, req.y, req.z)
+    let .Some(ni) = world_find_node(sl[0u64].world, pos) else { return }
+    let n: MaNode = sl[0u64].world.nodes[ni]
+    let empty_slots: [marrow.PortSlotView; 0] = []
+
+    if req.domain == marrow.PORT_DOMAIN_ENERGY {
+        if !be_is_powered(n.kind) { return }
+        if req.op == marrow.PORT_IO_OP_INSERT {
+            let moved: i64 = node_insert_energy(sl[0u64].cat, mut n, req.amount, req.simulate)
+            if moved > 0i64 && !req.simulate {
+                sl[0u64].world.nodes[ni] = n
+                sl[0u64].dirty = true
+                marrow.Save.mark_dirty()
+            }
+            let _: bool = marrow.WorldWrite.port_io_reply(moved, empty_slots)
+        } else if req.op == marrow.PORT_IO_OP_QUERY {
+            let (_, _, cap) = node_machine_stats(sl[0u64].cat, n)
+            let sv: [marrow.PortSlotView; 1] = [marrow.PortSlotView {
+                resource_hash: 0u64, amount: n.energy.to_i64(), capacity: cap.to_i64(), meta_id: 0u32, flags: 0u32,
+            }]
+            let _: bool = marrow.port_io_reply_slots(1u32, sv)
+        }
+        return
+    }
+
+    // Item domain
+    if req.op == marrow.PORT_IO_OP_QUERY {
+        let sc: u64 = be_slot_count(n.kind)
+        let st_i: u64 = req.slot_start.to_u64()
+        let buf: [marrow.PortSlotView; 16] = [marrow.port_slot_view_empty(); 16]
+        let cnt: u64 = 0u64
+        while st_i + cnt < sc && cnt < 16u64 {
+            let s: MaStack = n.slots[st_i + cnt]
+            let lim: u32 = node_slot_limit(n.kind, st_i + cnt, cat_max_stack_default(sl[0u64].cat, s.item_hash))
+            buf[cnt] = marrow.PortSlotView {
+                resource_hash: s.item_hash, amount: s.count.to_i64(), capacity: lim.to_i64(), meta_id: s.meta_id, flags: 0u32,
+            }
+            cnt += 1u64
+        }
+        let _: bool = marrow.port_io_reply_slots(sc.to_u32(), buf[0u64..cnt])
+        return
+    }
+    let amt: u32 = if req.amount <= 0i64 { 0u32 } else if req.amount > 512i64 { 512u32 } else { req.amount.to_u32() }
+    if req.op == marrow.PORT_IO_OP_INSERT {
+        let is_fuel: bool = lookup_fuel(sl[0u64].rb, req.resource_hash).0 > 0i32
+        let im: u32 = item_max_stack_live(sl[0u64].cat, req.resource_hash, req.meta_id)
+        let moved: u32 = node_port_insert_item(sl[0u64].cat, mut n, req.face, stack_new(req.resource_hash, amt, req.meta_id), is_fuel, im, req.simulate)
+        if moved > 0u32 && !req.simulate {
+            sl[0u64].world.nodes[ni] = n
+            sl[0u64].dirty = true
+            marrow.Save.mark_dirty()
+        }
+        let _: bool = marrow.WorldWrite.port_io_reply(moved.to_i64(), empty_slots)
+    } else if req.op == marrow.PORT_IO_OP_EXTRACT {
+        let moved: u32 = node_port_extract_item(mut n, req.face, req.resource_hash, req.meta_id, amt, req.simulate)
+        if moved > 0u32 && !req.simulate {
+            sl[0u64].world.nodes[ni] = n
+            sl[0u64].dirty = true
+            marrow.Save.mark_dirty()
+        }
+        let _: bool = marrow.WorldWrite.port_io_reply(moved.to_i64(), empty_slots)
+    }
+}
+
+/// Chunk generation hook (`HOOK_CHUNK_GEN`): Prosperity Ore, Inferium Ore, and Soulstone/Soulium.
+pub fn on_chunk_gen() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    if ev.dim != 0i32 && ev.dim != -1i32 { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let wgc: WgStateCache = sl[0u64].wg
+    if !wgc.ready {
+        wg_ensure_cache(mut wgc)
+        sl[0u64].wg = wgc
+    }
+    let _ = wg_generate_chunk(wgc, sl[0u64].cfg, marrow.Core.rng_seed(), ev.dim, ev.cx, ev.cz)
+}
+
+/// Server-bound network hook (`HOOK_NET_C2S`).
+pub fn on_net_c2s() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Net, marrow.Save } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let ch: u64 = sl[0u64].cat.chan_c2s
+    while sl[0u64].c2s_this_tick < MAX_C2S_PER_TICK {
+        let .Some((sender_id, plen)) = marrow.Net.recv(ch, mut sl[0u64].c2s_buf.view_of_mut()) else { break }
+        sl[0u64].c2s_this_tick += 1u32
+        if sender_id == 0u32 || plen == 0u32 || plen.to_u64() > 64u64 { continue }
+        let .Some(pkt) = decode_c2s(sl[0u64].c2s_buf.view_of()[0u64..plen.to_u64()]) else { continue }
+        hk_handle_c2s(mut sl[0u64], sender_id, pkt)
+    }
+}
+
+/// Client-bound network hook (`HOOK_NET_S2C`).
+pub fn on_net_s2c() needs { marrow.Core, marrow.Net, marrow.Ui } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let ch: u64 = sl[0u64].cat.chan_s2c
+    let n: u32 = 0u32
+    while n < 32u32 {
+        let .Some((_s, plen)) = marrow.Net.recv(ch, mut sl[0u64].s2c_buf.view_of_mut()) else { break }
+        n += 1u32
+        if plen == 0u32 || plen.to_u64() > 64u64 { continue }
+        let tag: u8 = sl[0u64].s2c_buf[0u64]
+        if tag == S2C_CONFIG && plen == 25u32 {
+            if config_decode(sl[0u64].s2c_buf.view_of()[1u64..25u64]) is .Some(c) {
+                sl[0u64].cfg = c
+            }
+        } else if tag == S2C_OPEN_CONFIG && plen == 1u32 {
+            sl[0u64].pending_cfg_open = 2u8
+        } else if tag == S2C_XP_PICKUP && plen == 1u32 {
+            let _: bool = marrow.Ui.play_client_sound(mc_hash("entity.experience_orb.pickup"), 0u8, 0.2f32, 1.0f32, true, marrow.Vec3d { x: 0.0, y: 0.0, z: 0.0 })
+        }
+    }
+}
+
+/// Server command hook (`HOOK_COMMAND_EXEC`) for `/mysticalagriculture`.
+pub fn on_command_exec() needs { marrow.Core, marrow.Save, marrow.WorldWrite, marrow.Net } {
+    let ev: marrow.CommandEvent = marrow.current_command_event()
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let cfg: MaConfig = sl[0u64].cfg
+    let rep: MaCmdReply = eval_ma_command(mut cfg, ev.text, ev.perm_level)
+    if !rep.matched { return }
+    marrow.Core.cancel_event()
+    if rep.reload {
+        sl[0u64].cfg = config_load()
+    } else if rep.changed {
+        sl[0u64].cfg = cfg
+        config_save(cfg)
+    }
+    if rep.open_config {
+        if sl[0u64].has_local_server {
+            sl[0u64].pending_cfg_open = 2u8
+        } else if ev.sender_id != 0u32 {
+            let pkt: [u8; 1] = [S2C_OPEN_CONFIG]
+            let _: bool = marrow.Net.send_player(ev.sender_id, sl[0u64].cat.chan_s2c, pkt)
+        }
+    }
+    if !rep.message.is_empty() && ev.sender_id != 0u32 {
+        let _: bool = marrow.WorldWrite.send_player_message(ev.sender_id, marrow.MSG_KIND_SYSTEM, rep.message)
+    }
+}

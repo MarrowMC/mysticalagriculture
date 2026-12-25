@@ -1,0 +1,17 @@
+{
+  "type": "marrow:custom_crafting",
+  "id": "mysticalagriculture:supremium_block_combine",
+  "category": "misc",
+  "pattern": [
+    " # ",
+    "#X#",
+    " # "
+  ],
+  "key": {
+    "#": "mysticalagriculture:imperium_block",
+    "X": "mysticalagriculture:master_infusion_crystal"
+  },
+  "result": {
+    "id": "mysticalagriculture:supremium_block"
+  }
+}

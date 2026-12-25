@@ -1,0 +1,18 @@
+{
+  "type": "marrow:custom_crafting",
+  "id": "mysticalagriculture:gear/tertium_shovel",
+  "category": "equipment",
+  "pattern": [
+    " G ",
+    "ISI",
+    " G "
+  ],
+  "key": {
+    "G": "mysticalagriculture:tertium_gemstone",
+    "I": "mysticalagriculture:tertium_ingot",
+    "S": "mysticalagriculture:prudentium_shovel"
+  },
+  "result": {
+    "id": "mysticalagriculture:tertium_shovel"
+  }
+}

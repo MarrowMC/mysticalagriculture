@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "EEE",
+    " A ",
+    " E "
+  ],
+  "key": {
+    "E": "mysticalagriculture:stone_essence",
+    "A": "mysticalagriculture:water_essence"
+  },
+  "result": {
+    "id": "minecraft:pointed_dripstone",
+    "count": 16
+  }
+}

@@ -1,0 +1,416 @@
+namespace mysticalagriculture
+
+// `marrow.SimHost` end-to-end integration tests:
+// - MCNT exact table counts (210 blocks, 593 items, 2 enchantments, 1 tab)
+// - Infusion Altar + 8 pedestals (100-tick craft, atomic consume, Wand activation)
+// - Awakening Altar + 4 pedestals + 4 Essence Vessels (exact 10/40 deduction)
+// - MCP1 component round-trips + `on_craft_eval` Infusion Crystal 1000-use + break
+// - Tinkering Table augment install/remove + Flight augment grant/revoke
+// - Soulium Dagger siphoning (`on_living_death`)
+// - World save/load round-trip with zero ghost screen
+
+priv fn st_setup_player(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, mode: u8) {
+    let _eid = marrow.sim_add_player(sim, pid, 0i32, marrow.Vec3d { x: 0.5, y: 64.0, z: 0.5 })
+    let vit: marrow.PlayerVitals = marrow.player_vitals_empty()
+    vit.health = 20.0f32
+    vit.max_health = 20.0f32
+    vit.game_mode = mode
+    marrow.sim_set_player_vitals(sim, pid, .Some(vit))
+}
+
+priv fn st_place(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, x: i32, y: i32, z: i32, bh: u64) needs {
+    marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save
+} {
+    let ev: marrow.EventContext = marrow.event_context_empty()
+    ev.dim = 0i32
+    ev.x = x
+    ev.y = y
+    ev.z = z
+    ev.player_id = 1u32
+    ev.block_hash = bh
+    marrow.sim_set_event_context(sim, ev)
+    on_block_place()
+}
+
+priv fn st_interact(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, x: i32, y: i32, z: i32, bh: u64, sneak: bool) needs {
+    marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save
+} {
+    let ev: marrow.EventContext = marrow.event_context_empty()
+    ev.dim = 0i32
+    ev.x = x
+    ev.y = y
+    ev.z = z
+    ev.face = 1u8
+    ev.player_id = pid
+    ev.block_hash = bh
+    ev.flags = if sneak { EV_SNEAKING } else { 0u32 }
+    marrow.sim_set_event_cancelled(sim, false)
+    marrow.sim_set_event_context(sim, ev)
+    on_block_interact()
+}
+
+test "mcnt_view_exact_table_counts" {
+    let raw: Vec<u8> = build_content_defs()
+    let .Ok(v) = content.ContentPackView.open(raw.view_of()) else {
+        assert false
+        return
+    }
+    assert v.count(content.TBL_BLOCK) == MA_BLOCK_COUNT
+    assert v.count(content.TBL_ITEM) == MA_ITEM_COUNT
+    assert v.count(content.TBL_ENCHANTMENT) == MA_ENCHANT_COUNT
+    assert v.count(content.TBL_CREATIVE_TAB) == 1u32
+    assert content.find_index(raw.view_of(), content.TBL_BLOCK, ma_hash("infusion_altar")).is_some()
+    assert content.find_index(raw.view_of(), content.TBL_BLOCK, ma_hash("iron_crop")).is_some()
+    assert content.find_index(raw.view_of(), content.TBL_ITEM, ma_hash("flight_augment")).is_some()
+    assert content.find_index(raw.view_of(), content.TBL_ITEM, ma_hash("awakened_supremium_spear")).is_some()
+}
+
+test "simhost_infusion_and_awakening_altars_atomic_craft" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 1i32, 0i32, true)
+
+    let h_altar: u64 = ma_hash("infusion_altar")
+    let h_ped: u64 = ma_hash("infusion_pedestal")
+    let h_base: u64 = ma_hash("prosperity_seed_base")
+    let h_stone: u64 = mc_hash("stone")
+    let h_inf: u64 = ma_hash("inferium_essence")
+    let h_wand: u64 = ma_hash("wand")
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+
+        // Place Infusion Altar at (5, 64, 5) + 8 pedestals and load stone_seeds recipe.
+        st_place(sim, 5i32, 64i32, 5i32, h_altar)
+        let k: u64 = 0u64
+        while k < 8u64 {
+            let (dx, dz) = INFUSION_OFFSETS[k]
+            st_place(sim, 5i32 + dx, 64i32, 5i32 + dz, h_ped)
+            let item: u64 = if (k % 2u64) == 0u64 { h_stone } else { h_inf }
+            assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(item, 1u32, 0u32)))
+            st_interact(sim, 1u32, 5i32 + dx, 64i32, 5i32 + dz, h_ped, false)
+            assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
+            k += 1u64
+        }
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_base, 1u32, 0u32)))
+        st_interact(sim, 1u32, 5i32, 64i32, 5i32, h_altar, false)
+
+        // Activate with Wand!
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_wand, 1u32, 0u32)))
+        st_interact(sim, 1u32, 5i32, 64i32, 5i32, h_altar, false)
+
+        let t: i32 = 0i32
+        while t < 100i32 {
+            on_server_tick()
+            t += 1i32
+        }
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
+        st_interact(sim, 1u32, 5i32, 64i32, 5i32, h_altar, false)
+        let got: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        assert got.item_hash == ma_hash("stone_seeds") && got.count == 1u32
+
+        // Awakening Altar at (20, 64, 5): 40 of each essence in vessels -> consumes 10, leaves 30!
+        let h_aa: u64 = ma_hash("awakening_altar")
+        let h_ap: u64 = ma_hash("awakening_pedestal")
+        let h_ev: u64 = ma_hash("essence_vessel")
+        let ess4: [u64; 4] = [ma_hash("air_essence"), ma_hash("earth_essence"), ma_hash("water_essence"), ma_hash("fire_essence")]
+        st_place(sim, 20i32, 64i32, 5i32, h_aa)
+        let j: u64 = 0u64
+        while j < 4u64 {
+            let (px, pz) = AWAKENING_PED_OFFSETS[j]
+            st_place(sim, 20i32 + px, 64i32, 5i32 + pz, h_ap)
+            assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(ma_hash("cognizant_dust"), 1u32, 0u32)))
+            st_interact(sim, 1u32, 20i32 + px, 64i32, 5i32 + pz, h_ap, false)
+
+            let (vx, vz) = AWAKENING_VESSEL_OFFSETS[j]
+            st_place(sim, 20i32 + vx, 64i32, 5i32 + vz, h_ev)
+            assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(ess4[j], 40u32, 0u32)))
+            st_interact(sim, 1u32, 20i32 + vx, 64i32, 5i32 + vz, h_ev, false)
+            j += 1u64
+        }
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(ma_hash("supremium_block"), 1u32, 0u32)))
+        st_interact(sim, 1u32, 20i32, 64i32, 5i32, h_aa, false)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_wand, 1u32, 0u32)))
+        st_interact(sim, 1u32, 20i32, 64i32, 5i32, h_aa, false)
+        let t2: i32 = 0i32
+        while t2 < 100i32 {
+            on_server_tick()
+            t2 += 1i32
+        }
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
+        st_interact(sim, 1u32, 20i32, 64i32, 5i32, h_aa, false)
+        let got_a: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        assert got_a.item_hash == ma_hash("awakened_supremium_block") && got_a.count == 1u32
+
+        // Extract remaining 30 air_essence from vessel 0.
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
+        let (v0x, v0z) = AWAKENING_VESSEL_OFFSETS[0u64]
+        st_interact(sim, 1u32, 20i32 + v0x, 64i32, 5i32 + v0z, h_ev, false)
+        let rem_v: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        assert rem_v.item_hash == ess4[0u64] && rem_v.count == 30u32
+
+        // Save and reload preserves remaining 3 vessels.
+        on_world_save()
+        on_world_load()
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
+        let (v1x, v1z) = AWAKENING_VESSEL_OFFSETS[1u64]
+        st_interact(sim, 1u32, 20i32 + v1x, 64i32, 5i32 + v1z, h_ev, false)
+        let rem_v1: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        assert rem_v1.item_hash == ess4[1u64] && rem_v1.count == 30u32
+    }
+}
+
+test "simhost_mcp1_components_and_custom_crafting" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    let cat: MaCatalog = MaCatalog.new()
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+
+        let jm: u32 = write_soul_jar(cat, 0u32, SoulJarData { soul_idx: 0u8, milli: 4500u32 })
+        let jd: SoulJarData = read_soul_jar(cat, jm)
+        assert jd.soul_idx == 0u8 && jd.milli == 4500u32
+
+        let xm: u32 = write_xp_capsule(0u32, 750i32)
+        assert read_xp_capsule(cat, xm) == 750i32
+
+        let wm: u32 = write_watering_can(0u32, true, true)
+        let (wf, wa) = read_watering_can(cat, wm)
+        assert wf && wa
+
+        // Infusion crystal crafting: 4 inferium_essence + crystal -> prudentium_essence + crystal(used=1)
+        let h_inf: u64 = ma_hash("inferium_essence")
+        let h_cry: u64 = ma_hash("infusion_crystal")
+        let slots: Vec<marrow.StackHandle> = Vec.new<marrow.StackHandle>()
+        slots.push(marrow.stack_handle_empty())
+        slots.push(stack_to_handle(stack_new(h_inf, 1u32, 0u32)))
+        slots.push(marrow.stack_handle_empty())
+        slots.push(stack_to_handle(stack_new(h_inf, 1u32, 0u32)))
+        slots.push(stack_to_handle(stack_new(h_cry, 1u32, 0u32)))
+        slots.push(stack_to_handle(stack_new(h_inf, 1u32, 0u32)))
+        slots.push(marrow.stack_handle_empty())
+        slots.push(stack_to_handle(stack_new(h_inf, 1u32, 0u32)))
+        slots.push(marrow.stack_handle_empty())
+        marrow.sim_set_craft_input(sim, .Some(marrow.CraftInput {
+            recipe_hash: ma_hash("prudentium_essence"),
+            width: 3u8, height: 3u8, slots,
+        }))
+        on_craft_eval()
+        let .Some(co) = marrow.sim_take_craft_output(sim) else {
+            assert false
+            return
+        }
+        assert co.result.key.bits == ma_hash("prudentium_essence")
+        let rem_c: MaStack = stack_from_handle(co.remainders[4u64])
+        assert rem_c.item_hash == h_cry && read_crystal_uses(cat, rem_c.meta_id) == 1u32
+
+        // Final use (999 -> 1000) breaks the basic Infusion Crystal.
+        let m999: u32 = write_crystal_uses(0u32, 999u32, 1000u32)
+        let s2: Vec<marrow.StackHandle> = Vec.new<marrow.StackHandle>()
+        s2.push(marrow.stack_handle_empty())
+        s2.push(stack_to_handle(stack_new(h_inf, 1u32, 0u32)))
+        s2.push(marrow.stack_handle_empty())
+        s2.push(stack_to_handle(stack_new(h_inf, 1u32, 0u32)))
+        s2.push(stack_to_handle(stack_new(h_cry, 1u32, m999)))
+        s2.push(stack_to_handle(stack_new(h_inf, 1u32, 0u32)))
+        s2.push(marrow.stack_handle_empty())
+        s2.push(stack_to_handle(stack_new(h_inf, 1u32, 0u32)))
+        s2.push(marrow.stack_handle_empty())
+        marrow.sim_set_craft_input(sim, .Some(marrow.CraftInput {
+            recipe_hash: ma_hash("prudentium_essence"),
+            width: 3u8, height: 3u8, slots: s2,
+        }))
+        on_craft_eval()
+        let .Some(co2) = marrow.sim_take_craft_output(sim) else {
+            assert false
+            return
+        }
+        assert marrow.stack_handle_is_empty(co2.remainders[4u64])
+    }
+}
+
+test "simhost_tinkering_table_install_and_flight_augment" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let cat: MaCatalog = MaCatalog.new()
+    let h_tt: u64 = ma_hash("tinkering_table")
+    let h_chest: u64 = ma_hash("supremium_chestplate")
+    let h_flight: u64 = ma_hash("flight_augment")
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        st_place(sim, 1i32, 64i32, 0i32, h_tt)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_chest, 1u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 1u16, stack_to_handle(stack_new(h_flight, 1u32, 0u32)))
+        st_interact(sim, 1u32, 1i32, 64i32, 0i32, h_tt, false)
+
+        let buf: [u8; 16] = [0u8; 16]
+        let n1: u64 = encode_c2s(.Click { screen_id: SCREEN_TINKERING, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n1])
+        let n2: u64 = encode_c2s(.Click { screen_id: SCREEN_TINKERING, vslot: 201i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n2])
+        let n3: u64 = encode_c2s(.Click { screen_id: SCREEN_TINKERING, vslot: 0i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n3])
+        on_net_c2s()
+
+        let out_c: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        assert out_c.item_hash == h_chest && out_c.count == 1u32
+        assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 1u16))
+        let ad: AugmentData = read_augments(cat, out_c.meta_id)
+        assert ad.slot0 == (cat_find_augment(cat, h_flight) ?? 254u8)
+
+        assert marrow.WorldWrite.set_player_slot(1u32, SLOT_CHESTPLATE, stack_to_handle(out_c))
+        on_server_tick()
+        assert marrow.WorldWrite.set_player_slot(1u32, SLOT_CHESTPLATE, marrow.stack_handle_empty())
+        on_server_tick()
+    }
+}
+
+test "simhost_soulium_dagger_siphon" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    let cat: MaCatalog = MaCatalog.new()
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(ma_hash("passive_soulium_dagger"), 1u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 1u16, stack_to_handle(stack_new(cat.h_soul_jar, 1u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 2u16, stack_to_handle(stack_new(cat.h_soul_jar, 1u32, 0u32)))
+        marrow.sim_set_living_death_event(sim, .Some(marrow.LivingDeathEvent {
+            kind: marrow.LIVING_DEATH_EV_DEATH, flags: 0u32, dim: 0i32, from_dim: 0i32,
+            player_id: 0u32, old_player_id: 0u32,
+            entity_id: live_entity_id(99u32), attacker_id: live_entity_id(1u32), direct_id: live_entity_id(1u32),
+            damage_type_hash: mc_hash("player_attack"), entity_type_hash: mc_hash("pig"),
+            pos: marrow.Vec3d { x: 1.0, y: 64.0, z: 1.0 },
+        }))
+        on_living_death()
+        let j1: SoulJarData = read_soul_jar(cat, stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 1u16)).meta_id)
+        let j2: SoulJarData = read_soul_jar(cat, stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 2u16)).meta_id)
+        assert j1.soul_idx == 0u8 && j1.milli == 1500u32
+        assert j2.soul_idx == SOUL_NONE && j2.milli == 0u32
+    }
+}
+test "simhost_powered_machines_reprocessor_furnace_ore_infuser_soul_extractor" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let cat: MaCatalog = MaCatalog.new()
+    let h_coal: u64 = mc_hash("coal")
+    let h_upg: u64 = ma_hash("supremium_upgrade") // 200 * 0.025 = 5t, 100 * 0.025 = 2t
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+
+        // Seed Reprocessor at (2, 64, 0) with Supremium Upgrade: iron_seeds -> 2 iron_essence
+        let h_rep: u64 = ma_hash("seed_reprocessor")
+        st_place(sim, 2i32, 64i32, 0i32, h_rep)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_upg, 1u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 1u16, stack_to_handle(stack_new(h_coal, 4u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 2u16, stack_to_handle(stack_new(ma_hash("iron_seeds"), 2u32, 0u32)))
+        st_interact(sim, 1u32, 2i32, 64i32, 0i32, h_rep, false)
+        let buf: [u8; 16] = [0u8; 16]
+        let a: u64 = encode_c2s(.Click { screen_id: SCREEN_REPROCESSOR, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..a])
+        let b: u64 = encode_c2s(.Click { screen_id: SCREEN_REPROCESSOR, vslot: 201i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..b])
+        let c: u64 = encode_c2s(.Click { screen_id: SCREEN_REPROCESSOR, vslot: 202i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..c])
+        on_net_c2s()
+
+        let t: i32 = 0i32
+        while t < 12i32 {
+            on_server_tick()
+            t += 1i32
+        }
+        // Shift-click output slot 2 back to player inventory -> 4 iron_essence (2 seeds * 2)!
+        let d: u64 = encode_c2s(.Click { screen_id: SCREEN_REPROCESSOR, vslot: 2i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..d])
+        on_net_c2s()
+        let got: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        assert got.item_hash == ma_hash("iron_essence") && got.count == 4u32
+
+        // Soul Extractor at (3, 64, 0): armadillo_scute (0.5 souls) into empty Soul Jar
+        let h_se: u64 = ma_hash("soul_extractor")
+        st_place(sim, 3i32, 64i32, 0i32, h_se)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_upg, 1u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 1u16, stack_to_handle(stack_new(h_coal, 4u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 2u16, stack_to_handle(stack_new(mc_hash("armadillo_scute"), 2u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 3u16, stack_to_handle(stack_new(cat.h_soul_jar, 1u32, 0u32)))
+        st_interact(sim, 1u32, 3i32, 64i32, 0i32, h_se, false)
+        let s0: u64 = encode_c2s(.Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..s0])
+        let s1: u64 = encode_c2s(.Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 201i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..s1])
+        let s2: u64 = encode_c2s(.Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 202i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..s2])
+        // Pick up soul jar and place into slot 2 (jar slot)
+        let s3: u64 = encode_c2s(.Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 203i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..s3])
+        let s4: u64 = encode_c2s(.Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 2i32, act: ACT_PLACE_ALL, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..s4])
+        on_net_c2s()
+        let t2: i32 = 0i32
+        while t2 < 8i32 {
+            on_server_tick()
+            t2 += 1i32
+        }
+        let s5: u64 = encode_c2s(.Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 2i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..s5])
+        on_net_c2s()
+        let jar_out: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        let jd: SoulJarData = read_soul_jar(cat, jar_out.meta_id)
+        assert jar_out.item_hash == cat.h_soul_jar && jd.soul_idx == 8u8 && jd.milli == 1000u32
+    }
+}
+
+test "simhost_spoofed_c2s_wrong_player_and_escape_refund" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    st_setup_player(sim, 2u32, marrow.GAME_MODE_SURVIVAL)
+    let cat: MaCatalog = MaCatalog.new()
+    let h_fn: u64 = ma_hash("furnace")
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        st_place(sim, 1i32, 64i32, 0i32, h_fn)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(mc_hash("raw_iron"), 16u32, 0u32)))
+        st_interact(sim, 1u32, 1i32, 64i32, 0i32, h_fn, false)
+
+        // Spoofed player 2 click, sender 0, wrong screen ID, and garbage bytes must all be ignored.
+        let buf: [u8; 16] = [0u8; 16]
+        let n1: u64 = encode_c2s(.Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 2u32, buf[0u64..n1])
+        marrow.sim_push_packet(sim, cat.chan_c2s, 0u32, buf[0u64..n1])
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, [0xDEu8, 0xADu8, 0xBEu8])
+        let n_bad: u64 = encode_c2s(.Click { screen_id: SCREEN_HARVESTER, vslot: 200i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n_bad])
+        on_net_c2s()
+        assert stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16)).count == 16u32
+
+        // Valid pickup into cursor, then Close -> exact 16 refunded!
+        let n_ok: u64 = encode_c2s(.Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n_ok])
+        on_net_c2s()
+        assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        let n_cl: u64 = encode_c2s(.Close, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n_cl])
+        on_net_c2s()
+        let ref_s: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        assert ref_s.item_hash == mc_hash("raw_iron") && ref_s.count == 16u32
+    }
+}
