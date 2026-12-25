@@ -97,16 +97,20 @@ pub const MA_CHAN_C2S: str = "mysticalagriculture:c2s"
 pub const MA_CHAN_S2C: str = "mysticalagriculture:s2c"
 /// World save blob key (`xxh64`-style constant).
 pub const MA_SAVE_KEY_WORLD: u64 = 0x4D41_574F_524C_4431u64
-/// Pending-drop retry queue save blob key (`MAPD` v1).
+/// Pending-drop retry queue save blob key (`MAPD` v1/v2).
 pub const MA_SAVE_KEY_PENDING_DROPS: u64 = 0x4D41_5044_524F_5031u64
-/// Magic header for `MAPD` v1 pending-drop save blobs.
+/// Magic header for `MAPD` pending-drop save blobs.
 pub const PENDING_DROPS_MAGIC: u32 = 0x4450_414Du32
-/// Schema version for `MAPD` pending-drop save blobs.
-pub const PENDING_DROPS_VERSION: u16 = 1u16
+/// Legacy `MAPD` v1 schema version (no embedded `MCP1` component table).
+pub const PENDING_DROPS_VERSION_V1: u16 = 1u16
+/// Current `MAPD` schema version (embeds canonical `MCP1` component table).
+pub const PENDING_DROPS_VERSION: u16 = 2u16
 /// Maximum persisted pending-drop retry entries.
 pub const MAX_PENDING_DROPS: u32 = 1024u32
-/// Maximum serialized byte size of a `MAPD` blob.
-pub const MAX_PENDING_DROPS_BYTES: u64 = 65536u64
+/// Maximum serialized byte size of a legacy `MAPD` v1 blob.
+pub const MAX_PENDING_DROPS_V1_BYTES: u64 = 65536u64
+/// Maximum serialized byte size of a `MAPD` v2 blob (8 MiB, under `BMOD_MAX_RESP_BYTES - 12`).
+pub const MAX_PENDING_DROPS_BYTES: u64 = 8_388_608u64
 
 /// Maximum XP stored in one Experience Capsule (matches upstream `MAX_XP_POINTS`).
 pub const EXP_CAPSULE_MAX: i32 = 1200i32

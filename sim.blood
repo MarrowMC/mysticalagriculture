@@ -35,14 +35,26 @@ pub const VSLOT_PLAYER_BASE: i32 = 200i32
 
 /// Save blob magic `"MAS1"` (LE).
 pub const SAVE_MAGIC: u32 = 0x3153_414Du32
-/// Save blob format version.
-pub const SAVE_VERSION: u16 = 1u16
+/// Legacy `MAS1` v1 format version (no embedded `MCP1` component table).
+pub const SAVE_VERSION_V1: u16 = 1u16
+/// Current `MAS1` format version (embeds canonical `MCP1` component table and trailing `xxh64`).
+pub const SAVE_VERSION: u16 = 2u16
 /// Maximum persisted nodes (prevents unbounded allocation on corrupt blobs).
 pub const MAX_SAVE_NODES: u32 = 16384u32
 /// Maximum persisted growth accelerators.
 pub const MAX_SAVE_ACCELS: u32 = 32768u32
-/// Maximum save blob byte length (8 MiB).
+/// Maximum save blob byte length (8 MiB, under `BMOD_MAX_RESP_BYTES - 12`).
 pub const MAX_SAVE_BYTES: u64 = 8_388_608u64
+/// Maximum unique `MCP1` component entries embedded in one `MAS1` v2 save blob.
+pub const MAX_SAVE_META_ENTRIES: u32 = 16384u32
+/// Maximum total raw `MCP1` payload bytes embedded in one save blob (8 MiB).
+pub const MAX_SAVE_META_BYTES: u64 = 8_388_608u64
+/// Maximum entries retained in the per-world `MaMetaCache` (`MAX_SAVE_META_ENTRIES + MAX_PENDING_DROPS`).
+pub const MAX_META_CACHE_ENTRIES: u64 = 17408u64
+/// Maximum total raw `MCP1` bytes retained in the per-world `MaMetaCache` (16 MiB).
+pub const MAX_META_CACHE_BYTES: u64 = 16_777_216u64
+/// Maximum linear-probe steps when assigning a fallback Blood-range `meta_id`.
+priv const BLOOD_META_MAX_PROBES: u32 = 65536u32
 
 /// Infusion Altar 8 pedestal relative `(dx, dz)` offsets.
 pub const INFUSION_OFFSETS: [(i32, i32); 8] = [
@@ -907,13 +919,312 @@ priv fn read_stack_bytes(src: [u8], off: u64) -> Option<MaStack> {
     .Some(stack_new(h, c, m))
 }
 
-/// Encodes `MaWorld` into a deterministic versioned binary blob (`MAS1`).
-pub fn world_encode(w: MaWorld) -> Vec<u8> {
-    let nc: u64 = std.num.min(w.nodes.len(), MAX_SAVE_NODES.to_u64())
-    let ac: u64 = std.num.min(w.accels.len(), MAX_SAVE_ACCELS.to_u64())
-    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64 + nc * 128u64 + ac * 24u64)
+/// Returns `true` when `meta_id` is neither `META_ID_EMPTY` (`0`) nor `META_ID_INVALID` (`0xFFFF_FFFF`).
+@budget(max_heap_allocs: 0)
+pub fn meta_id_is_valid(meta_id: u32) -> bool {
+    meta_id != component.META_ID_EMPTY && meta_id != META_ID_INVALID
+}
+
+/// Returns `true` when `meta_id` lies in the Blood-owned range `[0x8000_0000..=0xFFFF_FFFE]`.
+@budget(max_heap_allocs: 0)
+pub fn meta_id_is_blood(meta_id: u32) -> bool {
+    meta_id >= component.BLOOD_META_ID_MIN && meta_id <= component.BLOOD_META_ID_MAX
+}
+
+/// Returns `true` when `raw` is a non-empty canonical `MCP1` patch within `marrow.COMPONENT_MAX_PATCH_BYTES`.
+@budget(max_heap_allocs: 0)
+pub fn is_persistable_mcp1(raw: [u8]) -> bool {
+    raw.len() > component.PATCH_HEADER_BYTES
+        && raw.len() <= marrow.COMPONENT_MAX_PATCH_BYTES
+        && !component.is_empty_canonical_patch(raw)
+        && component.is_valid_canonical_patch(raw)
+}
+
+/// Allocates a deterministic Blood-range `meta_id` seeded from `hash`, skipping IDs in `reserved`.
+/// Returns `META_ID_INVALID` if probing cannot find a free ID.
+@budget(max_heap_allocs: 0)
+pub fn alloc_blood_meta_id(hash: u64, reserved: Set<u32>) -> u32 {
+    let cur: u32 = component.blood_meta_id_from_hash(hash)
+    let tries: u32 = 0u32
+    while tries < BLOOD_META_MAX_PROBES {
+        if !reserved.contains(cur) {
+            return cur
+        }
+        cur = if cur >= component.BLOOD_META_ID_MAX {
+            component.BLOOD_META_ID_MIN
+        } else {
+            cur + 1u32
+        }
+        tries += 1u32
+    }
+    META_ID_INVALID
+}
+
+/// Copies a byte slice into a newly owned `Vec<u8>`.
+priv fn clone_bytes_vec(raw: [u8]) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len())
+    b.push_bytes(raw)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// One persisted `(meta_id, canonical MCP1 bytes)` pair embedded in `MAS1` v2 and `MAPD` v2 saves.
+pub struct MaMetaEntry {
+    /// Session `meta_id` referenced by stacks in the same save blob (`!= 0`, `!= META_ID_INVALID`).
+    pub meta_id: u32
+    /// Non-empty canonical `MCP1` patch bytes.
+    pub bytes: Vec<u8>
+}
+
+/// Decoded `MAS1` v1 or v2 world save together with its embedded `MCP1` component table.
+pub struct MaWorldSave {
+    /// Decoded block entities and growth accelerators.
+    pub world: MaWorld
+    /// Embedded `MCP1` entries (empty for legacy `MAS1` v1 saves).
+    pub metas: Vec<MaMetaEntry>
+    /// Decoded schema version (`SAVE_VERSION_V1` or `SAVE_VERSION`).
+    pub version: u16
+}
+
+/// Decoded `MAPD` v1 or v2 pending-drop save together with its embedded `MCP1` component table.
+pub struct MaPendingDropsSave {
+    /// Decoded pending-drop FIFO queue.
+    pub drops: Vec<PendingDrop>
+    /// Embedded `MCP1` entries (empty for legacy `MAPD` v1 saves).
+    pub metas: Vec<MaMetaEntry>
+    /// Decoded schema version (`PENDING_DROPS_VERSION_V1` or `PENDING_DROPS_VERSION`).
+    pub version: u16
+}
+
+/// Bounded per-world cache of canonical `MCP1` patches keyed by current-session `meta_id`.
+/// Uses O(1) `Map` lookup, insertion, and removal with no refcount release loops.
+pub struct MaMetaCache {
+    /// Cached canonical `MCP1` patch bytes keyed by `meta_id`.
+    pub entries: Map<u32, Vec<u8>>
+    /// Total cached `MCP1` payload bytes across `entries`.
+    pub live_bytes: u64
+}
+
+/// Creates an empty `MaMetaCache`.
+pub fn MaMetaCache.new() -> MaMetaCache {
+    MaMetaCache { entries: Map.new<u32, Vec<u8>>(), live_bytes: 0u64 }
+}
+
+/// Clears all cached `MCP1` patches and resets `live_bytes`.
+pub fn MaMetaCache.clear(mut c: MaMetaCache) {
+    c.entries = Map.new<u32, Vec<u8>>()
+    c.live_bytes = 0u64
+}
+
+/// Returns `true` when `meta_id` is currently cached.
+@budget(max_heap_allocs: 0)
+pub fn MaMetaCache.contains(c: MaMetaCache, meta_id: u32) -> bool {
+    meta_id_is_valid(meta_id) && c.entries.contains(meta_id)
+}
+
+/// Removes `meta_id` from the cache in O(1), returning `true` if it was present.
+pub fn MaMetaCache.remove(mut c: MaMetaCache, meta_id: u32) -> bool {
+    if !meta_id_is_valid(meta_id) { return false }
+    match c.entries.remove(meta_id) {
+        .Some(old) => {
+            let olen: u64 = old.len()
+            c.live_bytes = if c.live_bytes >= olen { c.live_bytes - olen } else { 0u64 }
+            true
+        },
+        .None => false,
+    }
+}
+
+/// Inserts or replaces the canonical `MCP1` patch for `meta_id`, enforcing entry and byte bounds.
+pub fn MaMetaCache.put(mut c: MaMetaCache, meta_id: u32, raw: [u8]) -> bool {
+    if !meta_id_is_valid(meta_id) || !is_persistable_mcp1(raw) { return false }
+    let n: u64 = raw.len()
+    let (existed, old_len, same_bytes): (bool, u64, bool) = match c.entries.get_view(meta_id) {
+        .Some(prev) => (true, prev.len(), std.bytes.eq(prev.view_of(), raw)),
+        .None => (false, 0u64, false),
+    }
+    if same_bytes { return true }
+    if !existed && c.entries.len() >= MAX_META_CACHE_ENTRIES { return false }
+    let base: u64 = if c.live_bytes >= old_len { c.live_bytes - old_len } else { 0u64 }
+    if n > MAX_META_CACHE_BYTES || base > MAX_META_CACHE_BYTES - n { return false }
+    c.entries.insert(meta_id, clone_bytes_vec(raw))
+    c.live_bytes = base + n
+    true
+}
+
+/// Returns an owned copy of the cached `MCP1` bytes for `meta_id`, or `.None`.
+pub fn MaMetaCache.clone_bytes(c: MaMetaCache, meta_id: u32) -> Option<Vec<u8>> {
+    if !meta_id_is_valid(meta_id) { return .None }
+    match c.entries.get_view(meta_id) {
+        .Some(v) => .Some(clone_bytes_vec(v.view_of())),
+        .None => .None,
+    }
+}
+
+/// Removes every cached entry whose `meta_id` is absent from `keep` (O(1) per removed entry).
+pub fn MaMetaCache.prune_to(mut c: MaMetaCache, keep: Set<u32>) {
+    if c.entries.is_empty() { return }
+    let stale: Vec<u32> = Vec.new<u32>()
+    let keys: [u32] = c.entries.keys_view()
+    let i: u64 = 0u64
+    while i < keys.len() {
+        let k: u32 = keys[i]
+        if !keep.contains(k) { stale.push(k) }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < stale.len() {
+        let _: bool = MaMetaCache.remove(mut c, stale[j])
+        j += 1u64
+    }
+}
+
+/// Records `s.meta_id` in `seen` (skipping empty stacks, `0`, and `META_ID_INVALID`) and rewrites
+/// `s.meta_id` through `remap` without touching the raw 64-bit `xxh64` `s.item_hash` or `s.count`.
+pub fn remap_stack_meta(s: MaStack, remap: Map<u32, u32>, mut seen: Set<u32>) -> MaStack {
+    if stack_is_empty(s) || !meta_id_is_valid(s.meta_id) { return s }
+    let _: bool = seen.insert(s.meta_id)
+    match remap.lookup(s.meta_id) {
+        .Some(nmid) => if nmid != META_ID_INVALID && nmid != s.meta_id {
+            MaStack { item_hash: s.item_hash, count: s.count, meta_id: nmid }
+        } else {
+            s
+        },
+        .None => s,
+    }
+}
+
+/// Single-pass walk over every persisted item slot in `w` (all 13 `BE_*` kinds: `upgrade` plus
+/// `slots[0..be_slot_count(kind)]`). Records pre-remap valid `meta_id`s in `seen` and applies
+/// `remap` simultaneously so swaps such as `1 <-> 2` never collide. Returns `true` if any slot changed.
+pub fn world_remap_meta_ids(mut w: MaWorld, remap: Map<u32, u32>, mut seen: Set<u32>) -> bool {
+    let changed: bool = false
+    let i: u64 = 0u64
+    while i < w.nodes.len() {
+        let n: MaNode = w.nodes[i]
+        let node_changed: bool = false
+        let nu: MaStack = remap_stack_meta(n.upgrade, remap, mut seen)
+        if nu.meta_id != n.upgrade.meta_id {
+            n.upgrade = nu
+            node_changed = true
+        }
+        let sc: u64 = be_slot_count(n.kind)
+        let s: u64 = 0u64
+        while s < sc {
+            let cur: MaStack = n.slots[s]
+            let ns: MaStack = remap_stack_meta(cur, remap, mut seen)
+            if ns.meta_id != cur.meta_id {
+                n.slots[s] = ns
+                node_changed = true
+            }
+            s += 1u64
+        }
+        if node_changed {
+            w.nodes[i] = n
+            changed = true
+        }
+        i += 1u64
+    }
+    changed
+}
+
+/// Single-pass walk over every persisted `PendingDrop` stack in `q`. Records pre-remap valid
+/// `meta_id`s in `seen` and applies `remap` simultaneously. Returns `true` if any entry changed.
+pub fn pending_drops_remap_meta_ids(mut q: Vec<PendingDrop>, remap: Map<u32, u32>, mut seen: Set<u32>) -> bool {
+    let changed: bool = false
+    let i: u64 = 0u64
+    while i < q.len() {
+        let d: PendingDrop = q[i]
+        let ns: MaStack = remap_stack_meta(d.stack, remap, mut seen)
+        if ns.meta_id != d.stack.meta_id {
+            q[i] = PendingDrop { pos: d.pos, stack: ns }
+            changed = true
+        }
+        i += 1u64
+    }
+    changed
+}
+
+priv fn plan_meta_table(metas: [MaMetaEntry], max_entries: u32, max_bytes: u64) -> Option<(Vec<u64>, u64)> {
+    let order: Vec<u64> = Vec.with_capacity<u64>(std.num.min(metas.len(), max_entries.to_u64()))
+    let payload_total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < metas.len() {
+        let mid: u32 = metas[i].meta_id
+        if meta_id_is_valid(mid) {
+            if order.len() >= max_entries.to_u64() { return .None }
+            let raw: [u8] = metas[i].bytes.view_of()
+            if !is_persistable_mcp1(raw) { return .None }
+            if raw.len() > max_bytes - payload_total { return .None }
+            payload_total += raw.len()
+            order.push(i)
+        }
+        i += 1u64
+    }
+    order.sort_by(|a: u64, b: u64| -> Ordering {
+        let ma: u32 = metas[a].meta_id
+        let mb: u32 = metas[b].meta_id
+        if ma < mb { .Less } else if ma > mb { .Greater } else { .Equal }
+    })
+    let k: u64 = 1u64
+    while k < order.len() {
+        if metas[order[k]].meta_id <= metas[order[k - 1u64]].meta_id {
+            return .None
+        }
+        k += 1u64
+    }
+    let table_bytes: u64 = 4u64 + order.len() * 8u64 + payload_total
+    .Some((move order, table_bytes))
+}
+
+priv fn write_meta_table(mut b: std.bytes.Bytes, metas: [MaMetaEntry], order: [u64]) {
+    b.push_u32_le(order.len().to_u32())
+    let i: u64 = 0u64
+    while i < order.len() {
+        let idx: u64 = order[i]
+        let raw: [u8] = metas[idx].bytes.view_of()
+        b.push_u32_le(metas[idx].meta_id)
+        b.push_u32_le(raw.len().to_u32())
+        b.push_bytes(raw)
+        i += 1u64
+    }
+}
+
+priv fn decode_meta_table(src: [u8], max_entries: u32, max_bytes: u64) -> Option<Vec<MaMetaEntry>> {
+    if src.len() < 4u64 { return .None }
+    let mc: u32 = wire.get_u32_le(src, 0u64)
+    if mc > max_entries { return .None }
+    let min_entry: u64 = 8u64 + component.PATCH_HEADER_BYTES + 1u64
+    if mc.to_u64() > (src.len() - 4u64) / min_entry { return .None }
+
+    let out: Vec<MaMetaEntry> = Vec.with_capacity<MaMetaEntry>(mc.to_u64())
+    let off: u64 = 4u64
+    let prev_mid: u32 = 0u32
+    let total_payload: u64 = 0u64
+    let i: u32 = 0u32
+    while i < mc {
+        if src.len() - off < 8u64 { return .None }
+        let mid: u32 = wire.get_u32_le(src, off)
+        let blen: u64 = wire.get_u32_le(src, off + 4u64).to_u64()
+        off += 8u64
+        if !meta_id_is_valid(mid) { return .None }
+        if i > 0u32 && mid <= prev_mid { return .None }
+        if blen <= component.PATCH_HEADER_BYTES || blen > marrow.COMPONENT_MAX_PATCH_BYTES { return .None }
+        if blen > src.len() - off || blen > max_bytes - total_payload { return .None }
+        let raw: [u8] = src[off..(off + blen)]
+        if !is_persistable_mcp1(raw) { return .None }
+        out.push(MaMetaEntry { meta_id: mid, bytes: clone_bytes_vec(raw) })
+        prev_mid = mid
+        total_payload += blen
+        off += blen
+        i += 1u32
+    }
+    if off != src.len() { return .None }
+    .Some(move out)
+}
+
+priv fn write_world_body(mut b: std.bytes.Bytes, w: MaWorld, version: u16, nc: u64, ac: u64) {
     b.push_u32_le(SAVE_MAGIC)
-    b.push_u16_le(SAVE_VERSION)
+    b.push_u16_le(version)
     b.push_u16_le(0u16)
     b.push_u32_le(nc.to_u32())
     b.push_u32_le(ac.to_u32())
@@ -956,26 +1267,85 @@ pub fn world_encode(w: MaWorld) -> Vec<u8> {
         b.push_u32_le(a.cooldown)
         j += 1u64
     }
+}
+
+/// Encodes `MaWorld` into a legacy `MAS1` v1 binary blob (no embedded `MCP1` component table).
+pub fn world_encode(w: MaWorld) -> Vec<u8> {
+    let nc: u64 = std.num.min(w.nodes.len(), MAX_SAVE_NODES.to_u64())
+    let ac: u64 = std.num.min(w.accels.len(), MAX_SAVE_ACCELS.to_u64())
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64 + nc * 128u64 + ac * 24u64)
+    write_world_body(mut b, w, SAVE_VERSION_V1, nc, ac)
     std.bytes.Bytes.into_vec(move b)
 }
 
-/// Decodes and strictly validates a `MAS1` blob (fails closed to `.None` on any corruption/truncation).
-pub fn world_decode(src: [u8]) -> Option<MaWorld> {
+/// Encodes `MaWorld` and its canonical `MCP1` component table into a checksummed `MAS1` v2 blob.
+/// Skips `0` and `META_ID_INVALID` table entries, sorts entries by `meta_id`, and returns `.None`
+/// (without allocating the output buffer) on duplicate IDs, invalid `MCP1`, a non-empty stack
+/// carrying `META_ID_INVALID`, or total size exceeding `MAX_SAVE_BYTES`.
+pub fn world_encode_v2(w: MaWorld, metas: [MaMetaEntry]) -> Option<Vec<u8>> {
+    if w.nodes.len() > MAX_SAVE_NODES.to_u64() || w.accels.len() > MAX_SAVE_ACCELS.to_u64() {
+        return .None
+    }
+    let nc: u64 = w.nodes.len()
+    let ac: u64 = w.accels.len()
+    let base_bytes: u64 = 16u64 + ac * 24u64
+    let i: u64 = 0u64
+    while i < nc {
+        let n: MaNode = w.nodes[i]
+        if n.kind < BE_INFUSION_PEDESTAL || n.kind > BE_ORE_INFUSER { return .None }
+        if !stack_is_empty(n.upgrade) && n.upgrade.meta_id == META_ID_INVALID { return .None }
+        let sc: u64 = be_slot_count(n.kind)
+        let s: u64 = 0u64
+        while s < sc {
+            if !stack_is_empty(n.slots[s]) && n.slots[s].meta_id == META_ID_INVALID { return .None }
+            s += 1u64
+        }
+        base_bytes += 56u64 + sc * 16u64
+        if base_bytes > MAX_SAVE_BYTES - 12u64 { return .None }
+        i += 1u64
+    }
+    let .Some((order, table_bytes)) = plan_meta_table(metas, MAX_SAVE_META_ENTRIES, MAX_SAVE_META_BYTES) else {
+        return .None
+    }
+    if table_bytes > MAX_SAVE_BYTES - 8u64 - base_bytes { return .None }
+    let total: u64 = base_bytes + table_bytes + 8u64
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+    write_world_body(mut b, w, SAVE_VERSION, nc, ac)
+    write_meta_table(mut b, metas, order.view_of())
+    let digest: u64 = std.hash.xxh64(b.view_of(), 0u64)
+    b.push_u64_le(digest)
+    .Some(std.bytes.Bytes.into_vec(move b))
+}
+
+/// Decodes and strictly validates a `MAS1` v1 or v2 blob (fails closed to `.None` on any
+/// corruption, checksum mismatch, truncation, trailing bytes, or out-of-bounds count/size).
+pub fn world_decode_with_meta(src: [u8]) -> Option<MaWorldSave> {
     if src.len() < 16u64 || src.len() > MAX_SAVE_BYTES { return .None }
     if wire.get_u32_le(src, 0u64) != SAVE_MAGIC { return .None }
-    if wire.get_u16_le(src, 4u64) != SAVE_VERSION { return .None }
+    let ver: u16 = wire.get_u16_le(src, 4u64)
+    if ver != SAVE_VERSION_V1 && ver != SAVE_VERSION { return .None }
     if wire.get_u16_le(src, 6u64) != 0u16 { return .None }
+    let body_len: u64 = if ver == SAVE_VERSION {
+        if src.len() < 28u64 { return .None }
+        let bl: u64 = src.len() - 8u64
+        let want: u64 = wire.get_u64_le(src, bl)
+        if std.hash.xxh64(src[0u64..bl], 0u64) != want { return .None }
+        bl
+    } else {
+        src.len()
+    }
     let nc: u32 = wire.get_u32_le(src, 8u64)
     let ac: u32 = wire.get_u32_le(src, 12u64)
     if nc > MAX_SAVE_NODES || ac > MAX_SAVE_ACCELS { return .None }
-    let min_need: u64 = 16u64 + nc.to_u64() * 56u64 + ac.to_u64() * 24u64
-    if min_need > src.len() { return .None }
+    let tail_min: u64 = if ver == SAVE_VERSION { 4u64 } else { 0u64 }
+    let min_need: u64 = 16u64 + nc.to_u64() * 56u64 + ac.to_u64() * 24u64 + tail_min
+    if min_need > body_len { return .None }
 
     let nodes: Vec<MaNode> = Vec.with_capacity<MaNode>(nc.to_u64())
     let off: u64 = 16u64
     let i: u32 = 0u32
     while i < nc {
-        if off + 56u64 > src.len() { return .None }
+        if body_len - off < 56u64 { return .None }
         let dim: i32 = wire.get_i32_le(src, off)
         let x: i32 = wire.get_i32_le(src, off + 4u64)
         let y: i32 = wire.get_i32_le(src, off + 8u64)
@@ -997,7 +1367,7 @@ pub fn world_decode(src: [u8]) -> Option<MaWorld> {
         let .Some(upg) = read_stack_bytes(src, off + 40u64) else { return .None }
         if upg.count > 1u32 { return .None }
         off += 56u64
-        if off + want_sc * 16u64 > src.len() { return .None }
+        if body_len - off < want_sc * 16u64 { return .None }
         let n: MaNode = MaNode.new(pos_key(dim, x, y, z), kind, facing)
         n.active = act_b == 1u8
         n.progress = prog
@@ -1022,7 +1392,7 @@ pub fn world_decode(src: [u8]) -> Option<MaWorld> {
     let accels: Vec<GrowthAccel> = Vec.with_capacity<GrowthAccel>(ac.to_u64())
     let j: u32 = 0u32
     while j < ac {
-        if off + 24u64 > src.len() { return .None }
+        if body_len - off < 24u64 { return .None }
         let dim: i32 = wire.get_i32_le(src, off)
         let x: i32 = wire.get_i32_le(src, off + 4u64)
         let y: i32 = wire.get_i32_le(src, off + 8u64)
@@ -1034,8 +1404,24 @@ pub fn world_decode(src: [u8]) -> Option<MaWorld> {
         off += 24u64
         j += 1u32
     }
-    if off != src.len() { return .None }
-    .Some(MaWorld { nodes, accels })
+    let metas: Vec<MaMetaEntry> = if ver == SAVE_VERSION {
+        let .Some(ms) = decode_meta_table(src[off..body_len], MAX_SAVE_META_ENTRIES, MAX_SAVE_META_BYTES) else {
+            return .None
+        }
+        move ms
+    } else {
+        if off != body_len { return .None }
+        Vec.new<MaMetaEntry>()
+    }
+    .Some(MaWorldSave { world: MaWorld { nodes, accels }, metas: move metas, version: ver })
+}
+
+/// Decodes and strictly validates a `MAS1` v1 or v2 blob, returning only `MaWorld`.
+pub fn world_decode(src: [u8]) -> Option<MaWorld> {
+    match world_decode_with_meta(src) {
+        .Some(saved) => .Some(saved.world),
+        .None => .None,
+    }
 }
 
 /// Deferred world item drop persisted across save/reload when `WorldWrite.drop_item_ex` fails.
@@ -1065,12 +1451,9 @@ pub fn pending_drops_push(mut q: Vec<PendingDrop>, pos: PosKey, s: MaStack) {
     }
 }
 
-/// Encodes `q` into a checksummed `MAPD` v1 binary blob (12 B header + 32 B/entry + 8 B `xxh64`).
-pub fn pending_drops_encode(q: [PendingDrop]) -> Vec<u8> {
-    let cnt: u64 = std.num.min(q.len(), MAX_PENDING_DROPS.to_u64())
-    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(20u64 + cnt * 32u64)
+priv fn write_pending_drops_body(mut b: std.bytes.Bytes, q: [PendingDrop], version: u16, cnt: u64) {
     b.push_u32_le(PENDING_DROPS_MAGIC)
-    b.push_u16_le(PENDING_DROPS_VERSION)
+    b.push_u16_le(version)
     b.push_u16_le(0u16)
     b.push_u32_le(cnt.to_u32())
     let i: u64 = 0u64
@@ -1085,24 +1468,63 @@ pub fn pending_drops_encode(q: [PendingDrop]) -> Vec<u8> {
         b.push_u32_le(d.stack.meta_id)
         i += 1u64
     }
-    let body: Vec<u8> = std.bytes.Bytes.into_vec(move b)
-    let digest: u64 = std.hash.xxh64(body.view_of(), 0u64)
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(body.len() + 8u64)
-    out.push_bytes(body.view_of())
-    out.push_u64_le(digest)
-    std.bytes.Bytes.into_vec(move out)
 }
 
-/// Decodes and strictly validates a checksummed `MAPD` v1 blob (fails closed to `.None`).
-pub fn pending_drops_decode(src: [u8]) -> Option<Vec<PendingDrop>> {
+/// Encodes `q` into a legacy checksummed `MAPD` v1 binary blob (12 B header + 32 B/entry + 8 B `xxh64`).
+pub fn pending_drops_encode(q: [PendingDrop]) -> Vec<u8> {
+    let cnt: u64 = std.num.min(q.len(), MAX_PENDING_DROPS.to_u64())
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(20u64 + cnt * 32u64)
+    write_pending_drops_body(mut b, q, PENDING_DROPS_VERSION_V1, cnt)
+    let digest: u64 = std.hash.xxh64(b.view_of(), 0u64)
+    b.push_u64_le(digest)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Encodes `q` and its canonical `MCP1` component table into a checksummed `MAPD` v2 binary blob.
+/// Returns `.None` (without allocating the output buffer) on invalid stacks, duplicate `meta_id`s,
+/// invalid `MCP1`, or total size exceeding `MAX_PENDING_DROPS_BYTES`.
+pub fn pending_drops_encode_v2(q: [PendingDrop], metas: [MaMetaEntry]) -> Option<Vec<u8>> {
+    if q.len() > MAX_PENDING_DROPS.to_u64() { return .None }
+    let cnt: u64 = q.len()
+    let i: u64 = 0u64
+    while i < cnt {
+        let s: MaStack = q[i].stack
+        if s.item_hash == 0u64 || s.count == 0u32 || s.count > 1_000_000u32 || s.meta_id == META_ID_INVALID {
+            return .None
+        }
+        i += 1u64
+    }
+    let base_bytes: u64 = 12u64 + cnt * 32u64
+    let .Some((order, table_bytes)) = plan_meta_table(metas, MAX_PENDING_DROPS, MAX_SAVE_META_BYTES) else {
+        return .None
+    }
+    if table_bytes > MAX_PENDING_DROPS_BYTES - 8u64 - base_bytes { return .None }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(base_bytes + table_bytes + 8u64)
+    write_pending_drops_body(mut b, q, PENDING_DROPS_VERSION, cnt)
+    write_meta_table(mut b, metas, order.view_of())
+    let digest: u64 = std.hash.xxh64(b.view_of(), 0u64)
+    b.push_u64_le(digest)
+    .Some(std.bytes.Bytes.into_vec(move b))
+}
+
+/// Decodes and strictly validates a checksummed `MAPD` v1 or v2 blob (fails closed to `.None`).
+pub fn pending_drops_decode_with_meta(src: [u8]) -> Option<MaPendingDropsSave> {
     if src.len() < 20u64 || src.len() > MAX_PENDING_DROPS_BYTES { return .None }
     if wire.get_u32_le(src, 0u64) != PENDING_DROPS_MAGIC { return .None }
-    if wire.get_u16_le(src, 4u64) != PENDING_DROPS_VERSION { return .None }
+    let ver: u16 = wire.get_u16_le(src, 4u64)
+    if ver != PENDING_DROPS_VERSION_V1 && ver != PENDING_DROPS_VERSION { return .None }
     if wire.get_u16_le(src, 6u64) != 0u16 { return .None }
+    if ver == PENDING_DROPS_VERSION_V1 && src.len() > MAX_PENDING_DROPS_V1_BYTES { return .None }
+    if ver == PENDING_DROPS_VERSION && src.len() < 24u64 { return .None }
     let cnt: u32 = wire.get_u32_le(src, 8u64)
     if cnt > MAX_PENDING_DROPS { return .None }
-    let body_len: u64 = 12u64 + cnt.to_u64() * 32u64
-    if body_len + 8u64 != src.len() { return .None }
+    let body_len: u64 = src.len() - 8u64
+    let entries_end: u64 = 12u64 + cnt.to_u64() * 32u64
+    if ver == PENDING_DROPS_VERSION_V1 {
+        if entries_end != body_len { return .None }
+    } else if entries_end + 4u64 > body_len {
+        return .None
+    }
     let want: u64 = wire.get_u64_le(src, body_len)
     if std.hash.xxh64(src[0u64..body_len], 0u64) != want { return .None }
     let out: Vec<PendingDrop> = Vec.with_capacity<PendingDrop>(cnt.to_u64())
@@ -1121,7 +1543,23 @@ pub fn pending_drops_decode(src: [u8]) -> Option<Vec<PendingDrop>> {
         off += 32u64
         i += 1u32
     }
-    .Some(out)
+    let metas: Vec<MaMetaEntry> = if ver == PENDING_DROPS_VERSION {
+        let .Some(ms) = decode_meta_table(src[entries_end..body_len], MAX_PENDING_DROPS, MAX_SAVE_META_BYTES) else {
+            return .None
+        }
+        move ms
+    } else {
+        Vec.new<MaMetaEntry>()
+    }
+    .Some(MaPendingDropsSave { drops: move out, metas: move metas, version: ver })
+}
+
+/// Decodes and strictly validates a checksummed `MAPD` v1 or v2 blob, returning only the drop queue.
+pub fn pending_drops_decode(src: [u8]) -> Option<Vec<PendingDrop>> {
+    match pending_drops_decode_with_meta(src) {
+        .Some(saved) => .Some(saved.drops),
+        .None => .None,
+    }
 }
 
 // ---- C2S / S2C wire codecs (strictly bounded, fail-closed) ----
