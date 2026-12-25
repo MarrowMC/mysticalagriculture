@@ -25,22 +25,25 @@ pub fn rng_range(mut rng: prim.SplitMix64, lo: i32, hi: i32) -> i32 {
     lo + rng_u32(mut rng, span).to_i32()
 }
 
-/// Drops a `MaStack` (preserving `meta_id`) at the center of `pos`.
-pub fn drop_stack_at(pos: PosKey, s: MaStack) needs { marrow.WorldWrite } {
-    if stack_is_empty(s) { return }
+/// Drops a `MaStack` (preserving `meta_id`) at the center of `pos`, returning any undropped count.
+pub fn drop_stack_at(pos: PosKey, s: MaStack) -> u32 needs { marrow.WorldWrite } {
+    if stack_is_empty(s) { return 0u32 }
     let rem: u32 = s.count
+    let wp: marrow.Vec3d = marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }
+    let vel: marrow.Vec3d = marrow.Vec3d { x: 0.0, y: 0.1, z: 0.0 }
     while rem > 0u32 {
         let chunk: u32 = if rem > 64u32 { 64u32 } else { rem }
-        let wp: marrow.Vec3d = marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }
-        let vel: marrow.Vec3d = marrow.Vec3d { x: 0.0, y: 0.1, z: 0.0 }
-        let _: bool = marrow.WorldWrite.drop_item_ex(pos.dim, wp, vel, stack_to_handle(stack_new(s.item_hash, chunk, s.meta_id)), 10i32)
+        if !marrow.WorldWrite.drop_item_ex(pos.dim, wp, vel, stack_to_handle(stack_new(s.item_hash, chunk, s.meta_id)), 10i32) {
+            return rem
+        }
         rem -= chunk
     }
+    0u32
 }
 
-/// Gives `s` to `player_id`'s inventory (slots `0..36`), dropping any overflow at their feet.
-pub fn give_or_drop_player(cat: MaCatalog, player_id: u32, s: MaStack) needs { marrow.WorldRead, marrow.WorldWrite } {
-    if stack_is_empty(s) { return }
+/// Gives `s` to `player_id`'s inventory (slots `0..36`), dropping overflow at their feet and returning any undelivered count.
+pub fn give_or_drop_player(cat: MaCatalog, player_id: u32, s: MaStack) -> u32 needs { marrow.WorldRead, marrow.WorldWrite } {
+    if stack_is_empty(s) { return 0u32 }
     let im: u32 = item_max_stack_live(cat, s.item_hash, s.meta_id)
     let rem: u32 = s.count
     let i: u16 = 0u16
@@ -69,8 +72,15 @@ pub fn give_or_drop_player(cat: MaCatalog, player_id: u32, s: MaStack) needs { m
         let p: marrow.Vec3d = marrow.WorldRead.player_pos(player_id)
         let dim: i32 = marrow.WorldRead.player_dim(player_id)
         let vel: marrow.Vec3d = marrow.Vec3d { x: 0.0, y: 0.05, z: 0.0 }
-        let _: bool = marrow.WorldWrite.drop_item_ex(dim, p, vel, stack_to_handle(stack_new(s.item_hash, rem, s.meta_id)), 10i32)
+        while rem > 0u32 {
+            let chunk: u32 = if rem > 64u32 { 64u32 } else { rem }
+            if !marrow.WorldWrite.drop_item_ex(dim, p, vel, stack_to_handle(stack_new(s.item_hash, chunk, s.meta_id)), 10i32) {
+                return rem
+            }
+            rem -= chunk
+        }
     }
+    0u32
 }
 
 /// Queries live max stack size for `(item_hash, meta_id)`, falling back to `cat_max_stack_default`.
@@ -188,6 +198,22 @@ pub fn state_is_air(sid: u32) -> bool needs { marrow.WorldRead } {
     (out[0u64].flags & marrow.BLOCK_AIR) != 0u32
 }
 
+/// Returns `true` when `sid` implements `BonemealableBlock`.
+pub fn state_is_bonemealable(sid: u32) -> bool needs { marrow.WorldRead } {
+    if sid == 0u32 { return false }
+    match marrow.WorldRead.block_meta(sid) {
+        .Some(bm) => (bm.flags & marrow.BLOCK_META_BONEMEALABLE) != 0u8,
+        .None => false,
+    }
+}
+
+/// Returns `true` when `sid` is a `BonemealableBlock` or a tracked plant (sugar cane, cactus, nether wart).
+pub fn state_is_growable_plant(sid: u32) -> bool needs { marrow.WorldRead } {
+    if sid == 0u32 { return false }
+    if state_is_bonemealable(sid) { return true }
+    marrow.WorldRead.block_plant_info(sid).is_some()
+}
+
 /// Returns block hardness for `sid`.
 pub fn state_hardness(sid: u32) -> f32 needs { marrow.WorldRead } {
     let ss: [u32; 1] = [sid]
@@ -296,15 +322,22 @@ pub fn apply_ma_fertilizer(
         }
         return false
     }
-    // Vanilla CropBlock / BonemealableBlock
+    // Vanilla and cross-mod CropBlock / SaplingBlock / BonemealableBlock via apply_bonemeal_ex.
     if instant {
+        let crop_flags: u32 = marrow.BONEMEAL_FORCE_SUCCESS | marrow.BONEMEAL_ALLOW_MARROW
         if marrow.WorldRead.block_plant_info(sid) is .Some(pi) {
             if pi.kind == marrow.PLANT_CROP && !pi.is_mature && pi.max_age > 0u16 {
                 let grew: bool = false
                 let k: u32 = 0u32
                 while k < 8u32 {
-                    if marrow.WorldWrite.apply_bonemeal(pos.dim, pos.x, pos.y, pos.z) {
+                    if marrow.WorldWrite.apply_bonemeal_ex(pos.dim, pos.x, pos.y, pos.z, crop_flags) {
                         grew = true
+                        let nsid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z)
+                        if marrow.WorldRead.block_plant_info(nsid) is .Some(npi) {
+                            if npi.is_mature { break }
+                        } else {
+                            break
+                        }
                     } else {
                         break
                     }
@@ -314,10 +347,17 @@ pub fn apply_ma_fertilizer(
                     let _: bool = marrow.WorldWrite.level_event(pos.dim, 1505u32, pos.x, pos.y, pos.z, 0u32)
                     return true
                 }
+                return false
             }
         }
+        let tree_flags: u32 = marrow.BONEMEAL_FORCE_SUCCESS | marrow.BONEMEAL_GROW_TREE | marrow.BONEMEAL_ALLOW_MARROW
+        if marrow.WorldWrite.apply_bonemeal_ex(pos.dim, pos.x, pos.y, pos.z, tree_flags) {
+            let _: bool = marrow.WorldWrite.level_event(pos.dim, 1505u32, pos.x, pos.y, pos.z, 0u32)
+            return true
+        }
+        return false
     }
-    if marrow.WorldWrite.apply_bonemeal(pos.dim, pos.x, pos.y, pos.z) {
+    if marrow.WorldWrite.apply_bonemeal_ex(pos.dim, pos.x, pos.y, pos.z, marrow.BONEMEAL_ALLOW_MARROW) {
         let _: bool = marrow.WorldWrite.level_event(pos.dim, 1505u32, pos.x, pos.y, pos.z, 0u32)
         return true
     }
@@ -358,6 +398,10 @@ pub fn do_water_area(
                         } else if cat_find_crop_by_block(cat, bh) is .Some(ci) {
                             if rng_u32(mut rng, 100u32) < chance_pct.to_u32() {
                                 let _: bool = try_random_tick_ma_crop(cat, cfg, mut rng, ci, p, sid)
+                            }
+                        } else if state_is_growable_plant(sid) {
+                            if rng_u32(mut rng, 100u32) < chance_pct.to_u32() {
+                                let _: bool = marrow.WorldWrite.random_tick_block(p.dim, p.x, p.y, p.z)
                             }
                         }
                     }
@@ -417,24 +461,13 @@ pub fn ing_matches(cat: MaCatalog, rb: MaRecipeBook, ing: IngSpec, s: MaStack) -
     false
 }
 
-/// Looks up `(burn_ticks, remainder_hash)` for a furnace fuel item (`(0, 0)` if not a fuel).
-pub fn lookup_fuel(rb: MaRecipeBook, item_hash: u64) -> (i32, u64) needs { marrow.Data } {
-    if item_hash == 0u64 { return (0i32, 0u64) }
-    let i: u64 = 0u64
-    while i < rb.fuels.len() {
-        let f: FuelEntry = rb.fuels[i]
-        if !f.is_tag && f.hash == item_hash { return (f.ticks, f.remainder_hash) }
-        i += 1u64
+/// Queries live `26.4.1` `DataComponents.COOKING_FUEL`, returning `(burn_ticks, remainder_hash, remainder_meta_id)`.
+pub fn lookup_fuel(dim: i32, item_hash: u64, meta_id: u32) -> (i32, u64, u32) needs { marrow.WorldRead } {
+    if item_hash == 0u64 { return (0i32, 0u64, 0u32) }
+    match marrow.WorldRead.item_fuel_info(dim, item_hash, meta_id) {
+        .Some(fi) => if fi.burn_ticks > 0i32 { (fi.burn_ticks, fi.remainder_hash, fi.remainder_meta_id) } else { (0i32, 0u64, 0u32) },
+        .None => (0i32, 0u64, 0u32),
     }
-    let j: u64 = 0u64
-    while j < rb.fuels.len() {
-        let f: FuelEntry = rb.fuels[j]
-        if f.is_tag && marrow.Data.tag_has(f.hash, resource.key_from_bits(item_hash)) {
-            return (f.ticks, f.remainder_hash)
-        }
-        j += 1u64
-    }
-    (0i32, 0u64)
 }
 
 /// Finds a matching `InfusionRecipe` index for `center` and 8 `ped_stacks` (unordered).
@@ -544,13 +577,10 @@ pub fn match_awakening(
     .None
 }
 
-/// Evaluates the Enchanter's 3 slots, returning `(recipe_idx, level, swapped, out_hash)` if valid.
+/// Evaluates the Enchanter's 3 slots against live `Registries.ENCHANTMENT`, returning `(recipe_idx, level, swapped, out_hash)`.
 pub fn match_enchanter(cat: MaCatalog, rb: MaRecipeBook, s0: MaStack, s1: MaStack, target: MaStack) -> Option<(u64, u8, bool, u64)> needs { marrow.WorldRead, marrow.Data } {
     if stack_is_empty(target) { return .None }
     let is_book: bool = target.item_hash == cat.h_mc_book
-    let cur_enchs: [marrow.ItemEnchantment; 32] = [marrow.ItemEnchantment { hash: 0u64, level: 0u32 }; 32]
-    let ec: u32 = if is_book { 0u32 } else { marrow.WorldRead.item_enchantments_for(target.item_hash, target.meta_id, mut cur_enchs) }
-    let ec_n: u64 = if ec.to_u64() > 32u64 { 32u64 } else { ec.to_u64() }
 
     let ri: u64 = 0u64
     while ri < rb.enchanter.len() {
@@ -565,41 +595,22 @@ pub fn match_enchanter(cat: MaCatalog, rb: MaRecipeBook, s0: MaStack, s1: MaStac
             swapped = true
         }
         if matched {
+            let chk_opt: Option<marrow.EnchantCheck> = marrow.WorldRead.enchantment_check(target.item_hash, target.meta_id, r.ench_hash)
+            let max_lvl: u32 = match chk_opt {
+                .Some(chk) => if chk.max_level > 0u8 { chk.max_level.to_u32() } else { r.max_level.to_u32() },
+                .None => r.max_level.to_u32(),
+            }
             let a_cnt: u32 = if swapped { s1.count } else { s0.count }
             let b_cnt: u32 = if swapped { s0.count } else { s1.count }
-            let l0: u32 = if r.cnt0 > 0u32 { a_cnt / r.cnt0 } else { r.max_level.to_u32() }
-            let l1: u32 = if r.ing1.kind == ING_EMPTY || r.cnt1 == 0u32 { r.max_level.to_u32() } else { b_cnt / r.cnt1 }
-            let lvl_u: u32 = std.num.min(std.num.min(l0, l1), r.max_level.to_u32())
+            let l0: u32 = if r.cnt0 > 0u32 { a_cnt / r.cnt0 } else { max_lvl }
+            let l1: u32 = if r.ing1.kind == ING_EMPTY || r.cnt1 == 0u32 { max_lvl } else { b_cnt / r.cnt1 }
+            let lvl_u: u32 = std.num.min(std.num.min(l0, l1), max_lvl)
             if lvl_u >= 1u32 {
                 if is_book {
                     return .Some((ri, lvl_u.to_u8(), swapped, cat.h_mc_ench_book))
                 }
-                let can_sup: bool = if r.supported_is_tag {
-                    marrow.Data.tag_has(r.supported_hash, resource.key_from_bits(target.item_hash))
-                } else {
-                    target.item_hash == r.supported_hash
-                }
-                if can_sup {
-                    let compat: bool = true
-                    let ei: u64 = 0u64
-                    while ei < ec_n {
-                        let ce: marrow.ItemEnchantment = cur_enchs[ei]
-                        if ce.hash == r.ench_hash {
-                            if ce.level >= lvl_u { compat = false }
-                        } else if r.excl_mask != 0u16 {
-                            // Check if existing enchantment shares a vanilla exclusive set.
-                            let oi: u64 = 0u64
-                            while oi < rb.enchanter.len() {
-                                if rb.enchanter[oi].ench_hash == ce.hash && (rb.enchanter[oi].excl_mask & r.excl_mask) != 0u16 {
-                                    compat = false
-                                    break
-                                }
-                                oi += 1u64
-                            }
-                        }
-                        ei += 1u64
-                    }
-                    if compat {
+                if chk_opt is .Some(chk) {
+                    if chk.can_enchant && chk.compatible && chk.current_level.to_u32() < lvl_u {
                         return .Some((ri, lvl_u.to_u8(), swapped, target.item_hash))
                     }
                 }
@@ -610,17 +621,98 @@ pub fn match_enchanter(cat: MaCatalog, rb: MaRecipeBook, s0: MaStack, s1: MaStac
     .None
 }
 
-/// Builds the enchanted output `MaStack` for an Enchanter match via `component_intern_snbt`.
-pub fn build_enchanter_output(cat: MaCatalog, rb: MaRecipeBook, target: MaStack, ri: u64, lvl: u8) -> MaStack needs { marrow.WorldWrite } {
+@budget(max_heap_allocs: 0)
+priv fn is_safe_id_bytes(bs: [u8]) -> bool {
+    if bs.is_empty() || bs.len() > 192u64 { return false }
+    let i: u64 = 0u64
+    while i < bs.len() {
+        let c: u8 = bs[i]
+        let ok: bool = (c >= 97u8 && c <= 122u8)
+            || (c >= 48u8 && c <= 57u8)
+            || c == 95u8 || c == 45u8 || c == 46u8 || c == 47u8 || c == 58u8
+        if !ok { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn resolve_enchant_id(rb: MaRecipeBook, eh: u64, reg_bytes: [u8]) -> Option<str> {
+    let i: u64 = 0u64
+    while i < rb.enchanter.len() {
+        if rb.enchanter[i].ench_hash == eh {
+            return .Some(rb.enchanter[i].ench_id.clone())
+        }
+        i += 1u64
+    }
+    let pos: u64 = 0u64
+    while pos < reg_bytes.len() {
+        let end: u64 = pos
+        while end < reg_bytes.len() && reg_bytes[end] != 10u8 {
+            end += 1u64
+        }
+        let line: [u8] = reg_bytes[pos..end]
+        if is_safe_id_bytes(line) {
+            if (try std.text.from_utf8_slice(line)) is .Ok { value } {
+                if prim.id_hash_full(value) == eh {
+                    return .Some(value.clone())
+                }
+            }
+        }
+        pos = end + 1u64
+    }
+    .None
+}
+
+/// Builds the enchanted output `MaStack` for an Enchanter match, preserving existing enchantments on `target`.
+pub fn build_enchanter_output(cat: MaCatalog, rb: MaRecipeBook, target: MaStack, ri: u64, lvl: u8) -> MaStack needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     let eid: str = rb.enchanter[ri].ench_id.clone()
+    let ehash: u64 = rb.enchanter[ri].ench_hash
     if target.item_hash == cat.h_mc_book {
         let snbt: str = "{\"minecraft:stored_enchantments\":{\"${eid}\":${lvl}}}"
         let mid: u32 = marrow.WorldWrite.component_intern_snbt(component.META_ID_EMPTY, marrow.SNBT_ITEM_COMPONENTS, snbt)
         if mid == META_ID_INVALID { return stack_empty() }
         return stack_new(cat.h_mc_ench_book, 1u32, mid)
     }
-    let snbt: str = "{\"minecraft:enchantments\":{\"${eid}\":${lvl}}}"
-    let mid: u32 = marrow.WorldWrite.component_intern_snbt(target.meta_id, marrow.SNBT_ITEM_COMPONENTS, snbt)
+    let cur: [marrow.ItemEnchantment; 64] = [marrow.ItemEnchantment { hash: 0u64, level: 0u32 }; 64]
+    let ec: u32 = marrow.WorldRead.item_enchantments_for(target.item_hash, target.meta_id, mut cur)
+    if ec > 64u32 { return stack_empty() }
+    let reg_loaded: bool = false
+    let reg_buf: Vec<u8> = Vec.new<u8>()
+    let sb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64 + ec.to_u64() * 40u64)
+    sb.push_str("{\"minecraft:enchantments\":{")
+    let i: u64 = 0u64
+    while i < ec.to_u64() {
+        let ce: marrow.ItemEnchantment = cur[i]
+        if ce.hash != 0u64 && ce.hash != ehash && ce.level > 0u32 {
+            let name_opt: Option<str> = resolve_enchant_id(rb, ce.hash, reg_buf.view_of())
+            let resolved: Option<str> = if name_opt.is_some() {
+                name_opt
+            } else if !reg_loaded {
+                reg_loaded = true
+                let probe: [u8; 0] = []
+                let rlen: i64 = marrow.Data.registry_ids(mc_hash("enchantment"), mut probe)
+                if rlen > 0i64 && rlen <= 262_144i64 {
+                    let tmp: Vec<u8> = Vec.filled<u8>(rlen.to_u64(), 0u8)
+                    let got: i64 = marrow.Data.registry_ids(mc_hash("enchantment"), mut tmp.view_of_mut())
+                    if got == rlen {
+                        reg_buf = move tmp
+                    }
+                }
+                resolve_enchant_id(rb, ce.hash, reg_buf.view_of())
+            } else {
+                .None
+            }
+            // Fail closed rather than stripping an unresolvable enchantment from the player's item.
+            let .Some(cname) = resolved else { return stack_empty() }
+            let clvl: u32 = if ce.level > 255u32 { 255u32 } else { ce.level }
+            sb.push_str("\"${cname}\":${clvl},")
+        }
+        i += 1u64
+    }
+    sb.push_str("\"${eid}\":${lvl}}}")
+    let raw: Vec<u8> = std.bytes.Bytes.into_vec(move sb)
+    let .Ok { value } = try std.text.from_utf8_slice(raw.view_of()) else { return stack_empty() }
+    let mid: u32 = marrow.WorldWrite.component_intern_snbt(target.meta_id, marrow.SNBT_ITEM_COMPONENTS, value)
     if mid == META_ID_INVALID { return stack_empty() }
     stack_new(target.item_hash, 1u32, mid)
 }
@@ -636,14 +728,15 @@ pub fn match_reprocessor(rb: MaRecipeBook, input_hash: u64) -> Option<Reprocesso
     .None
 }
 
-/// Matches a `SmeltRecipe`.
-pub fn match_smelting(cat: MaCatalog, rb: MaRecipeBook, input: MaStack) -> Option<SmeltRecipe> needs { marrow.WorldRead, marrow.Data } {
-    let i: u64 = 0u64
-    while i < rb.smelting.len() {
-        if ing_matches(cat, rb, rb.smelting[i].input, input) { return .Some(rb.smelting[i]) }
-        i += 1u64
+/// Matches a live `RecipeType.SMELTING` recipe via `WorldRead.match_cooking`, returning `(item_hash, count, meta_id)`.
+pub fn match_smelting(dim: i32, input: MaStack) -> Option<(u64, u32, u32)> needs { marrow.WorldRead } {
+    if stack_is_empty(input) { return .None }
+    let .Some(cm) = marrow.WorldRead.match_cooking(dim, marrow.COOKING_SMELTING, input.item_hash, input.meta_id) else {
+        return .None
     }
-    .None
+    let out: MaStack = stack_from_handle(cm.result)
+    if stack_is_empty(out) { return .None }
+    .Some((out.item_hash, out.count, out.meta_id))
 }
 
 /// Matches a `SoulExtractionRecipe`.

@@ -334,6 +334,11 @@ pub fn node_comparator_level(cat: MaCatalog, n: MaNode) -> u8 {
 /// Steps solid-fuel burning into the FE buffer on a powered machine (returns `true` if mutated).
 @budget(max_heap_allocs: 0)
 pub fn node_step_fuel(mut n: MaNode, fuel_slot: u64, fuel_usage: i32, fuel_cap: i32, burn_ticks: i32, rem_hash: u64) -> bool {
+    node_step_fuel_meta(mut n, fuel_slot, fuel_usage, fuel_cap, burn_ticks, rem_hash, 0u32)
+}
+
+/// Steps solid-fuel burning and FE refill on `n`, preserving `rem_meta` on fuel remainders.
+pub fn node_step_fuel_meta(mut n: MaNode, fuel_slot: u64, fuel_usage: i32, fuel_cap: i32, burn_ticks: i32, rem_hash: u64, rem_meta: u32) -> bool {
     let changed: bool = false
     if n.energy > fuel_cap {
         n.energy = fuel_cap
@@ -344,11 +349,13 @@ pub fn node_step_fuel(mut n: MaNode, fuel_slot: u64, fuel_usage: i32, fuel_cap: 
         let fs: MaStack = n.slots[fuel_slot]
         // Only consume bucketed fuel (like lava_bucket) when count == 1 so remainder never voids.
         if rem_hash == 0u64 || fs.count == 1u32 {
-            let fe_val: i32 = burn_ticks * FUEL_TICK_MULT
+            let fe64: i64 = burn_ticks.to_i64() * FUEL_TICK_MULT.to_i64()
+            let fe_val: i32 = if fe64 > 1_000_000_000i64 { 1_000_000_000i32 } else { fe64.to_i32() }
             n.fuel_item_value = fe_val
             n.fuel_left = fe_val
             if rem_hash != 0u64 {
-                n.slots[fuel_slot] = stack_new(rem_hash, 1u32, 0u32)
+                let rm: u32 = if rem_meta == META_ID_INVALID { 0u32 } else { rem_meta }
+                n.slots[fuel_slot] = stack_new(rem_hash, 1u32, rm)
             } else if fs.count <= 1u32 {
                 n.slots[fuel_slot] = stack_empty()
             } else {
@@ -1029,6 +1036,92 @@ pub fn world_decode(src: [u8]) -> Option<MaWorld> {
     }
     if off != src.len() { return .None }
     .Some(MaWorld { nodes, accels })
+}
+
+/// Deferred world item drop persisted across save/reload when `WorldWrite.drop_item_ex` fails.
+@derive(Copy, Eq)
+pub struct PendingDrop {
+    /// Target block position for the retry drop.
+    pub pos: PosKey
+    /// Remaining undropped stack (`count >= 1`, `meta_id != META_ID_INVALID`).
+    pub stack: MaStack
+}
+
+/// Appends or merges an undropped stack into the bounded `PendingDrop` FIFO queue.
+pub fn pending_drops_push(mut q: Vec<PendingDrop>, pos: PosKey, s: MaStack) {
+    if stack_is_empty(s) || s.meta_id == META_ID_INVALID { return }
+    let rem: u32 = s.count
+    let i: u64 = 0u64
+    while i < q.len() && rem > 0u32 {
+        if q[i].pos == pos && stack_same(q[i].stack, s) && q[i].stack.count < 1_000_000u32 {
+            let take: u32 = std.num.min(rem, 1_000_000u32 - q[i].stack.count)
+            q[i].stack = stack_new(s.item_hash, q[i].stack.count + take, s.meta_id)
+            rem -= take
+        }
+        i += 1u64
+    }
+    if rem > 0u32 && q.len() < MAX_PENDING_DROPS.to_u64() {
+        q.push(PendingDrop { pos, stack: stack_new(s.item_hash, rem, s.meta_id) })
+    }
+}
+
+/// Encodes `q` into a checksummed `MAPD` v1 binary blob (12 B header + 32 B/entry + 8 B `xxh64`).
+pub fn pending_drops_encode(q: [PendingDrop]) -> Vec<u8> {
+    let cnt: u64 = std.num.min(q.len(), MAX_PENDING_DROPS.to_u64())
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(20u64 + cnt * 32u64)
+    b.push_u32_le(PENDING_DROPS_MAGIC)
+    b.push_u16_le(PENDING_DROPS_VERSION)
+    b.push_u16_le(0u16)
+    b.push_u32_le(cnt.to_u32())
+    let i: u64 = 0u64
+    while i < cnt {
+        let d: PendingDrop = q[i]
+        push_i32_le(mut b, d.pos.dim)
+        push_i32_le(mut b, d.pos.x)
+        push_i32_le(mut b, d.pos.y)
+        push_i32_le(mut b, d.pos.z)
+        b.push_u64_le(d.stack.item_hash)
+        b.push_u32_le(d.stack.count)
+        b.push_u32_le(d.stack.meta_id)
+        i += 1u64
+    }
+    let body: Vec<u8> = std.bytes.Bytes.into_vec(move b)
+    let digest: u64 = std.hash.xxh64(body.view_of(), 0u64)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(body.len() + 8u64)
+    out.push_bytes(body.view_of())
+    out.push_u64_le(digest)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Decodes and strictly validates a checksummed `MAPD` v1 blob (fails closed to `.None`).
+pub fn pending_drops_decode(src: [u8]) -> Option<Vec<PendingDrop>> {
+    if src.len() < 20u64 || src.len() > MAX_PENDING_DROPS_BYTES { return .None }
+    if wire.get_u32_le(src, 0u64) != PENDING_DROPS_MAGIC { return .None }
+    if wire.get_u16_le(src, 4u64) != PENDING_DROPS_VERSION { return .None }
+    if wire.get_u16_le(src, 6u64) != 0u16 { return .None }
+    let cnt: u32 = wire.get_u32_le(src, 8u64)
+    if cnt > MAX_PENDING_DROPS { return .None }
+    let body_len: u64 = 12u64 + cnt.to_u64() * 32u64
+    if body_len + 8u64 != src.len() { return .None }
+    let want: u64 = wire.get_u64_le(src, body_len)
+    if std.hash.xxh64(src[0u64..body_len], 0u64) != want { return .None }
+    let out: Vec<PendingDrop> = Vec.with_capacity<PendingDrop>(cnt.to_u64())
+    let off: u64 = 12u64
+    let i: u32 = 0u32
+    while i < cnt {
+        let dim: i32 = wire.get_i32_le(src, off)
+        let x: i32 = wire.get_i32_le(src, off + 4u64)
+        let y: i32 = wire.get_i32_le(src, off + 8u64)
+        let z: i32 = wire.get_i32_le(src, off + 12u64)
+        let h: u64 = wire.get_u64_le(src, off + 16u64)
+        let c: u32 = wire.get_u32_le(src, off + 24u64)
+        let m: u32 = wire.get_u32_le(src, off + 28u64)
+        if h == 0u64 || c == 0u32 || c > 1_000_000u32 || m == META_ID_INVALID { return .None }
+        out.push(PendingDrop { pos: pos_key(dim, x, y, z), stack: stack_new(h, c, m) })
+        off += 32u64
+        i += 1u32
+    }
+    .Some(out)
 }
 
 // ---- C2S / S2C wire codecs (strictly bounded, fail-closed) ----

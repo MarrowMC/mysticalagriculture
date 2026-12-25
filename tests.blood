@@ -329,3 +329,63 @@ test "harvester scan covers exact 3x3 square in front of facing" {
     let wrap: PosKey = harvester_next_pos(p, 2u8, 1i32, mut si)
     assert wrap == first
 }
+
+test "MAPD v1 pending drops round-trip, merge, and corruption rejection" {
+    let q: Vec<PendingDrop> = Vec.new<PendingDrop>()
+    let p1: PosKey = pos_key(-1i32, -120i32, 64i32, 42i32)
+    let p2: PosKey = pos_key(0i32, 5i32, -10i32, -3i32)
+    pending_drops_push(mut q, p1, stack_new(ma_hash("inferium_essence"), 40u32, 0u32))
+    pending_drops_push(mut q, p1, stack_new(ma_hash("inferium_essence"), 30u32, 0u32))
+    pending_drops_push(mut q, p2, stack_new(ma_hash("soul_jar"), 1u32, 7u32))
+    assert q.len() == 2u64
+    assert q[0u64].stack.count == 70u32
+
+    let raw: Vec<u8> = pending_drops_encode(q.view_of())
+    assert raw.len() == 20u64 + 64u64
+    let .Some(dec) = pending_drops_decode(raw.view_of()) else {
+        assert false
+        return
+    }
+    assert dec.len() == 2u64
+    assert dec[0u64] == q[0u64]
+    assert dec[1u64] == q[1u64]
+
+    // Empty blob round-trips cleanly.
+    let empty: Vec<PendingDrop> = Vec.new<PendingDrop>()
+    let eraw: Vec<u8> = pending_drops_encode(empty.view_of())
+    let .Some(edec) = pending_drops_decode(eraw.view_of()) else {
+        assert false
+        return
+    }
+    assert edec.is_empty()
+
+    // Truncation, flipped checksum, and flipped payload byte all fail closed.
+    assert pending_drops_decode(raw.view_of()[0u64..raw.len() - 1u64]).is_none()
+    let bad_crc: Vec<u8> = raw.clone()
+    let last: u64 = bad_crc.len() - 1u64
+    bad_crc[last] = bad_crc[last] ^ 1u8
+    assert pending_drops_decode(bad_crc.view_of()).is_none()
+    let bad_body: Vec<u8> = raw.clone()
+    bad_body[16u64] = bad_body[16u64] ^ 0x80u8
+    assert pending_drops_decode(bad_body.view_of()).is_none()
+}
+
+test "spawner display entity cycles every 2 seconds and fuel remainder preserves meta" {
+    let cat: MaCatalog = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    assert spawner_display_entity(rb, 0u64, 0u64) == 0u64
+    assert spawner_display_entity(rb, mc_hash("cobblestone"), 0u64) == 0u64
+    assert spawner_display_entity(rb, ma_hash("cow_essence"), 0u64) == mc_hash("cow")
+    let z0: u64 = spawner_display_entity(rb, ma_hash("zombie_essence"), 0u64)
+    let z1: u64 = spawner_display_entity(rb, ma_hash("zombie_essence"), 2_000_000_000u64)
+    let z3: u64 = spawner_display_entity(rb, ma_hash("zombie_essence"), 6_000_000_000u64)
+    assert z0 != 0u64 && z1 != 0u64 && z0 != z1 && z3 == z0
+
+    let n: MaNode = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_FURNACE, 2u8)
+    let h_fuel: u64 = content.id_hash("othermod", "super_cell")
+    let h_rem: u64 = content.id_hash("othermod", "empty_cell")
+    n.slots[1u64] = stack_new(h_fuel, 1u32, 3u32)
+    assert node_step_fuel_meta(mut n, 1u64, 20i32, 80000i32, 200_000_000i32, h_rem, 9u32)
+    assert n.slots[1u64].item_hash == h_rem && n.slots[1u64].meta_id == 9u32
+    assert n.fuel_item_value == 1_000_000_000i32
+}

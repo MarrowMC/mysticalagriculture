@@ -6,7 +6,7 @@ Mod {
     version: "0.0.1"
     description: "Grow all your resources with 136 essence crops, tiered farmland, growth accelerators, Infusion and Awakening altars, Tinkering Table augments, Soul Jars, and upgradeable machines. Unofficial Marrow port of BlakeBr0/MysticalAgriculture (26.1.2-9.0.12)."
     side: .Both
-    sdk: "^0.3.7"
+    sdk: "^0.3.9"
     mc: ["26.4.1"]
     license: "MIT"
     icon: "assets/mysticalagriculture/icon.png"
@@ -26,6 +26,7 @@ Mod {
     ]
     namespaces: ["mysticalagriculture"]
     has_config_screen: true
+    include_c_tags: true
     caps: [.Render, .Machine, .WorldRead, .WorldWrite, .Hud, .Input, .Assets, .Net, .Gen, .Save]
     hooks: [
         .Init,

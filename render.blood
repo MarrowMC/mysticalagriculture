@@ -1,25 +1,40 @@
 namespace mysticalagriculture
 
-// 3D world-space rendering (`on_world_render_instanced`):
+// 3D world-space rendering (`on_world_render_instanced`) and client creative-tab
+// variant population:
 // - Bobbing, spinning 3D items above Infusion/Awakening Altars and Pedestals.
+// - Translucent ghost pedestal/vessel `BlockState` previews at empty altar offsets.
 // - Flat, facing-rotated 3D items atop Tinkering Tables and Enchanters.
-// - Textured, tinted 3D essence-fill cuboid inside Essence Vessels using the
-//   upstream `essence_vessel_contents.png` texture (0.2..0.8 XZ, 0.75..1.15 Y).
-// (Ghost pedestal/vessel preview awaits GAP-BG2-03; spinning miniature mob
-// inside Soulium Spawner awaits GAP-MA-06.)
+// - Textured, tinted 3D essence-fill cuboid inside Essence Vessels
+//   (0.2..0.8 XZ, 0.75..1.15 Y, tinted by `essence_vessel_colors.json` RGB).
+// - Spinning miniature 3D mob inside Soulium Spawner cages (`Gpu.world_entity_draw`).
+// - Pre-filled `soul_jar` variant stacks in `mysticalagriculture:creative_tab`.
 
-/// Cached GPU handles and reusable per-frame scratch buffers for 3D rendering.
+/// Translucent ghost block tint (`0xRRGGBBAA`, 50% alpha matching upstream ghost preview).
+pub const ALTAR_GHOST_TINT_RGBA: u32 = 0xFFFFFF80u32
+
+/// Cached GPU handles, ghost block-state IDs, and reusable per-frame scratch buffers for 3D rendering.
 pub struct MaRenderCache {
     /// Whether uploading the Essence Vessel fill-cube mesh was attempted.
     pub vessel_attempted: bool
-    /// Uploaded texture handle for `essence_vessel_contents.png` (`0` if none).
+    /// Uploaded texture handle for the Essence Vessel fill grain (`0` if none).
     pub vessel_tex: u32
     /// Uploaded unit-cube (`[-0.5, 0.5]` XZ, `[0, 1]` Y) mesh handle (`0` if none).
     pub vessel_mesh: u32
+    /// Cached default `BlockState` ID for `mysticalagriculture:infusion_pedestal` (`0` if unresolved).
+    pub ghost_inf_ped_sid: u32
+    /// Cached default `BlockState` ID for `mysticalagriculture:awakening_pedestal` (`0` if unresolved).
+    pub ghost_awk_ped_sid: u32
+    /// Cached default `BlockState` ID for `mysticalagriculture:essence_vessel` (`0` if unresolved).
+    pub ghost_vessel_sid: u32
     /// Reusable per-frame `WorldItemInstance` list.
     pub items: Vec<marrow.WorldItemInstance>
     /// Reusable per-frame `MeshInstance` list for Essence Vessels.
     pub vessels: Vec<marrow.MeshInstance>
+    /// Reusable per-frame `WorldBlockInstance` list for altar ghost previews.
+    pub ghosts: Vec<marrow.WorldBlockInstance>
+    /// Reusable per-frame `WorldEntityInstance` list for Soulium Spawner cages.
+    pub entities: Vec<marrow.WorldEntityInstance>
 }
 
 /// Creates an empty `MaRenderCache`.
@@ -28,9 +43,21 @@ pub fn MaRenderCache.new() -> MaRenderCache {
         vessel_attempted: false
         vessel_tex: 0u32
         vessel_mesh: 0u32
+        ghost_inf_ped_sid: 0u32
+        ghost_awk_ped_sid: 0u32
+        ghost_vessel_sid: 0u32
         items: Vec.new<marrow.WorldItemInstance>()
         vessels: Vec.new<marrow.MeshInstance>()
+        ghosts: Vec.new<marrow.WorldBlockInstance>()
+        entities: Vec.new<marrow.WorldEntityInstance>()
     }
+}
+
+/// Clears cached world `BlockState` IDs across world reloads.
+pub fn MaRenderCache.reset_world_states(mut rc: MaRenderCache) {
+    rc.ghost_inf_ped_sid = 0u32
+    rc.ghost_awk_ped_sid = 0u32
+    rc.ghost_vessel_sid = 0u32
 }
 
 @budget(max_heap_allocs: 0)
@@ -122,10 +149,64 @@ priv fn is_block_scale(cat: MaCatalog, ih: u64) -> bool {
     false
 }
 
-/// Renders all visible Mystical Agriculture 3D block-entity items and Essence Vessel fills.
+/// Returns the `EntityType` hash to preview inside a Soulium Spawner cage, cycling every 2 seconds.
+@budget(max_heap_allocs: 0)
+pub fn spawner_display_entity(rb: MaRecipeBook, item_hash: u64, now_ns: u64) -> u64 {
+    if item_hash == 0u64 { return 0u64 }
+    let i: u64 = 0u64
+    while i < rb.spawner.len() {
+        let r: SpawnerRecipe = rb.spawner[i]
+        let hit: bool = (r.input.kind == ING_ITEM && r.input.hash == item_hash)
+            || (r.input.kind == ING_ITEM2 && (r.input.hash == item_hash || r.input.alt_hash == item_hash))
+        if hit && r.pool_len > 0u32 {
+            let slot: u64 = (now_ns / 2_000_000_000u64) % r.pool_len.to_u64()
+            let idx: u64 = r.pool_start.to_u64() + slot
+            if idx < rb.spawn_pool.len() {
+                return rb.spawn_pool[idx].entity_hash
+            }
+            return 0u64
+        }
+        i += 1u64
+    }
+    0u64
+}
+
+priv fn push_ghost_if_air(mut ghosts: Vec<marrow.WorldBlockInstance>, dim: i32, x: i32, y: i32, z: i32, sid: u32) needs { marrow.WorldRead } {
+    if sid == 0u32 || ghosts.len() >= marrow.WORLD_BLOCK_MAX_PER_FRAME { return }
+    if state_is_air(marrow.WorldRead.get_block(dim, x, y, z)) {
+        ghosts.push(marrow.world_block_instance(
+            [x.to_f64(), y.to_f64(), z.to_f64()],
+            sid,
+            ALTAR_GHOST_TINT_RGBA,
+            marrow.WORLD_BLOCK_AUTO_LIGHT,
+        ))
+    }
+}
+
+/// Appends pre-filled `soul_jar` variant stacks for all bits set in `enabled_mask` to `mysticalagriculture:creative_tab`.
+pub fn populate_creative_tab_soul_jars(cat: MaCatalog, enabled_mask: u32) -> bool needs { marrow.Ui } {
+    let stacks: Vec<marrow.CreativeTabStack> = Vec.with_capacity<marrow.CreativeTabStack>(cat.souls.len())
+    let i: u64 = 0u64
+    while i < cat.souls.len() && i < 32u64 {
+        if (enabled_mask & (1u32 << i.to_u32())) != 0u32 {
+            let mid: u32 = write_soul_jar_client(cat, i.to_u8())
+            if mid == META_ID_INVALID { return false }
+            stacks.push(marrow.CreativeTabStack {
+                item_hash: cat.h_soul_jar,
+                meta_id: mid,
+                flags: 0u32,
+            })
+        }
+        i += 1u64
+    }
+    marrow.Ui.creative_tab_set_stacks(ma_hash(MA_TAB_PATH), 0u64, 0u32, 0u32, stacks.view_of())
+}
+
+/// Renders all visible Mystical Agriculture 3D block-entity items, altar ghosts, vessel fills, and spawner mobs.
 pub fn render_world_nodes(
     mut rc: MaRenderCache,
     cat: MaCatalog,
+    rb: MaRecipeBook,
     w: MaWorld,
     now_ns: u64,
 ) needs { marrow.Gpu, marrow.Assets, marrow.WorldRead } {
@@ -134,10 +215,13 @@ pub fn render_world_nodes(
     let t: f64 = (now_ns % 3_600_000_000_000u64).to_f64() / 800_000_000.0
     let bob: f64 = std.f64.sin(t) * 0.045
     let spin_q: [f32; 4] = quat_yaw(t * 0.6981317) // 40 deg/unit matching upstream
+    let ms: u64 = now_ns / 1_000_000u64
     let cap: u64 = marrow.WORLD_ITEM_MAX_PER_FRAME.to_u64()
 
     rc.items.clear()
     rc.vessels.clear()
+    rc.ghosts.clear()
+    rc.entities.clear()
 
     let i: u64 = 0u64
     while i < w.nodes.len() {
@@ -160,6 +244,37 @@ pub fn render_world_nodes(
                             flags: marrow.WORLD_ITEM_FLAG_AUTO_LIGHT | marrow.WORLD_ITEM_FLAG_MIN_LIGHT,
                             pad: 0u16,
                         })
+                    }
+                    if n.kind == BE_INFUSION_ALTAR {
+                        if rc.ghost_inf_ped_sid == 0u32 {
+                            rc.ghost_inf_ped_sid = marrow.WorldRead.block_state_id("mysticalagriculture:infusion_pedestal") ?? 0u32
+                        }
+                        let gsid: u32 = rc.ghost_inf_ped_sid
+                        if gsid != 0u32 {
+                            let k: u64 = 0u64
+                            while k < 8u64 {
+                                let (ox, oz) = INFUSION_OFFSETS[k]
+                                push_ghost_if_air(mut rc.ghosts, n.pos.dim, n.pos.x + ox, n.pos.y, n.pos.z + oz, gsid)
+                                k += 1u64
+                            }
+                        }
+                    } else {
+                        if rc.ghost_awk_ped_sid == 0u32 {
+                            rc.ghost_awk_ped_sid = marrow.WorldRead.block_state_id("mysticalagriculture:awakening_pedestal") ?? 0u32
+                        }
+                        if rc.ghost_vessel_sid == 0u32 {
+                            rc.ghost_vessel_sid = marrow.WorldRead.block_state_id("mysticalagriculture:essence_vessel") ?? 0u32
+                        }
+                        let psid: u32 = rc.ghost_awk_ped_sid
+                        let vsid: u32 = rc.ghost_vessel_sid
+                        let k: u64 = 0u64
+                        while k < 4u64 {
+                            let (px, pz) = AWAKENING_PED_OFFSETS[k]
+                            push_ghost_if_air(mut rc.ghosts, n.pos.dim, n.pos.x + px, n.pos.y, n.pos.z + pz, psid)
+                            let (vx, vz) = AWAKENING_VESSEL_OFFSETS[k]
+                            push_ghost_if_air(mut rc.ghosts, n.pos.dim, n.pos.x + vx, n.pos.y, n.pos.z + vz, vsid)
+                            k += 1u64
+                        }
                     }
                 } else if n.kind == BE_INFUSION_PEDESTAL || n.kind == BE_AWAKENING_PEDESTAL {
                     let s: MaStack = n.slots[0u64]
@@ -201,6 +316,27 @@ pub fn render_world_nodes(
                             pad: 0u16,
                         })
                     }
+                } else if n.kind == BE_SPAWNER {
+                    let s: MaStack = n.slots[0u64]
+                    if !stack_is_empty(s) && rc.entities.len() < marrow.WORLD_ENTITY_MAX_PER_FRAME {
+                        let eh: u64 = spawner_display_entity(rb, s.item_hash, now_ns)
+                        if eh != 0u64 {
+                            // Upstream SouliumSpawnerTileEntity: 50 deg/tick (1000 deg/s) running, 25 deg/tick (500 deg/s) idle.
+                            let yaw: f32 = if n.active {
+                                (ms % 360u64).to_f32()
+                            } else {
+                                (ms % 720u64).to_f32() * 0.5f32
+                            }
+                            rc.entities.push(marrow.WorldEntityInstance {
+                                type_hash: eh,
+                                pos: [n.pos.x.to_f64(), n.pos.y.to_f64(), n.pos.z.to_f64()],
+                                yaw_deg: yaw,
+                                pitch_deg: 0.0f32,
+                                scale: 1.0f32,
+                                flags: marrow.WORLD_ENTITY_FLAG_SPAWNER_FIT,
+                            })
+                        }
+                    }
                 } else if n.kind == BE_ESSENCE_VESSEL {
                     let s: MaStack = n.slots[0u64]
                     if !stack_is_empty(s) {
@@ -234,6 +370,12 @@ pub fn render_world_nodes(
 
     if !rc.items.is_empty() {
         let _: u32 = marrow.Gpu.world_item_draw(rc.items.view_of())
+    }
+    if !rc.ghosts.is_empty() {
+        let _: u32 = marrow.Gpu.world_block_draw(rc.ghosts.view_of())
+    }
+    if !rc.entities.is_empty() {
+        let _: u32 = marrow.Gpu.world_entity_draw(rc.entities.view_of())
     }
     if !rc.vessels.is_empty() {
         let mid: u32 = ensure_vessel_mesh(mut rc)

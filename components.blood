@@ -223,10 +223,10 @@ pub fn read_soul_jar(cat: MaCatalog, meta_id: u32) -> SoulJarData needs { marrow
     decode_soul_jar_bytes(buf)
 }
 
-/// Writes `SoulJarData` + `minecraft:custom_model_data` fill/color onto `base_meta`.
-pub fn write_soul_jar(cat: MaCatalog, base_meta: u32, d: SoulJarData) -> u32 needs { marrow.WorldWrite } {
+/// Writes `SoulJarData` + `minecraft:custom_model_data` fill/color onto `base_meta`, returning `.None` if interning fails.
+pub fn try_write_soul_jar(cat: MaCatalog, base_meta: u32, d: SoulJarData) -> Option<u32> needs { marrow.WorldWrite } {
     if d.soul_idx == SOUL_NONE || d.milli == 0u32 || d.soul_idx.to_u64() >= cat.souls.len() {
-        return component.META_ID_EMPTY
+        return .Some(component.META_ID_EMPTY)
     }
     let st: view SoulTypeSpec = cat.souls[d.soul_idx.to_u64()]
     let clamped: u32 = if d.milli > st.req_milli { st.req_milli } else { d.milli }
@@ -238,10 +238,29 @@ pub fn write_soul_jar(cat: MaCatalog, base_meta: u32, d: SoulJarData) -> u32 nee
     let ov: Vec<u8> = mcp1_single(KEY_SOUL_JAR, raw)
     if ms != META_ID_INVALID {
         let m2: u32 = marrow.WorldWrite.component_merge(ms, ov.view_of())
-        if m2 != META_ID_INVALID { return m2 }
+        if m2 != META_ID_INVALID { return .Some(m2) }
     }
     let m1: u32 = marrow.WorldWrite.component_merge(base_meta, ov.view_of())
-    if m1 == META_ID_INVALID { base_meta } else { m1 }
+    if m1 == META_ID_INVALID { .None } else { .Some(m1) }
+}
+
+/// Writes `SoulJarData` + `minecraft:custom_model_data` fill/color onto `base_meta`.
+pub fn write_soul_jar(cat: MaCatalog, base_meta: u32, d: SoulJarData) -> u32 needs { marrow.WorldWrite } {
+    try_write_soul_jar(cat, base_meta, d) ?? base_meta
+}
+
+/// Client-interns a full `SoulJarData` + `minecraft:custom_model_data` handle for the creative tab (`META_ID_INVALID` when unavailable).
+pub fn write_soul_jar_client(cat: MaCatalog, soul_idx: u8) -> u32 needs { marrow.Ui } {
+    if soul_idx.to_u64() >= cat.souls.len() { return META_ID_INVALID }
+    let st: view SoulTypeSpec = cat.souls[soul_idx.to_u64()]
+    let raw: [u8; 8] = encode_soul_jar_bytes(SoulJarData { soul_idx, milli: st.req_milli })
+    let ov: Vec<u8> = mcp1_single(KEY_SOUL_JAR, raw)
+    let m0: u32 = marrow.Ui.component_intern_client(ov.view_of())
+    if m0 == META_ID_INVALID { return META_ID_INVALID }
+    let stage: u32 = soul_jar_fill_stage(st.req_milli, st.req_milli)
+    let col: i32 = rgb_to_signed_argb(st.color_rgb)
+    let snbt: str = "{\"minecraft:custom_model_data\":{floats:[${stage}.0f],colors:[${col}]}}"
+    marrow.Ui.component_intern_snbt_client(m0, marrow.SNBT_ITEM_COMPONENTS, snbt)
 }
 
 /// Reads stored XP (`0..=1200`) from an Experience Capsule `meta_id`.
@@ -250,8 +269,8 @@ pub fn read_xp_capsule(cat: MaCatalog, meta_id: u32) -> i32 needs { marrow.World
     if v > EXP_CAPSULE_MAX.to_u32() { EXP_CAPSULE_MAX } else { v.to_i32() }
 }
 
-/// Writes stored XP + `minecraft:custom_model_data` fill stage onto an Experience Capsule.
-pub fn write_xp_capsule(base_meta: u32, xp: i32) -> u32 needs { marrow.WorldWrite } {
+/// Writes stored XP + `minecraft:custom_model_data` fill stage onto an Experience Capsule, returning `.None` if interning fails.
+pub fn try_write_xp_capsule(base_meta: u32, xp: i32) -> Option<u32> needs { marrow.WorldWrite } {
     let c: i32 = std.num.clamp(xp, 0i32, EXP_CAPSULE_MAX)
     let stage: u32 = xp_capsule_fill_stage(c)
     let snbt: str = "{\"minecraft:custom_model_data\":{floats:[${stage}.0f]}}"
@@ -259,10 +278,15 @@ pub fn write_xp_capsule(base_meta: u32, xp: i32) -> u32 needs { marrow.WorldWrit
     let ov: Vec<u8> = mcp1_u32(KEY_XP_CAPSULE, c.to_u32())
     if ms != META_ID_INVALID {
         let m2: u32 = marrow.WorldWrite.component_merge(ms, ov.view_of())
-        if m2 != META_ID_INVALID { return m2 }
+        if m2 != META_ID_INVALID { return .Some(m2) }
     }
     let m1: u32 = marrow.WorldWrite.component_merge(base_meta, ov.view_of())
-    if m1 == META_ID_INVALID { base_meta } else { m1 }
+    if m1 == META_ID_INVALID { .None } else { .Some(m1) }
+}
+
+/// Writes stored XP + `minecraft:custom_model_data` fill stage onto an Experience Capsule.
+pub fn write_xp_capsule(base_meta: u32, xp: i32) -> u32 needs { marrow.WorldWrite } {
+    try_write_xp_capsule(base_meta, xp) ?? base_meta
 }
 
 /// Reads consumed uses on an Infusion Crystal.
@@ -289,8 +313,8 @@ pub fn read_watering_can(cat: MaCatalog, meta_id: u32) -> (bool, bool) needs { m
     (read_comp_u32(meta_id, cat.c_wc_filled) != 0u32, read_comp_u32(meta_id, cat.c_wc_active) != 0u32)
 }
 
-/// Writes `(filled, active)` onto a Watering Can `meta_id`.
-pub fn write_watering_can(base_meta: u32, filled: bool, active: bool) -> u32 needs { marrow.WorldWrite } {
+/// Writes `(filled, active)` onto a Watering Can `meta_id`, returning `.None` if interning fails.
+pub fn try_write_watering_can(base_meta: u32, filled: bool, active: bool) -> Option<u32> needs { marrow.WorldWrite } {
     let p: component.ComponentPatch = component.ComponentPatch.new()
     let bf: [u8; 4] = [0u8; 4]
     let ba: [u8; 4] = [0u8; 4]
@@ -300,7 +324,12 @@ pub fn write_watering_can(base_meta: u32, filled: bool, active: bool) -> u32 nee
     component.ComponentPatch.set_key(mut p, KEY_WC_ACTIVE, ba)
     let ov: Vec<u8> = component.encode_patch(p)
     let m1: u32 = marrow.WorldWrite.component_merge(base_meta, ov.view_of())
-    if m1 == META_ID_INVALID { base_meta } else { m1 }
+    if m1 == META_ID_INVALID { .None } else { .Some(m1) }
+}
+
+/// Writes `(filled, active)` onto a Watering Can `meta_id`.
+pub fn write_watering_can(base_meta: u32, filled: bool, active: bool) -> u32 needs { marrow.WorldWrite } {
+    try_write_watering_can(base_meta, filled, active) ?? base_meta
 }
 
 /// Reads `AugmentData` from a tinkerable item's `meta_id`.
@@ -312,12 +341,17 @@ pub fn read_augments(cat: MaCatalog, meta_id: u32) -> AugmentData needs { marrow
     decode_augment_bytes(buf)
 }
 
-/// Writes `AugmentData` onto a tinkerable item's `meta_id`.
-pub fn write_augments(base_meta: u32, d: AugmentData) -> u32 needs { marrow.WorldWrite } {
+/// Writes `AugmentData` onto a tinkerable item's `meta_id`, returning `.None` if interning fails.
+pub fn try_write_augments(base_meta: u32, d: AugmentData) -> Option<u32> needs { marrow.WorldWrite } {
     let raw: [u8; 4] = encode_augment_bytes(d)
     let ov: Vec<u8> = mcp1_single(KEY_AUGMENTS, raw)
     let m1: u32 = marrow.WorldWrite.component_merge(base_meta, ov.view_of())
-    if m1 == META_ID_INVALID { base_meta } else { m1 }
+    if m1 == META_ID_INVALID { .None } else { .Some(m1) }
+}
+
+/// Writes `AugmentData` onto a tinkerable item's `meta_id`.
+pub fn write_augments(base_meta: u32, d: AugmentData) -> u32 needs { marrow.WorldWrite } {
+    try_write_augments(base_meta, d) ?? base_meta
 }
 
 /// Writes `minecraft:damage` onto `base_meta` (for hoe crafting remainders).

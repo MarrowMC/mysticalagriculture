@@ -63,6 +63,72 @@ test "mcnt_view_exact_table_counts" {
     assert content.find_index(raw.view_of(), content.TBL_BLOCK, ma_hash("iron_crop")).is_some()
     assert content.find_index(raw.view_of(), content.TBL_ITEM, ma_hash("flight_augment")).is_some()
     assert content.find_index(raw.view_of(), content.TBL_ITEM, ma_hash("awakened_supremium_spear")).is_some()
+
+    // 6 Infused Farmland static BlockTintSource entries.
+    assert v.block_tint_count() == 6u32
+    let saw_inf_tint: bool = false
+    let saw_awk_tint: bool = false
+    let ti: u32 = 0u32
+    while ti < 6u32 {
+        let .Some(td) = v.block_tint_at(raw.view_of(), ti) else { assert false; return }
+        assert td.tint_kind == content.BLOCK_TINT_CONSTANT && td.tint_index == 0u8
+        if td.block_hash == ma_hash("inferium_farmland") && td.tint_argb == 0xFF748E00u32 { saw_inf_tint = true }
+        if td.block_hash == ma_hash("awakened_supremium_farmland") && td.tint_argb == 0xFFC47200u32 { saw_awk_tint = true }
+        ti += 1u32
+    }
+    assert saw_inf_tint && saw_awk_tint
+
+    // 42 MIT2 v2 entries: (shovel, axe, hoe, bow, crossbow, shears, fishing_rod) x 6 tiers.
+    assert v.item_ext2_count() == 42u32
+    let saw_bow: bool = false
+    let saw_xbow: bool = false
+    let saw_rod: bool = false
+    let saw_shears: bool = false
+    let saw_axe: bool = false
+    let ei: u32 = 0u32
+    while ei < 42u32 {
+        let .Some(ed) = v.item_ext2_at(raw.view_of(), ei) else { assert false; return }
+        if ed.item_hash == ma_hash("awakened_supremium_bow") {
+            assert ed.item_base == content.ITEM_BASE_BOW && ed.draw_speed_mult == 2.10f32 && ed.bonus_damage == 4.0f32
+            saw_bow = true
+        } else if ed.item_hash == ma_hash("supremium_crossbow") {
+            assert ed.item_base == content.ITEM_BASE_CROSSBOW && (ed.flags & content.MIT2_FLAG_ALLOW_FIREWORKS) != 0u8
+            assert ed.draw_speed_mult == 1.80f32 && ed.bonus_damage == 3.0f32
+            saw_xbow = true
+        } else if ed.item_hash == ma_hash("inferium_fishing_rod") {
+            assert ed.item_base == content.ITEM_BASE_FISHING_ROD
+            saw_rod = true
+        } else if ed.item_hash == ma_hash("inferium_shears") {
+            assert ed.item_base == content.ITEM_BASE_SHEARS
+            saw_shears = true
+        } else if ed.item_hash == ma_hash("inferium_axe") {
+            assert ed.transformer_len > 0u32
+            saw_axe = true
+        }
+        ei += 1u32
+    }
+    assert saw_bow && saw_xbow && saw_rod && saw_shears && saw_axe
+
+    // BLK_CROP, BLK_EXPLOSION_IMMUNE, MBLX_SKIP_SAME_NEIGHBOR, and self craft_remainder.
+    let .Some(ic_i) = content.find_index(raw.view_of(), content.TBL_BLOCK, ma_hash("iron_crop")) else { assert false; return }
+    let .Some(ic_b) = content.block_at(raw.view_of(), ic_i) else { assert false; return }
+    assert (ic_b.flags & content.BLK_CROP) != 0u32
+    let wp_names: [str; 3] = ["witherproof_block", "witherproof_bricks", "witherproof_glass"]
+    let wi: u64 = 0u64
+    while wi < 3u64 {
+        let .Some(bi) = content.find_index(raw.view_of(), content.TBL_BLOCK, ma_hash(wp_names[wi])) else { assert false; return }
+        let .Some(bd) = content.block_at(raw.view_of(), bi) else { assert false; return }
+        assert (bd.flags & content.BLK_EXPLOSION_IMMUNE) != 0u32
+        wi += 1u64
+    }
+    let .Some(sg_ex) = content.find_block_extras_by_hash(raw.view_of(), ma_hash("soul_glass")) else { assert false; return }
+    assert (sg_ex.flags & content.MBLX_SKIP_SAME_NEIGHBOR) != 0u32
+    let .Some(wg_ex) = content.find_block_extras_by_hash(raw.view_of(), ma_hash("witherproof_glass")) else { assert false; return }
+    assert (wg_ex.flags & content.MBLX_SKIP_SAME_NEIGHBOR) != 0u32
+    let .Some(mc_i) = content.find_index(raw.view_of(), content.TBL_ITEM, ma_hash("master_infusion_crystal")) else { assert false; return }
+    let .Some(mc_ee) = v.item_extras(raw.view_of(), mc_i) else { assert false; return }
+    let mc_ex: content.ItemExtras = v.decode_item_extras(raw.view_of(), mc_ee)
+    assert mc_ex.craft_remainder == "mysticalagriculture:master_infusion_crystal"
 }
 
 test "simhost_infusion_and_awakening_altars_atomic_craft" {
@@ -308,6 +374,9 @@ test "simhost_powered_machines_reprocessor_furnace_ore_infuser_soul_extractor" {
     marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
     let cat: MaCatalog = MaCatalog.new()
     let h_coal: u64 = mc_hash("coal")
+    marrow.sim_set_item_fuel(sim, h_coal, marrow.FuelInfo {
+        burn_ticks: 1600i32, speed_mult: 1.0f32, remainder_hash: 0u64, remainder_meta_id: 0u32,
+    })
     let h_upg: u64 = ma_hash("supremium_upgrade") // 200 * 0.025 = 5t, 100 * 0.025 = 2t
 
     provide { marrow.SimHost(sim) } {
@@ -412,5 +481,235 @@ test "simhost_spoofed_c2s_wrong_player_and_escape_refund" {
         on_net_c2s()
         let ref_s: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
         assert ref_s.item_hash == mc_hash("raw_iron") && ref_s.count == 16u32
+    }
+}
+
+test "simhost_furnace_match_cooking_and_modded_fuel" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let cat: MaCatalog = MaCatalog.new()
+    let h_in: u64 = content.id_hash("othermod", "raw_mythril")
+    let h_out: u64 = content.id_hash("othermod", "mythril_ingot")
+    let h_fuel: u64 = content.id_hash("othermod", "bio_bucket")
+    let h_rem: u64 = mc_hash("bucket")
+    marrow.sim_set_item_fuel(sim, h_fuel, marrow.FuelInfo {
+        burn_ticks: 4000i32, speed_mult: 1.0f32, remainder_hash: h_rem, remainder_meta_id: 0u32,
+    })
+    marrow.sim_add_cooking_recipe(sim, marrow.COOKING_SMELTING, h_in, marrow.CookingMatch {
+        result: stack_to_handle(stack_new(h_out, 1u32, 0u32)), experience: 1.0f32, cooking_time: 200u32,
+    })
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let h_fn: u64 = ma_hash("furnace")
+        st_place(sim, 1i32, 64i32, 0i32, h_fn)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(ma_hash("supremium_upgrade"), 1u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 1u16, stack_to_handle(stack_new(h_fuel, 1u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 2u16, stack_to_handle(stack_new(h_in, 2u32, 0u32)))
+        st_interact(sim, 1u32, 1i32, 64i32, 0i32, h_fn, false)
+        let buf: [u8; 16] = [0u8; 16]
+        let a: u64 = encode_c2s(.Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..a])
+        let b: u64 = encode_c2s(.Click { screen_id: SCREEN_FURNACE, vslot: 201i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..b])
+        let c: u64 = encode_c2s(.Click { screen_id: SCREEN_FURNACE, vslot: 202i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..c])
+        on_net_c2s()
+        let t: i32 = 0i32
+        while t < 16i32 {
+            on_server_tick()
+            t += 1i32
+        }
+        let d: u64 = encode_c2s(.Click { screen_id: SCREEN_FURNACE, vslot: 2i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..d])
+        let e: u64 = encode_c2s(.Click { screen_id: SCREEN_FURNACE, vslot: 1i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..e])
+        on_net_c2s()
+        let got: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        let rem: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 1u16))
+        assert got.item_hash == h_out && got.count == 2u32
+        assert rem.item_hash == h_rem && rem.count == 1u32
+    }
+}
+
+test "simhost_harvester_vanilla_crop_roll_block_loot" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let cat: MaCatalog = MaCatalog.new()
+    let h_coal: u64 = mc_hash("coal")
+    let h_wheat: u64 = mc_hash("wheat")
+    let h_seeds: u64 = mc_hash("wheat_seeds")
+    marrow.sim_set_item_fuel(sim, h_coal, marrow.FuelInfo {
+        burn_ticks: 1600i32, speed_mult: 1.0f32, remainder_hash: 0u64, remainder_meta_id: 0u32,
+    })
+    let sid_w0: u32 = 501u32
+    let sid_w7: u32 = 502u32
+    let no_boxes: [f32; 0] = []
+    marrow.sim_register_block_state(sim, sid_w0, "minecraft:wheat[age=0]", true, 0u32, 0.0f32, no_boxes)
+    marrow.sim_register_block_state(sim, sid_w7, "minecraft:wheat[age=7]", false, 0u32, 0.0f32, no_boxes)
+    marrow.sim_set_block_plant_info(sim, sid_w7, .Some(marrow.BlockPlantInfo {
+        kind: marrow.PLANT_CROP, is_mature: true, bonemealable: true,
+        age: 7u16, max_age: 7u16, replant_state_id: sid_w0,
+        block_hash: h_wheat, block_item_hash: h_seeds, clone_item_hash: h_seeds,
+    }))
+    let loot: [marrow.LootStack; 2] = [
+        marrow.LootStack { item_hash: h_wheat, count: 1u32, meta_id: 0u32 },
+        marrow.LootStack { item_hash: h_seeds, count: 3u32, meta_id: 0u32 },
+    ]
+    marrow.sim_set_roll_block_loot(sim, sid_w7, false, loot)
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        // Harvester at (2, 64, 4) facing north (default 2) scans (1, 64, 1) first for range 1.
+        let h_hv: u64 = ma_hash("harvester")
+        st_place(sim, 2i32, 64i32, 4i32, h_hv)
+        marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, sid_w7)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_coal, 2u32, 0u32)))
+        st_interact(sim, 1u32, 2i32, 64i32, 4i32, h_hv, false)
+        let buf: [u8; 16] = [0u8; 16]
+        let a: u64 = encode_c2s(.Click { screen_id: SCREEN_HARVESTER, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..a])
+        on_net_c2s()
+        let t: i32 = 0i32
+        while t < 105i32 {
+            on_server_tick()
+            t += 1i32
+        }
+        assert marrow.WorldRead.get_block(0i32, 1i32, 64i32, 1i32) == sid_w0
+        let o1: u64 = encode_c2s(.Click { screen_id: SCREEN_HARVESTER, vslot: 1i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..o1])
+        let o2: u64 = encode_c2s(.Click { screen_id: SCREEN_HARVESTER, vslot: 2i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..o2])
+        on_net_c2s()
+        let g0: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        let g1: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 1u16))
+        assert g0.item_hash == h_wheat && g0.count == 1u32
+        assert g1.item_hash == h_seeds && g1.count == 2u32
+    }
+}
+
+test "simhost_enchanter_live_check_and_item_broken_refund" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    let cat: MaCatalog = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let h_blade: u64 = content.id_hash("othermod", "plasma_blade")
+    let h_sharp: u64 = mc_hash("bane_of_arthropods")
+    marrow.sim_set_enchantment_check(sim, h_blade, 0u32, h_sharp, marrow.EnchantCheck {
+        can_enchant: true, compatible: true, max_level: 5u8, current_level: 0u8,
+    })
+    marrow.sim_set_enchantment_check(sim, h_blade, 42u32, h_sharp, marrow.EnchantCheck {
+        can_enchant: true, compatible: false, max_level: 5u8, current_level: 0u8,
+    })
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let s0: MaStack = stack_new(mc_hash("spider_eye"), 24u32, 0u32)
+        let s1: MaStack = stack_new(ma_hash("experience_essence"), 128u32, 0u32)
+        let m_ok = match_enchanter(cat, rb, s0, s1, stack_new(h_blade, 1u32, 0u32))
+        assert m_ok is .Some((_, lvl, _, oh)) && lvl == 2u8 && oh == h_blade
+        assert match_enchanter(cat, rb, s0, s1, stack_new(h_blade, 1u32, 42u32)).is_none()
+
+        // EV_FLAG_ITEM_BROKEN refunds both installed augments on vanilla durability break.
+        let .Some(a0) = cat_find_augment(cat, ma_hash("mining_aoe_i_augment")) else { assert false; return }
+        let .Some(a1) = cat_find_augment(cat, ma_hash("strength_i_augment")) else { assert false; return }
+        let mid: u32 = write_augments(0u32, AugmentData { slot0: a0, slot1: a1, off_h: 0i8, off_v: 0i8 })
+        assert mid != 0u32 && mid != META_ID_INVALID
+        let ev: marrow.EventContext = marrow.event_context_empty()
+        ev.player_id = 1u32
+        ev.item_hash = ma_hash("inferium_pickaxe")
+        ev.meta_id = mid
+        ev.flags = marrow.EV_FLAG_ITEM_BROKEN
+        marrow.sim_set_event_context(sim, ev)
+        on_item_action()
+        let r0: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        let r1: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 1u16))
+        assert r0.item_hash == ma_hash("mining_aoe_i_augment") && r0.count == 1u32
+        assert r1.item_hash == ma_hash("strength_i_augment") && r1.count == 1u32
+    }
+}
+
+test "simhost_render_altar_ghosts_spawner_entity_and_creative_tab" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let no_boxes: [f32; 0] = []
+    marrow.sim_register_block_state(sim, 601u32, "mysticalagriculture:infusion_pedestal", true, 0u32, 10.0f32, no_boxes)
+    marrow.sim_register_block_state(sim, 602u32, "mysticalagriculture:awakening_pedestal", true, 0u32, 10.0f32, no_boxes)
+    marrow.sim_register_block_state(sim, 603u32, "mysticalagriculture:essence_vessel", true, 0u32, 10.0f32, no_boxes)
+    let cat: MaCatalog = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let w: MaWorld = MaWorld.new()
+    let _ = world_upsert_node(mut w, pos_key(0i32, 0i32, 0i32, 0i32), BE_INFUSION_ALTAR, 2u8)
+    let _ = world_upsert_node(mut w, pos_key(0i32, 12i32, 0i32, 0i32), BE_AWAKENING_ALTAR, 2u8)
+    let si: u64 = world_upsert_node(mut w, pos_key(0i32, 0i32, 0i32, 10i32), BE_SPAWNER, 2u8)
+    w.nodes[si].slots[0u64] = stack_new(ma_hash("cow_essence"), 12u32, 0u32)
+    let rc: MaRenderCache = MaRenderCache.new()
+
+    provide { marrow.SimHost(sim) } {
+        // Occupy 1 of the 8 Infusion Altar offsets -> 7 + 8 = 15 ghosts, plus 1 spinning cow.
+        marrow.WorldWrite.set_block(0i32, 3i32, 0i32, 0i32, 601u32)
+        render_world_nodes(mut rc, cat, rb, w, 1_000_000_000u64)
+        assert rc.ghosts.len() == 15u64
+        assert rc.entities.len() == 1u64
+        assert rc.entities[0u64].type_hash == mc_hash("cow")
+        assert rc.entities[0u64].flags == marrow.WORLD_ENTITY_FLAG_SPAWNER_FIT
+    }
+}
+
+test "simhost_fault_injection_break_cancel_and_pending_drop_retry" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    let h_ped: u64 = ma_hash("infusion_pedestal")
+    let h_dia: u64 = mc_hash("diamond")
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        st_place(sim, 2i32, 64i32, 0i32, h_ped)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_dia, 1u32, 0u32)))
+
+        // Failed set_player_slot on insert must not dupe into the pedestal.
+        marrow.sim_set_faults(sim, marrow.SimFaultConfig { mask: marrow.SIM_FAULT_SET_PLAYER_SLOT, skip: 0u16, count: marrow.SIM_FAULT_COUNT_ALL })
+        st_interact(sim, 1u32, 2i32, 64i32, 0i32, h_ped, false)
+        marrow.sim_clear_faults(sim)
+        assert stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16)).count == 1u32
+
+        // Clean insert succeeds.
+        st_interact(sim, 1u32, 2i32, 64i32, 0i32, h_ped, false)
+        assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
+
+        // Cancellable break under DROP_ITEM fault cancels and keeps the diamond.
+        marrow.sim_set_faults(sim, marrow.SimFaultConfig { mask: marrow.SIM_FAULT_DROP_ITEM, skip: 0u16, count: marrow.SIM_FAULT_COUNT_ALL })
+        let ev: marrow.EventContext = marrow.event_context_empty()
+        ev.dim = 0i32; ev.x = 2i32; ev.y = 64i32; ev.z = 0i32; ev.player_id = 1u32; ev.block_hash = h_ped
+        marrow.sim_set_event_cancelled(sim, false)
+        marrow.sim_set_event_context(sim, ev)
+        on_block_break()
+        assert marrow.sim_event_cancelled(sim)
+        assert marrow.sim_dropped_items_ex(sim).is_empty()
+
+        // Committed break under DROP_ITEM fault queues into MAPD, survives save/load, and flushes on tick.
+        ev.flags = EV_COMMITTED
+        marrow.sim_set_event_cancelled(sim, false)
+        marrow.sim_set_event_context(sim, ev)
+        on_block_break()
+        assert marrow.sim_dropped_items_ex(sim).is_empty()
+        on_world_save()
+        on_world_load()
+        marrow.sim_clear_faults(sim)
+        on_server_tick()
+        let drops = marrow.sim_dropped_items_ex(sim)
+        assert drops.len() == 1u64
+        let ds: MaStack = stack_from_handle(drops[0u64].stack)
+        assert ds.item_hash == h_dia && ds.count == 1u32
     }
 }
