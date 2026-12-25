@@ -4,38 +4,34 @@ An **unofficial, clean-room Marrow port** of [Mystical Agriculture](https://gith
 
 > Not made by, endorsed by, or affiliated with BlakeBr0 or upstream contributors.
 >
-> **Status:** `BLOCKED_ON_CORE` (untagged working slice on `main`). No `v0.0.1` release is tagged yet while the remaining additive Marrow core primitives listed in `PARITY.md` are pending.
+> **Status:** `v0.0.1` pre-release (71/71 applicable parity rows `done`, 3 optional external-mod rows `n/a`; see [`PARITY.md`](PARITY.md)). Requires Marrow `v0.3.10+` (post-`v0.3.9` main `22ea7d81+`, `SDK_SCHEMA_HASH = 0xCFFF218DBBE7C501`).
 
 ![Mystical Agriculture on standalone Marrow](docs/cover.webp)
 
-## What Works Live on Minecraft 26.4.1
+## Features
 
-- **210 blocks & 593 items** (`mcnt=809`, `mtag=725`, `mrcp2=515`, `mmdl=1078`, `mloc2=17090` across 15 locales): all 8 material sets (storage, ingot, gemstone blocks, ingots, nuggets, gemstones), 6 Infused Farmlands, 6 Growth Accelerators, 5 ores (with Fortune/Silk Touch and XP orbs), Soulstone family (slabs, stairs, walls, glass), Witherproof blocks/bricks/glass, 136 crops (53 core vanilla/MA active, 83 tag/mod-gated), 55 two-layer-tinted augments, and 6 tiers of essence tools and 3D-rendered armor.
-- **Infusion & Awakening Altars:** Full 8-pedestal Infusion Altar (192 recipes) and 4-pedestal + 4-Essence-Vessel Awakening Altar (19 recipes) with bobbing/spinning 3D floating items, tinted 3D Essence Vessel fill cuboids, arcing item-stream and enchantment particles, crosshair output preview, Wand or redstone activation, and atomic consumption.
-- **8 Native Minecraft GUIs + Config Screen:** Tinkering Table (with zero-dupe augment sync and flat 3D tabletop item), Enchanter (43 recipes, 512-cap ingredient slots), Furnace, Seed Reprocessor (136 recipes), Soul Extractor (39 recipes), Harvester (5x3 output grid), Soulium Spawner (22 weighted recipes), Ore Infuser, and a scrollable 19-option config screen (`/mysticalagriculture config` and Mod Menu `OPEN_CONFIG`).
-- **Items & Progression:** Infusion Crystal (1,000 configurable uses, dynamic saturation tint, hidden bar) and Master Infusion Crystal (infinite), Soul Jar (23 mob soul types, fixed-point milli-souls, dynamic fill and mob tint), 4 Soulium Daggers + `Soul Siphoner`, `Mystical Enlightenment` + Wither/Dragon drops, Experience Capsule (1,200 XP, auto-pickup) and Droplet, 7 Watering Cans (fill from water, auto-water toggle with glint), Fertilized Essence and Mystical Fertilizer (including dispensers), 26 Sickles and Scythes, and `PortBus` sided item/FE energy + comparator support.
-- **Worldgen:** Deterministic Overworld Prosperity Ore and Inferium Ore (stone and deepslate) plus Nether Soulstone clusters with embedded Soulium Ore.
+- **210 blocks & 593 items** (`mcnt=809`, `mtag=731` with `320` `c:*` tags via `include_c_tags: true`, `mrcp2=515`, `mmdl=1078`, `mloc2=17090` across 15 locales): all 8 material sets (storage, ingot, gemstone blocks, ingots, nuggets, gemstones), 6 in-world-tinted Infused Farmlands, 6 Growth Accelerators, 5 ores (with Fortune/Silk Touch and XP orbs), Soulstone family (slabs, stairs, walls, and `soul_glass` with adjacent-face culling), explosion-immune Witherproof blocks/bricks/glass, 136 `BLK_CROP` crops (53 core vanilla/MA active, 83 tag/mod-gated, `rightclickharvest` compatible), 55 two-layer-tinted augments, and 6 tiers of essence tools and 3D-rendered armor.
+- **Infusion & Awakening Altars:** Full 8-pedestal Infusion Altar (192 recipes) and 4-pedestal + 4-Essence-Vessel Awakening Altar (19 recipes) with translucent ghost pedestal/vessel placement previews, bobbing/spinning 3D floating items, tinted 3D Essence Vessel fill cuboids, arcing item-stream and enchantment particles, crosshair output preview, Wand or redstone activation, and atomic consumption.
+- **8 Native Minecraft GUIs + Config Screen:** Tinkering Table (zero-dupe augment sync, flat 3D tabletop item), Enchanter (43 recipes, 512-cap ingredient slots, live `enchantment_check`, preserves existing enchantments), Furnace (live `match_cooking` + `COOKING_FUEL` with remainders), Seed Reprocessor (136 recipes), Soul Extractor (39 recipes), Harvester (5x3 output grid, harvests MA and vanilla/modded crops via `roll_block_loot` and replants), Soulium Spawner (22 weighted recipes with spinning miniature 3D mob inside the cage), Ore Infuser, and a scrollable 19-option config screen (`/mysticalagriculture config` and Mod Menu `OPEN_CONFIG`).
+- **Full Essence Gear & Augments:** Native `26.4.1` `BLOCK_TRANSFORMER` on axes, shovels, and hoes; `BowItem` and `CrossbowItem` subclasses with `1.1x` to `2.1x` draw speed, `+1.0` to `+4.0` bonus arrow damage, and firework support; 6 Essence Spears with exact `26.4.1` kinetic/piercing/range/stab components; `ShearsItem` and `FishingRodItem` subclasses; `DataComponents.UNBREAKABLE` on Supremium and Awakened Supremium tools (and config-gated armor via `unbreakableSupremiumArmor`); all 55 augments including Flight, No Fall Damage, AOE tools with `Ctrl+Arrow` offset, all 8 Resistance augments, and automatic augment refund on vanilla durability break.
+- **Items & Progression:** Infusion Crystal (1,000 configurable uses, dynamic saturation tint, hidden bar) and Master Infusion Crystal (infinite, self `craft_remainder`), Soul Jar (23 mob soul types, fixed-point milli-souls, dynamic fill and mob tint, plus pre-filled creative-tab variants: 20 vanilla standalone and 3 `thermal`-gated), 4 Soulium Daggers + `Soul Siphoner`, `Mystical Enlightenment` + Wither/Dragon drops, Experience Capsule (1,200 XP, auto-pickup) and Droplet, 7 Watering Cans (fill from water, auto-water toggle with glint, ticks MA and vanilla/modded plants), Fertilized Essence and Mystical Fertilizer (including instant sapling-to-tree growth and dispensers), 26 Sickles and Scythes, and `PortBus` sided item/FE energy + comparator support.
+- **Worldgen & Persistence:** Deterministic Overworld Prosperity Ore and Inferium Ore (stone and deepslate) plus Nether Soulstone clusters with embedded Soulium Ore. Versioned `MAS1` world storage and checksummed `MAPD` v1 pending-drop retry queue with fail-closed decoding and fault-safe item conservation.
 
-## Remaining Core Gaps (Before `v0.0.1`)
+## Notes on Optional External Mods & Config
 
-See [`PARITY.md`](PARITY.md) for the full row-by-row audit (54 `done`, 17 `blocked`, 3 `n/a`). Key pending Marrow core additions (0 new primary `HOOK_*` bits):
+- **External-mod rows (`n/a`):** Patchouli guidebook, CraftTweaker scripts, and Jade/TOP/JEI plugin adapters are excluded (see [`PARITY.md`](PARITY.md)). `EssenceStaffItem` is marked `Not Yet Implemented` upstream.
+- **`unbreakableSupremiumArmor`:** Toggling this option at runtime updates the default component map for newly created or reloaded `ItemStack`s; already-held in-memory stacks keep their prior prototype until reloaded (`MarrowMC/marrow#886`).
 
-- `BowItem`, `CrossbowItem`, `FishingRodItem`, `ShearsItem` item bases and `26.4.1` `DataComponents.BLOCK_TRANSFORMER` (`GAP-MA-01`, `GAP-SW-02`)
-- Static `BlockColors.register` tint for in-world Infused Farmland (`GAP-MA-02`) and glass `skipRendering` (`GAP-RFTB-02`)
-- `WorldWrite.random_tick_block` and forced/sapling bonemeal (`GAP-MA-03`)
-- `WorldRead.item_fuel_info` (`COOKING_FUEL`), `WorldRead.enchantment_check` (`GAP-MA-04`), and `WorldRead.match_cooking` (`GAP-ART-06`)
-- `EV_FLAG_ITEM_BROKEN` for vanilla-break augment refunds (`GAP-MA-05`)
-- `Gpu.world_entity_draw` for the spinning miniature mob in `Soulium Spawner` (`GAP-MA-06`)
-- `MBLX_CROP` (`rightclickharvest` interop), `MAX_CUSTOM_RECIPE_HASHES`, and delayed self `craft_remainder` (`GAP-MA-07`)
-- Shared in-flight gaps: `GAP-ART-03` (spear components & `UNBREAKABLE`), `GAP-ART-04` (vanilla effect removal for 8 resistance augments), `GAP-BG2-03` (ghost pedestal/vessel preview), `GAP-BG2-04` (`roll_block_loot` for Harvester on vanilla/modded crops), and `GAP-IJ-01` (23 filled Soul Jars in the creative tab)
-
-## Build & Test
+## Build, Test & Verify
 
 ```powershell
 marrow check . --strict-wiring
 marrow test . --sdk <marrow-sdk-dir> --db <private-temp-db>
-marrow fuse . -o mysticalagriculture.clot --sdk <marrow-sdk-dir> --db <private-fuse-db> --compile --release --include-c-tags
+marrow fuse --compile . -o mysticalagriculture.clot --mc 26.4.1 --sdk <marrow-sdk-dir> --db <private-fuse-db> --release
+marrow fuzz --clot mysticalagriculture.clot --dll <marrow.dll> --seed 0x6D6172726F77 --runs 200 --steps 100 --fault-rate 0.05 --timeout-sec 300 --out-dir <fuzz-dir> --json
 ```
+
+Verified on standalone Minecraft `26.4.1` (`snap-22ea7d81`): `26/26` `marrow test`, `0` violations / `0` traps across `103,000` `marrow fuzz` steps (`210/210` blocks covered), `1,459/1,459` standalone E2E checks (`1280x720` `guiScale: 2` with `relaunch=true` and `3440x1440` `guiScale: 3`), and `31/31` `rightclickharvest` co-load E2E checks.
 
 ## License & Credits
 

@@ -67,6 +67,8 @@ pub const EV_SNEAKING: u32 = 1u32 << 0u32
 pub const EV_OFFHAND: u32 = 1u32 << 1u32
 /// `EventContext.flags` bit 2: creative mode.
 pub const EV_CREATIVE: u32 = 1u32 << 2u32
+/// `EventContext.flags` bit 3: non-cancellable committed block break.
+pub const EV_COMMITTED: u32 = 1u32 << 3u32
 
 /// Screen IDs (session-only, never persisted).
 pub const SCREEN_NONE: u16 = 0u16
@@ -95,6 +97,16 @@ pub const MA_CHAN_C2S: str = "mysticalagriculture:c2s"
 pub const MA_CHAN_S2C: str = "mysticalagriculture:s2c"
 /// World save blob key (`xxh64`-style constant).
 pub const MA_SAVE_KEY_WORLD: u64 = 0x4D41_574F_524C_4431u64
+/// Pending-drop retry queue save blob key (`MAPD` v1).
+pub const MA_SAVE_KEY_PENDING_DROPS: u64 = 0x4D41_5044_524F_5031u64
+/// Magic header for `MAPD` v1 pending-drop save blobs.
+pub const PENDING_DROPS_MAGIC: u32 = 0x4450_414Du32
+/// Schema version for `MAPD` pending-drop save blobs.
+pub const PENDING_DROPS_VERSION: u16 = 1u16
+/// Maximum persisted pending-drop retry entries.
+pub const MAX_PENDING_DROPS: u32 = 1024u32
+/// Maximum serialized byte size of a `MAPD` blob.
+pub const MAX_PENDING_DROPS_BYTES: u64 = 65536u64
 
 /// Maximum XP stored in one Experience Capsule (matches upstream `MAX_XP_POINTS`).
 pub const EXP_CAPSULE_MAX: i32 = 1200i32

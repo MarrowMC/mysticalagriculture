@@ -18,7 +18,8 @@
     "loader_get_json: Failed to open JSON file",
     "MinecraftClientHttpException[type=HTTP_ERROR, status=401, response=ErrorResponse[path=/player/attributes",
     "MinecraftClientHttpException[type=HTTP_ERROR, status=401, response=null]",
-    "Command failed (result=0):"
+    "Command failed (result=0):",
+    "Failed to enumerate Processes. Error code:"
   ],
   "seed": "0x6D6172726F77",
   "seed_u64": 120265299357559,
