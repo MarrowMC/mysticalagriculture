@@ -1,6 +1,6 @@
 # Mystical Agriculture (Unofficial Marrow Port)
 
-An **unofficial, clean-room Marrow port** of [Mystical Agriculture](https://github.com/BlakeBr0/MysticalAgriculture) (`26.1.2-9.0.12`, MIT, by BlakeBr0 and contributors), written in Blood `0.0.22` for standalone Marrow on unmodified vanilla Minecraft `26.4.1`.
+An **unofficial, clean-room Marrow port** of [Mystical Agriculture](https://github.com/BlakeBr0/MysticalAgriculture) (`26.1.2-9.0.12`, MIT, by BlakeBr0 and contributors), written in Blood `0.0.23` for standalone Marrow on unmodified vanilla Minecraft `26.4.1`.
 
 > Not made by, endorsed by, or affiliated with BlakeBr0 or upstream contributors.
 >

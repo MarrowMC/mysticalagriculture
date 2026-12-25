@@ -1,7 +1,7 @@
 # Mystical Agriculture Parity Manifest
 
 - **Upstream:** `BlakeBr0/MysticalAgriculture` (branch `26.1`, version `26.1.2-9.0.12`, commit `c1597f2b879291f5e69b5096c972061476af95ff`, MIT)
-- **Port:** `MarrowMC/mysticalagriculture` (unofficial standalone Marrow port, Blood `0.0.22`, Minecraft `26.4.1`)
+- **Port:** `MarrowMC/mysticalagriculture` (unofficial standalone Marrow port, Blood `0.0.23`, Minecraft `26.4.1`)
 - **Snapshot verified:** `snap-22ea7d81` (`marrow 0.3.9`, post-`v0.3.9` main `22ea7d81`, `SDK_SCHEMA_HASH = 0xCFFF218DBBE7C501`, `ABI_SCHEMA_HASH = 0x85489C13272F9C82`)
 - **Status:** `SHIPPED` (`v0.0.1`, full standalone functional parity; `0` blocked, `0` todo)
 - **Verification:** `marrow check . --strict-wiring` (`0` violations, `0` warnings), `marrow test .` (`26/26`), `marrow fuse --compile --release` (`6,681,728 B`, `0` warnings, `320` `c:*` tags via `include_c_tags: true`, `mcnt=809`, `mtag=731`, `mrcp2=515`, `mmdl=1078`, `mloc2=17090`), `marrow fuzz` (`0` violations, `0` traps across `103,000` total steps: `0x6D6172726F77` 200x100 at `0.05`, `0x4D59535441475249` 200x100 at `0.25`, `0xCAFEBABE12345678` 630x100 at `0.25` covering `210/210` blocks), live headless MC `26.4.1` E2E `1,459/1,459` standalone (`498/498` `01_working_slice_720p` with `relaunch=true`, `87/87` `02_ultrawide_3440`, `874/874` `03_full_parity_720p`) plus `31/31` `rightclickharvest` co-load (`1,490/1,490` total; `--strict-input --strict-logs --require-runtime`, `max_unloaded_server_data: 0`, `0` traps, `0` quarantined).
