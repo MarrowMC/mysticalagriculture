@@ -104,7 +104,7 @@
 | `GUI-02` | Tooltips (`HOOK_ITEM_TOOLTIP` + in-GUI `extra_lines`) | 1 | `done` | Tier, augments, AOE offset, crystal uses, soul jar, XP capsule, watering can, daggers, accelerators, upgrades, bow/crossbow stats, set bonus |
 | `CFG-01` | All 19 `ModConfigs` options + `/mysticalagriculture` command + `OPEN_CONFIG` | 19 | `done` | Persisted via `marrow.Save`, `perm_level >= 2` for `set`/`reload`/`reset` |
 | `LOC-01` | Localizations (15 upstream locales, dynamic names synthesized) | 15 | `done` | `17,090` `mloc2` entries, zero raw keys, zero em dashes |
-| `SEC-01` | Persistence (`MAS1` + `MAPD` v1), `NetC2s` validation, conservation invariants | 1 | `done` | Fail-closed truncation/corruption, checksummed `MAPD` v1 pending-drop retry queue, cancellable break rollback, atomic slot-write-first transfers, `103,000` `marrow fuzz` steps (`0` violations, `0` traps) |
+| `SEC-01` | Persistence (`MAS1` v2 + `MAPD` v2, reads v1), `NetC2s` validation, conservation invariants | 1 | `done` | Fail-closed truncation/corruption, embedded canonical `MCP1` component tables re-interned across reloads, checksummed `MAS1`/`MAPD` v2 blobs, cancellable break rollback, atomic slot-write-first transfers (`v0.0.1` baseline: `103,000` `marrow fuzz` steps, `0` violations, `0` traps) |
 | `EXT-01` | Patchouli guidebook (`guide_book`, `patchouli_books/`) | - | `n/a` | Optional external mod |
 | `EXT-02` | CraftTweaker scripts (`compat/crafttweaker/`) | - | `n/a` | Optional external mod |
 | `EXT-03` | Jade / TOP / JEI plugin adapters | - | `n/a` | Optional external mods (Marrow `MRCP2` covers crafting recipes; custom JEI categories can be added via `MarrowMC/jei` interop) |
