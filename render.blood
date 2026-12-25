@@ -5,19 +5,29 @@ namespace mysticalagriculture
 // - Bobbing, spinning 3D items above Infusion/Awakening Altars and Pedestals.
 // - Translucent ghost pedestal/vessel `BlockState` previews at empty altar offsets.
 // - Flat, facing-rotated 3D items atop Tinkering Tables and Enchanters.
-// - Textured, tinted 3D essence-fill cuboid inside Essence Vessels
-//   (0.2..0.8 XZ, 0.75..1.15 Y, tinted by `essence_vessel_colors.json` RGB).
+// - Textured, tinted 3D essence-fill cuboid inside Essence Vessels using
+//   `essence_vessel_contents.png` (0.2..0.8 XZ, 0.75..1.15 Y, tinted by `essence_vessel_colors.json` RGB).
 // - Spinning miniature 3D mob inside Soulium Spawner cages (`Gpu.world_entity_draw`).
 // - Pre-filled `soul_jar` variant stacks in `mysticalagriculture:creative_tab`.
 
 /// Translucent ghost block tint (`0xRRGGBBAA`, 50% alpha matching upstream ghost preview).
 pub const ALTAR_GHOST_TINT_RGBA: u32 = 0xFFFFFF80u32
 
+/// Canonical `SECT_ASSET_VFS` path for the bundled Essence Vessel fill sprite (`16x16` grayscale RGBA8 PNG).
+pub const ESSENCE_VESSEL_CONTENTS_PATH: str = "assets/mysticalagriculture/textures/block/essence_vessel_contents.png"
+
+/// Initial single-shot `Assets.read_asset` buffer size (fits the bundled 408-byte PNG in one call).
+priv const VESSEL_PNG_INIT_BYTES: u64 = 4096u64
+/// Maximum compressed PNG byte size accepted for `essence_vessel_contents.png` (1 MiB).
+priv const VESSEL_PNG_MAX_BYTES: u64 = 1_048_576u64
+/// Maximum PNG width or height in texels accepted for `essence_vessel_contents.png`.
+priv const VESSEL_PNG_MAX_DIM: u32 = 512u32
+
 /// Cached GPU handles, ghost block-state IDs, and reusable per-frame scratch buffers for 3D rendering.
 pub struct MaRenderCache {
     /// Whether uploading the Essence Vessel fill-cube mesh was attempted.
     pub vessel_attempted: bool
-    /// Uploaded texture handle for the Essence Vessel fill grain (`0` if none).
+    /// Uploaded texture handle for `essence_vessel_contents.png` (`0` if none).
     pub vessel_tex: u32
     /// Uploaded unit-cube (`[-0.5, 0.5]` XZ, `[0, 1]` Y) mesh handle (`0` if none).
     pub vessel_mesh: u32
@@ -93,18 +103,47 @@ priv fn quat_flat_facing(facing: u8) -> [f32; 4] {
     quat_mul(qy, qx)
 }
 
+priv fn load_vessel_contents_png() -> Option<image.RgbaImage> needs { marrow.Assets } {
+    let h: u64 = std.hash.xxh64(ESSENCE_VESSEL_CONTENTS_PATH, 0u64)
+    let buf: Vec<u8> = Vec.filled<u8>(VESSEL_PNG_INIT_BYTES, 0u8)
+    let total: i64 = marrow.Assets.read_asset(h, mut buf.view_of_mut())
+    if total <= 0i64 { return .None }
+    let need: u64 = total.to_u64()
+    if need > VESSEL_PNG_MAX_BYTES { return .None }
+    if need > buf.len() {
+        buf = Vec.filled<u8>(need, 0u8)
+        let total2: i64 = marrow.Assets.read_asset(h, mut buf.view_of_mut())
+        if total2 <= 0i64 || total2.to_u64() != need { return .None }
+    }
+    let raw: [u8] = buf.view_of()[0u64..need]
+    // Reject zero or oversized IHDR dimensions before inflating IDAT.
+    let .Some(ihdr_w) = prim.read_u32_be(raw, 16u64) else { return .None }
+    let .Some(ihdr_h) = prim.read_u32_be(raw, 20u64) else { return .None }
+    if ihdr_w == 0u32 || ihdr_h == 0u32 || ihdr_w > VESSEL_PNG_MAX_DIM || ihdr_h > VESSEL_PNG_MAX_DIM {
+        return .None
+    }
+    let decoded: Option<image.RgbaImage> = try {
+        let img: image.RgbaImage = image.decode_png_rgba8(raw)?
+        .Some(move img)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    let .Some(img) = decoded else { return .None }
+    if img.width > VESSEL_PNG_MAX_DIM || img.height > VESSEL_PNG_MAX_DIM
+        || !marrow.tex_upload_rgba8_dims_ok(img.width, img.height, img.pixels.len())
+    {
+        return .None
+    }
+    .Some(move img)
+}
+
 priv fn ensure_vessel_mesh(mut rc: MaRenderCache) -> u32 needs { marrow.Gpu, marrow.Assets } {
     if rc.vessel_attempted { return rc.vessel_mesh }
     rc.vessel_attempted = true
 
-    // Upload a crisp 4x4 subtle-grain white RGBA8 texture (tinted per instance by essence RGB).
-    let px: [u8; 64] = [
-        245u8, 245u8, 245u8, 255u8, 228u8, 228u8, 228u8, 255u8, 250u8, 250u8, 250u8, 255u8, 232u8, 232u8, 232u8, 255u8,
-        230u8, 230u8, 230u8, 255u8, 255u8, 255u8, 255u8, 255u8, 224u8, 224u8, 224u8, 255u8, 242u8, 242u8, 242u8, 255u8,
-        248u8, 248u8, 248u8, 255u8, 226u8, 226u8, 226u8, 255u8, 246u8, 246u8, 246u8, 255u8, 235u8, 235u8, 235u8, 255u8,
-        225u8, 225u8, 225u8, 255u8, 240u8, 240u8, 240u8, 255u8, 232u8, 232u8, 232u8, 255u8, 252u8, 252u8, 252u8, 255u8,
-    ]
-    let tid: u32 = marrow.Gpu.texture_upload_rgba8(4u32, 4u32, px, marrow.TEX_FLAG_NEAREST)
+    // Fail closed when the bundled sprite is absent or invalid (no placeholder noise fallback).
+    let .Some(img) = load_vessel_contents_png() else { return 0u32 }
+    let tid: u32 = marrow.Gpu.texture_upload_rgba8(img.width, img.height, img.pixels.view_of(), marrow.TEX_FLAG_NEAREST)
     if tid == 0u32 { return 0u32 }
 
     let vb: mesh.Vertex32Builder = mesh.Vertex32Builder.with_capacity(24u64, 36u64)
