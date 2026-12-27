@@ -4,7 +4,7 @@ An **unofficial, clean-room Marrow port** of [Mystical Agriculture](https://gith
 
 > Not made by, endorsed by, or affiliated with BlakeBr0 or upstream contributors.
 >
-> **Status:** `v0.0.1` pre-release (71/71 applicable parity rows `done`, 3 optional external-mod rows `n/a`; see [`PARITY.md`](PARITY.md)). Requires Marrow `v0.3.10+` (post-`v0.3.9` main `22ea7d81+`, `SDK_SCHEMA_HASH = 0xCFFF218DBBE7C501`).
+> **Status:** `v0.0.2` pre-release (71/71 applicable parity rows `done`, 3 optional external-mod rows `n/a`; see [`PARITY.md`](PARITY.md)). Requires Marrow `v0.3.10+` (post-`v0.3.9` main `22ea7d81+`, `SDK_SCHEMA_HASH = 0xCFFF218DBBE7C501`).
 
 ![Mystical Agriculture on standalone Marrow](docs/cover.webp)
 
