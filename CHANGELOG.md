@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-27 v0.0.2
+
+### Highlights
+
+- Enchanted, damaged and named items in machines, altars and pedestals are still the same items after you leave and rejoin a world. ([#5](https://github.com/MarrowMC/mysticalagriculture/pull/5))
+- The Essence Vessel shows its real fill texture. ([#3](https://github.com/MarrowMC/mysticalagriculture/pull/3))
+- Requires Marrow `v0.3.10`, which the mod already needed. The manifest said `v0.3.9` before.
+
+**Full Changelog**: https://github.com/MarrowMC/mysticalagriculture/compare/v0.0.1...v0.0.2
+
 ## 2026-12-26 v0.0.1
 
 ### Highlights

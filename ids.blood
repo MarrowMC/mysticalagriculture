@@ -6,7 +6,7 @@ namespace mysticalagriculture
 /// Canonical mod ID and Minecraft resource namespace.
 pub const MA_NS: str = "mysticalagriculture"
 /// Mod version string matching `marrow.blood`.
-pub const MA_VERSION: str = "0.0.1"
+pub const MA_VERSION: str = "0.0.2"
 /// Creative tab path (`mysticalagriculture:creative_tab`).
 pub const MA_TAB_PATH: str = "creative_tab"
 
