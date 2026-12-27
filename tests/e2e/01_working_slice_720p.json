@@ -2765,6 +2765,13 @@
     },
     {
       "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
       "path": "/act",
       "body": {
         "type": "key",
@@ -2808,6 +2815,13 @@
         "button": 0,
         "action": "tap",
         "space": "gui"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
       }
     },
     {
@@ -3021,6 +3035,13 @@
     },
     {
       "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
       "path": "/act",
       "body": {
         "type": "key",
@@ -3068,6 +3089,13 @@
     },
     {
       "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
       "path": "/act",
       "body": {
         "type": "key",
@@ -3111,6 +3139,13 @@
         "button": 0,
         "action": "tap",
         "space": "gui"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
       }
     },
     {
@@ -3383,6 +3418,13 @@
     },
     {
       "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
       "path": "/act",
       "body": {
         "type": "key",
@@ -3430,6 +3472,13 @@
     },
     {
       "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
       "path": "/act",
       "body": {
         "type": "key",
@@ -3473,6 +3522,13 @@
         "button": 0,
         "action": "tap",
         "space": "gui"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
       }
     },
     {
@@ -3550,6 +3606,13 @@
         "button": 0,
         "action": "tap",
         "space": "gui"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
       }
     },
     {
@@ -3711,6 +3774,13 @@
     },
     {
       "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
       "path": "/act",
       "body": {
         "type": "key",
@@ -3758,6 +3828,13 @@
     },
     {
       "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
       "path": "/act",
       "body": {
         "type": "key",
@@ -3801,6 +3878,13 @@
         "button": 0,
         "action": "tap",
         "space": "gui"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
       }
     },
     {
