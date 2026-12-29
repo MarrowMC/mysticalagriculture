@@ -369,3 +369,35 @@ test "powered tick spends freshly generated energy and stops without resetting a
         assert stack_is_empty(finished.slots[0u64]) && finished.slots[2u64] == stack_new(ingot, 1u32, 0u32)
     }
 }
+
+test "harvester scans after the boundary and a starved extractor keeps only valid progress" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let .Some(lease) = hk_claim() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let h = MaNode.new(pos_key(0i32, 5i32, 64i32, 5i32), BE_HARVESTER, 2u8)
+        h.energy = 40i32
+        h.progress = 100i32
+        sl[0u64].world.nodes.push(h)
+        tick_machine(mut sl[0u64], 0u64, mut ProcessingTick.new())
+        let ready = sl[0u64].world.nodes[0u64]
+        assert ready.scan_index == -1i32 && ready.progress == 101i32 && ready.active
+        tick_machine(mut sl[0u64], 0u64, mut ProcessingTick.new())
+        let scanned = sl[0u64].world.nodes[0u64]
+        assert scanned.scan_index == 0i32 && scanned.progress == 1i32 && scanned.energy == 40i32
+        let n = MaNode.new(pos_key(0i32, 7i32, 64i32, 7i32), BE_SOUL_EXTRACTOR, 2u8)
+        n.progress = 47i32
+        n.slots[0u64] = stack_new(mc_hash("armadillo_scute"), 1u32, 0u32)
+        n.slots[2u64] = stack_new(sl[0u64].cat.h_soul_jar, 1u32, 0u32)
+        sl[0u64].world.nodes.push(n)
+        tick_machine(mut sl[0u64], 1u64, mut ProcessingTick.new())
+        assert sl[0u64].world.nodes[1u64].progress == 47i32
+        sl[0u64].world.nodes[1u64].slots[2u64] = stack_empty()
+        tick_machine(mut sl[0u64], 1u64, mut ProcessingTick.new())
+        assert sl[0u64].world.nodes[1u64].progress == 0i32
+    }
+}

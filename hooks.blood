@@ -360,7 +360,7 @@ pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     sl[0u64].server_tick += 1u64
     sl[0u64].c2s_this_tick = 0u32
 
-    // 0. Retry deferred default item components and persisted pending item drops.
+    // Retry deferred default item components and persisted pending item drops.
     if sl[0u64].default_comps_dirty && sl[0u64].server_tick >= sl[0u64].default_comps_next_tick {
         if hk_apply_default_components(sl[0u64].cfg) {
             sl[0u64].default_comps_dirty = false
@@ -373,7 +373,7 @@ pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     }
     hk_flush_pending_drops(mut sl[0u64])
 
-    // 1. Drain local queued C2S actions (validated identically to network C2S).
+    // Drain local queued C2S actions (validated identically to network C2S).
     if !sl[0u64].pending_c2s.is_empty() {
         let q = std.mem.replace<Vec<LocalAction>>(mut sl[0u64].pending_c2s, Vec.new<LocalAction>())
         let qi: u64 = 0u64
@@ -386,33 +386,7 @@ pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
         }
     }
 
-    // 3. Tick all loaded block entities + sync comparator signals.
-    let batch = ProcessingTick.new()
-    let i: u64 = 0u64
-    while i < sl[0u64].world.nodes.len() {
-        let nd: MaNode = sl[0u64].world.nodes[i]
-        let be_ready: bool = if nd.kind == BE_INFUSION_ALTAR || nd.kind == BE_AWAKENING_ALTAR {
-            sl[0u64].unmirrored_meta.is_empty()
-        } else {
-            !hk_node_has_unmirrored(sl[0u64], nd)
-        }
-        if be_ready && marrow.WorldRead.is_loaded(nd.pos.dim, nd.pos.x >> 4i32, nd.pos.z >> 4i32) {
-            if nd.kind == BE_INFUSION_ALTAR || nd.kind == BE_AWAKENING_ALTAR {
-                tick_altar(mut sl[0u64], i)
-            } else if be_is_powered(nd.kind) {
-                tick_machine(mut sl[0u64], i, mut batch)
-            }
-            let after: MaNode = sl[0u64].world.nodes[i]
-            let cl: u8 = node_comparator_level(sl[0u64].cat, after)
-            if cl != after.last_comp {
-                marrow.WorldWrite.comparator_set(after.pos.dim, after.pos.x, after.pos.y, after.pos.z, cl)
-                sl[0u64].world.nodes[i].last_comp = cl
-            }
-        }
-        i += 1u64
-    }
-
-    // 4. Tick Growth Accelerators.
+    tick_loaded_nodes(mut sl[0u64])
     tick_accelerators(mut sl[0u64])
 
     // One roster snapshot for settings, augments, set bonuses and active cans.

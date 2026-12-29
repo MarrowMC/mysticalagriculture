@@ -27,3 +27,93 @@ pub fn harvester_next_pos(pos: PosKey, facing: u8, range: i32, mut scan_index: i
         _ => pos_key(pos.dim, cx + lz, pos.y, cz + lx),   // east
     }
 }
+
+priv fn store_harvest(mut st: MaLiveState, mut n: MaNode, pos: PosKey, stack: MaStack, limit: u32) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let remaining = node_insert_range(st.cat, mut n, 1u64, 16u64, stack, limit, false)
+    if !stack_is_empty(remaining) { hk_drop_or_queue(mut st, pos, remaining) }
+}
+
+priv fn harvest_essence_crop(mut st: MaLiveState, mut n: MaNode, pos: PosKey, ci: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let soil = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y - 1i32, pos.z)
+    let farmland = cat_farmland_tier(st.cat, state_block_hash(soil))
+    let inferium = st.cat.crops[ci].id == "inferium"
+    let (essence, seeds, fertilizer) = roll_crop_drops(inferium, st.cat.crops[ci].tier_val, farmland, st.cfg,
+        rng_u32(mut st.rng, 10000u32), rng_u32(mut st.rng, 10000u32), rng_u32(mut st.rng, 10000u32))
+    let crop_drop = stack_new(st.cat.crops[ci].essence_hash, essence, 0u32)
+    store_harvest(mut st, mut n, pos, crop_drop, 64u32)
+    // One seed stays planted; only surplus seeds enter the machine.
+    if seeds > 1u32 {
+        let bonus = stack_new(st.cat.crops[ci].seed_hash, seeds - 1u32, 0u32)
+        store_harvest(mut st, mut n, pos, bonus, 64u32)
+    }
+    if fertilizer > 0u32 {
+        let extra = stack_new(st.cat.h_fert_essence, fertilizer, 0u32)
+        store_harvest(mut st, mut n, pos, extra, 64u32)
+    }
+    let _ = set_crop_age(st.cat, ci, pos, 0i32)
+}
+
+priv fn harvest_host_crop(mut st: MaLiveState, mut n: MaNode, pos: PosKey, sid: u32, seed: u64, replanted: u32) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let drops: [marrow.LootStack; 32] = [marrow.loot_stack_empty(); 32]
+    let count = marrow.WorldWrite.roll_block_loot(pos.dim, pos.x, pos.y, pos.z, sid, 0u32, 0u64, 0u32, 0u32, mut drops)
+    let reserved = false
+    let i = 0u64
+    while i < std.num.min(count.to_u64(), drops.len()) {
+        let drop = drops[i]
+        i += 1u64
+        if drop.item_hash == 0u64 || drop.count == 0u32 || drop.meta_id == META_ID_INVALID { continue }
+        let amount = drop.count
+        if !reserved && drop.item_hash == seed {
+            reserved = true
+            amount -= 1u32
+        }
+        if amount == 0u32 { continue }
+        let limit = item_max_stack_live(st.cat, drop.item_hash, drop.meta_id)
+        store_harvest(mut st, mut n, pos, stack_new(drop.item_hash, amount, drop.meta_id), limit)
+    }
+    marrow.WorldWrite.set_block(pos.dim, pos.x, pos.y, pos.z, replanted)
+}
+
+/// Empty cells are free. A crop that cannot be harvested costs 10 FE when available.
+priv fn scan_crop(mut st: MaLiveState, mut n: MaNode, pos: PosKey, cost: i32) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let sid = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z)
+    if cat_find_crop_by_block(st.cat, state_block_hash(sid)) is .Some(ci) {
+        if state_int_prop(sid, "age") >= 7i32 && n.energy >= cost {
+            harvest_essence_crop(mut st, mut n, pos, ci)
+            n.energy -= cost
+            return
+        }
+    } else {
+        let .Some(plant) = marrow.WorldRead.block_plant_info(sid) else { return }
+        if plant.kind != marrow.PLANT_CROP { return }
+        let seed = plant.clone_item_hash
+        if seed == 0u64 && marrow.WorldRead.block_meta(sid) is .Some(meta) {
+            seed = if meta.clone_item_hash != 0u64 { meta.clone_item_hash } else { meta.block_item_hash }
+        }
+        if seed != 0u64 && plant.is_mature && plant.replant_state_id != 0u32 && n.energy >= cost {
+            harvest_host_crop(mut st, mut n, pos, sid, seed, plant.replant_state_id)
+            n.energy -= cost
+            return
+        }
+    }
+    if n.energy >= 10i32 { n.energy -= 10i32 }
+}
+
+pub fn tick_harvester(mut st: MaLiveState, mut n: MaNode, rates: MachineRates) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    if marrow.WorldRead.redstone_get(n.pos.dim, n.pos.x, n.pos.y, n.pos.z) > 0u8 { return false }
+    // Unlike processors, the harvester scans only *after* the threshold and
+    // can start its next interval on the very same tick.
+    let due = n.progress > rates.ticks
+    if due {
+        let range = 1i32 + upgrade_added_range(rates.tier)
+        let index = n.scan_index
+        let pos = harvester_next_pos(n.pos, n.facing, range, mut index)
+        n.scan_index = index
+        scan_crop(mut st, mut n, pos, rates.cost)
+        n.progress = 0i32
+    }
+    if n.energy < rates.cost { return due }
+    n.progress += 1i32
+    n.active = true
+    true
+}

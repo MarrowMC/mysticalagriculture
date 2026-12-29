@@ -1,6 +1,6 @@
 namespace mysticalagriculture
 
-priv fn hk_sync_machine_state(n: MaNode) needs { marrow.WorldRead, marrow.WorldWrite } {
+priv fn sync_running_block(n: MaNode) needs { marrow.WorldRead, marrow.WorldWrite } {
     if !be_is_powered(n.kind) { return }
     let bp: str = be_block_path(n.kind)
     if bp.is_empty() { return }
@@ -12,150 +12,66 @@ priv fn hk_sync_machine_state(n: MaNode) needs { marrow.WorldRead, marrow.WorldW
     }
 }
 
-priv fn hk_has_redstone(pos: PosKey) -> bool needs { marrow.WorldRead } {
-    marrow.WorldRead.redstone_get(pos.dim, pos.x, pos.y, pos.z) > 0u8
+priv fn extractor_job(cat: MaCatalog, rb: MaRecipeBook, n: MaNode) -> Option<(SoulExtractionRecipe, SoulJarData, u32)> needs { marrow.WorldRead, marrow.Data } {
+    let input = n.slots[0u64]
+    let jar = n.slots[2u64]
+    if stack_is_empty(input) || jar.item_hash != cat.h_soul_jar || jar.count != 1u32 { return .None }
+    let .Some(recipe) = match_soul_extraction(cat, rb, input) else { return .None }
+    let souls = read_soul_jar(cat, jar.meta_id)
+    let required = cat.souls[recipe.soul_idx.to_u64()].req_milli
+    if souls.soul_idx != SOUL_NONE && souls.soul_idx != recipe.soul_idx { return .None }
+    if souls.milli >= required { return .None }
+    .Some((recipe, souls, required))
 }
 
-/// The server commits the node once, after refuelling and attempting one operation.
+priv fn tick_extractor(cat: MaCatalog, rb: MaRecipeBook, mut n: MaNode, rates: MachineRates) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let .Some((recipe, souls, required)) = extractor_job(cat, rb, n) else {
+        let reset = n.progress != 0i32
+        n.progress = 0i32
+        return reset
+    }
+    if n.energy < rates.cost { return false }
+    n.active = true
+    n.energy -= rates.cost
+    n.progress += 1i32
+    if n.progress < rates.ticks { return true }
+    let filled = souls
+    let _ = soul_jar_add(mut filled, recipe.soul_idx, required, recipe.souls_milli)
+    // Preserve paid progress and both inputs if the component write fails.
+    let .Some(meta) = try_write_soul_jar(cat, n.slots[2u64].meta_id, filled) else { return true }
+    let input = n.slots[0u64]
+    n.progress = 0i32
+    n.slots[2u64] = stack_new(cat.h_soul_jar, 1u32, meta)
+    n.slots[0u64] = stack_new(input.item_hash, input.count - 1u32, input.meta_id)
+    true
+}
+
+priv fn machine_work(mut st: MaLiveState, mut n: MaNode, rates: MachineRates, mut batch: ProcessingTick) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    if n.kind == BE_SPAWNER {
+        let rng = st.rng
+        let step = spawner_tick(st.cat, st.rb, mut n, rates.ticks, rates.cost, mut rng)
+        st.rng = rng
+        return step.changed
+    }
+    n.active = false
+    match n.kind {
+        BE_HARVESTER => tick_harvester(mut st, mut n, rates),
+        BE_SOUL_EXTRACTOR => tick_extractor(st.cat, st.rb, mut n, rates),
+        _ => process_items(mut batch, st.cat, st.rb, mut n, rates.ticks, rates.cost),
+    }
+}
+
+/// Commit the node once. Fuel changes must never short-circuit the work step.
 pub fn tick_machine(mut st: MaLiveState, ni: u64, mut batch: ProcessingTick) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
     let n = st.world.nodes[ni]
     let rates = node_machine_stats(st.cat, n)
-    let op_t = rates.ticks
-    let fu = rates.cost
-    let changed = refuel_machine(mut n, rates)
-    let was_run: bool = n.active
-    n.active = false
-
-    if n.kind == BE_FURNACE || n.kind == BE_REPROCESSOR || n.kind == BE_ORE_INFUSER {
-        if process_items(mut batch, st.cat, st.rb, mut n, op_t, fu) { changed = true }
-    } else if n.kind == BE_SOUL_EXTRACTOR {
-        let inp: MaStack = n.slots[0u64]
-        let jar: MaStack = n.slots[2u64]
-        let ok: bool = false
-        if !stack_is_empty(inp) && jar.item_hash == st.cat.h_soul_jar && jar.count == 1u32 {
-            if match_soul_extraction(st.cat, st.rb, inp) is .Some(r) {
-                let jd: SoulJarData = read_soul_jar(st.cat, jar.meta_id)
-                let req: u32 = st.cat.souls[r.soul_idx.to_u64()].req_milli
-                if (jd.soul_idx == SOUL_NONE || jd.soul_idx == r.soul_idx) && jd.milli < req {
-                    ok = true
-                    if n.energy >= fu {
-                        n.active = true
-                        n.energy -= fu
-                        n.progress += 1i32
-                        if n.progress >= op_t {
-                            let nd: SoulJarData = jd
-                            let _ = soul_jar_add(mut nd, r.soul_idx, req, r.souls_milli)
-                            if try_write_soul_jar(st.cat, jar.meta_id, nd) is .Some(nm) {
-                                n.progress = 0i32
-                                n.slots[2u64] = stack_new(st.cat.h_soul_jar, 1u32, nm)
-                                n.slots[0u64] = stack_new(inp.item_hash, inp.count - 1u32, inp.meta_id)
-                            }
-                        }
-                        changed = true
-                    }
-                }
-            }
-        }
-        if !ok && n.progress != 0i32 {
-            n.progress = 0i32
-            changed = true
-        }
-
-    } else if n.kind == BE_SPAWNER {
-        let rng = st.rng
-        let step = spawner_tick(st.cat, st.rb, mut n, op_t, fu, mut rng)
-        st.rng = rng
-        if step.changed { changed = true }
-    } else if n.kind == BE_HARVESTER {
-        let disabled: bool = hk_has_redstone(n.pos)
-        if !disabled && n.progress > op_t {
-            let tier: u8 = node_upgrade_tier(st.cat, n)
-            let range: i32 = 1i32 + upgrade_added_range(tier)
-            let si: i32 = n.scan_index
-            let tp: PosKey = harvester_next_pos(n.pos, n.facing, range, mut si)
-            n.scan_index = si
-            let sid: u32 = marrow.WorldRead.get_block(tp.dim, tp.x, tp.y, tp.z)
-            let bh: u64 = state_block_hash(sid)
-            if cat_find_crop_by_block(st.cat, bh) is .Some(ci) {
-                if state_int_prop(sid, "age") >= 7i32 && n.energy >= fu {
-                    let below_h: u64 = state_block_hash(marrow.WorldRead.get_block(tp.dim, tp.x, tp.y - 1i32, tp.z))
-                    let ft: u8 = cat_farmland_tier(st.cat, below_h)
-                    let is_inf: bool = st.cat.crops[ci].id == "inferium"
-                    let (ec, sc, fc) = roll_crop_drops(is_inf, st.cat.crops[ci].tier_val, ft, st.cfg, rng_u32(mut st.rng, 10000u32), rng_u32(mut st.rng, 10000u32), rng_u32(mut st.rng, 10000u32))
-                    // Keep 1 seed to replant; insert essence, bonus seed, and fertilized essence.
-                    let l1: MaStack = node_insert_range(st.cat, mut n, 1u64, 16u64, stack_new(st.cat.crops[ci].essence_hash, ec, 0u32), 64u32, false)
-                    if !stack_is_empty(l1) { hk_drop_or_queue(mut st, tp, l1) }
-                    if sc > 1u32 {
-                        let l2: MaStack = node_insert_range(st.cat, mut n, 1u64, 16u64, stack_new(st.cat.crops[ci].seed_hash, sc - 1u32, 0u32), 64u32, false)
-                        if !stack_is_empty(l2) { hk_drop_or_queue(mut st, tp, l2) }
-                    }
-                    if fc > 0u32 {
-                        let l3: MaStack = node_insert_range(st.cat, mut n, 1u64, 16u64, stack_new(st.cat.h_fert_essence, fc, 0u32), 64u32, false)
-                        if !stack_is_empty(l3) { hk_drop_or_queue(mut st, tp, l3) }
-                    }
-                    let _: bool = set_crop_age(st.cat, ci, tp, 0i32)
-                    n.energy -= fu
-                } else if n.energy >= 10i32 {
-                    n.energy -= 10i32
-                }
-            } else if marrow.WorldRead.block_plant_info(sid) is .Some(pi) {
-                if pi.kind == marrow.PLANT_CROP {
-                    let seed_h: u64 = if pi.clone_item_hash != 0u64 {
-                        pi.clone_item_hash
-                    } else {
-                        match marrow.WorldRead.block_meta(sid) {
-                            .Some(bm) => if bm.clone_item_hash != 0u64 { bm.clone_item_hash } else { bm.block_item_hash },
-                            .None => 0u64,
-                        }
-                    }
-                    if seed_h != 0u64 && pi.is_mature && pi.replant_state_id != 0u32 && n.energy >= fu {
-                        let drops: [marrow.LootStack; 32] = [marrow.loot_stack_empty(); 32]
-                        let dn: u32 = marrow.WorldWrite.roll_block_loot(tp.dim, tp.x, tp.y, tp.z, sid, 0u32, 0u64, 0u32, 0u32, mut drops)
-                        let dlim: u64 = if dn.to_u64() > 32u64 { 32u64 } else { dn.to_u64() }
-                        let took_seed: bool = false
-                        let di: u64 = 0u64
-                        while di < dlim {
-                            let ds: marrow.LootStack = drops[di]
-                            if ds.item_hash != 0u64 && ds.count > 0u32 && ds.meta_id != META_ID_INVALID {
-                                let cnt: u32 = if !took_seed && ds.item_hash == seed_h {
-                                    took_seed = true
-                                    ds.count - 1u32
-                                } else {
-                                    ds.count
-                                }
-                                if cnt > 0u32 {
-                                    let im: u32 = item_max_stack_live(st.cat, ds.item_hash, ds.meta_id)
-                                    let left: MaStack = node_insert_range(st.cat, mut n, 1u64, 16u64, stack_new(ds.item_hash, cnt, ds.meta_id), im, false)
-                                    if !stack_is_empty(left) { hk_drop_or_queue(mut st, tp, left) }
-                                }
-                            }
-                            di += 1u64
-                        }
-                        marrow.WorldWrite.set_block(tp.dim, tp.x, tp.y, tp.z, pi.replant_state_id)
-                        n.energy -= fu
-                    } else if n.energy >= 10i32 {
-                        n.energy -= 10i32
-                    }
-                }
-            }
-            n.progress = 0i32
-            changed = true
-        }
-        if !disabled && n.energy >= fu {
-            n.progress += 1i32
-            n.active = true
-            changed = true
-        }
-    }
-
-    if was_run != n.active {
-        hk_sync_machine_state(n)
-        changed = true
-    }
-    if changed {
-        st.world.nodes[ni] = n
-        hk_cache_node_metas(mut st, n)
-        st.dirty = true
-        if (st.server_tick % 20u64) == 0u64 { marrow.Save.mark_dirty() }
-    }
+    let running = n.active
+    let fueled = refuel_machine(mut n, rates)
+    let worked = machine_work(mut st, mut n, rates, mut batch)
+    if running != n.active { sync_running_block(n) }
+    else if !fueled && !worked { return }
+    st.world.nodes[ni] = n
+    hk_cache_node_metas(mut st, n)
+    st.dirty = true
+    if st.server_tick % 20u64 == 0u64 { marrow.Save.mark_dirty() }
 }
