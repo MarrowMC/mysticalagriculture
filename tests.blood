@@ -1,24 +1,85 @@
 namespace mysticalagriculture
 
-// Unit, property, conservation-fuzz, spoofed-C2S, corrupt-save, MCNT, and
-// `@budget(max_heap_allocs: 0)` tests for Mystical Agriculture.
+test "mcnt_view_exact_table_counts" {
+    let raw: Vec<u8> = build_content_defs()
+    let .Ok(v) = content.ContentPackView.open(raw.view_of()) else {
+        assert false
+        return
+    }
+    assert v.count(content.TBL_BLOCK) == MA_BLOCK_COUNT
+    assert v.count(content.TBL_ITEM) == MA_ITEM_COUNT
+    assert v.count(content.TBL_ENCHANTMENT) == MA_ENCHANT_COUNT
+    assert v.count(content.TBL_CREATIVE_TAB) == 1u32
+    assert content.find_index(raw.view_of(), content.TBL_BLOCK, ma_hash("infusion_altar")).is_some()
+    assert content.find_index(raw.view_of(), content.TBL_BLOCK, ma_hash("iron_crop")).is_some()
+    assert content.find_index(raw.view_of(), content.TBL_ITEM, ma_hash("flight_augment")).is_some()
+    assert content.find_index(raw.view_of(), content.TBL_ITEM, ma_hash("awakened_supremium_spear")).is_some()
 
-priv fn total_count_of(n: MaNode, pinv: [MaStack; 36], carried: MaStack, dropped: u32, h: u64, m: u32) -> u32 {
-    let sum: u32 = dropped
-    let sc: u64 = be_slot_count(n.kind)
-    let i: u64 = 0u64
-    while i < sc {
-        if n.slots[i].item_hash == h && n.slots[i].meta_id == m { sum += n.slots[i].count }
-        i += 1u64
+    // 6 Infused Farmland static BlockTintSource entries.
+    assert v.block_tint_count() == 6u32
+    let saw_inf_tint: bool = false
+    let saw_awk_tint: bool = false
+    let ti: u32 = 0u32
+    while ti < 6u32 {
+        let .Some(td) = v.block_tint_at(raw.view_of(), ti) else { assert false; return }
+        assert td.tint_kind == content.BLOCK_TINT_CONSTANT && td.tint_index == 0u8
+        if td.block_hash == ma_hash("inferium_farmland") && td.tint_argb == 0xFF748E00u32 { saw_inf_tint = true }
+        if td.block_hash == ma_hash("awakened_supremium_farmland") && td.tint_argb == 0xFFC47200u32 { saw_awk_tint = true }
+        ti += 1u32
     }
-    if n.upgrade.item_hash == h && n.upgrade.meta_id == m { sum += n.upgrade.count }
-    let j: u64 = 0u64
-    while j < 36u64 {
-        if pinv[j].item_hash == h && pinv[j].meta_id == m { sum += pinv[j].count }
-        j += 1u64
+    assert saw_inf_tint && saw_awk_tint
+
+    // 42 MIT2 v2 entries: (shovel, axe, hoe, bow, crossbow, shears, fishing_rod) x 6 tiers.
+    assert v.item_ext2_count() == 42u32
+    let saw_bow: bool = false
+    let saw_xbow: bool = false
+    let saw_rod: bool = false
+    let saw_shears: bool = false
+    let saw_axe: bool = false
+    let ei: u32 = 0u32
+    while ei < 42u32 {
+        let .Some(ed) = v.item_ext2_at(raw.view_of(), ei) else { assert false; return }
+        if ed.item_hash == ma_hash("awakened_supremium_bow") {
+            assert ed.item_base == content.ITEM_BASE_BOW && ed.draw_speed_mult == 2.10f32 && ed.bonus_damage == 4.0f32
+            saw_bow = true
+        } else if ed.item_hash == ma_hash("supremium_crossbow") {
+            assert ed.item_base == content.ITEM_BASE_CROSSBOW && (ed.flags & content.MIT2_FLAG_ALLOW_FIREWORKS) != 0u8
+            assert ed.draw_speed_mult == 1.80f32 && ed.bonus_damage == 3.0f32
+            saw_xbow = true
+        } else if ed.item_hash == ma_hash("inferium_fishing_rod") {
+            assert ed.item_base == content.ITEM_BASE_FISHING_ROD
+            saw_rod = true
+        } else if ed.item_hash == ma_hash("inferium_shears") {
+            assert ed.item_base == content.ITEM_BASE_SHEARS
+            saw_shears = true
+        } else if ed.item_hash == ma_hash("inferium_axe") {
+            assert ed.transformer_len > 0u32
+            saw_axe = true
+        }
+        ei += 1u32
     }
-    if carried.item_hash == h && carried.meta_id == m { sum += carried.count }
-    sum
+    assert saw_bow && saw_xbow && saw_rod && saw_shears && saw_axe
+
+    // BLK_CROP, BLK_EXPLOSION_IMMUNE, MBLX_SKIP_SAME_NEIGHBOR, and self craft_remainder.
+    let .Some(ic_i) = content.find_index(raw.view_of(), content.TBL_BLOCK, ma_hash("iron_crop")) else { assert false; return }
+    let .Some(ic_b) = content.block_at(raw.view_of(), ic_i) else { assert false; return }
+    assert (ic_b.flags & content.BLK_CROP) != 0u32
+    let wp_names: [str; 3] = ["witherproof_block", "witherproof_bricks", "witherproof_glass"]
+    let wi: u64 = 0u64
+    while wi < 3u64 {
+        let .Some(bi) = content.find_index(raw.view_of(), content.TBL_BLOCK, ma_hash(wp_names[wi])) else { assert false; return }
+        let .Some(bd) = content.block_at(raw.view_of(), bi) else { assert false; return }
+        assert (bd.flags & content.BLK_EXPLOSION_IMMUNE) != 0u32
+        wi += 1u64
+    }
+    let .Some(sg_ex) = content.find_block_extras_by_hash(raw.view_of(), ma_hash("soul_glass")) else { assert false; return }
+    assert (sg_ex.flags & content.MBLX_SKIP_SAME_NEIGHBOR) != 0u32
+    let .Some(wg_ex) = content.find_block_extras_by_hash(raw.view_of(), ma_hash("witherproof_glass")) else { assert false; return }
+    assert (wg_ex.flags & content.MBLX_SKIP_SAME_NEIGHBOR) != 0u32
+    let .Some(mc_i) = content.find_index(raw.view_of(), content.TBL_ITEM, ma_hash("master_infusion_crystal")) else { assert false; return }
+    let .Some(mc_ee) = v.item_extras(raw.view_of(), mc_i) else { assert false; return }
+    let mc_ex: content.ItemExtras = v.decode_item_extras(raw.view_of(), mc_ee)
+    assert mc_ex.craft_remainder == "mysticalagriculture:master_infusion_crystal"
 }
 
 test "catalog counts and recipe book completeness" {
@@ -56,675 +117,4 @@ test "MCNT content blob builds and validates exact 210 blocks and 593 items" {
     assert raw.len() > 1000u64
     let clot: Vec<u8> = build_mysticalagriculture_mcnt_clot()
     assert clot.len() > raw.len()
-}
-
-test "soul jar fixed-point conservation, fill stages, and codec" {
-    let d: SoulJarData = soul_jar_empty()
-    let left0: u32 = soul_jar_add(mut d, 0u8, 8000u32, 1500u32)
-    assert left0 == 0u32 && d.soul_idx == 0u8 && d.milli == 1500u32
-    // Wrong soul type is rejected with zero loss.
-    let left_wrong: u32 = soul_jar_add(mut d, 1u8, 8000u32, 1000u32)
-    assert left_wrong == 1000u32 && d.milli == 1500u32
-    // Overflow returns exact remainder.
-    let left1: u32 = soul_jar_add(mut d, 0u8, 8000u32, 10000u32)
-    assert left1 == 3500u32 && d.milli == 8000u32
-    assert soul_jar_fill_stage(0u32, 8000u32) == 0u32
-    assert soul_jar_fill_stage(100u32, 8000u32) == 1u32
-    assert soul_jar_fill_stage(8000u32, 8000u32) == 9u32
-    let enc: [u8; 8] = encode_soul_jar_bytes(d)
-    assert decode_soul_jar_bytes(enc) == d
-    // Corrupt soul index fails closed.
-    let bad: [u8; 8] = [99u8, 0u8, 0u8, 0u8, 10u8, 0u8, 0u8, 0u8]
-    assert decode_soul_jar_bytes(bad) == soul_jar_empty()
-    assert format_milli_souls(8000u32) == "8"
-    assert format_milli_souls(1500u32) == "1.5"
-    assert format_milli_souls(1250u32) == "1.25"
-}
-
-test "augment codec, compatibility, and duplicate-kind rejection" {
-    let cat: MaCatalog = MaCatalog.new()
-    let ad: AugmentData = AugmentData { slot0: 0u8, slot1: 50u8, off_h: -3i8, off_v: 4i8 }
-    let raw: [u8; 4] = encode_augment_bytes(ad)
-    assert decode_augment_bytes(raw) == ad
-    let bad: [u8; 4] = [200u8, 55u8, 0u8, 255u8]
-    assert decode_augment_bytes(bad) == augment_data_empty()
-
-    let .Some(sup_chest) = cat_find_tinkerable(cat, ma_hash("supremium_chestplate")) else {
-        assert false
-        return
-    }
-    let .Some(inf_chest) = cat_find_tinkerable(cat, ma_hash("inferium_chestplate")) else {
-        assert false
-        return
-    }
-    let .Some(awk_chest) = cat_find_tinkerable(cat, ma_hash("awakened_supremium_chestplate")) else {
-        assert false
-        return
-    }
-    let .Some(flight) = cat_find_augment(cat, ma_hash("flight_augment")) else {
-        assert false
-        return
-    }
-    let .Some(hb1) = cat_find_augment(cat, ma_hash("health_boost_i_augment")) else {
-        assert false
-        return
-    }
-    let .Some(hb2) = cat_find_augment(cat, ma_hash("health_boost_ii_augment")) else {
-        assert false
-        return
-    }
-    assert cat_can_apply_augment(cat, sup_chest, flight, AUG_SLOT_EMPTY)
-    assert !cat_can_apply_augment(cat, inf_chest, flight, AUG_SLOT_EMPTY)
-    assert awk_chest.slots == 2u8
-    assert cat_can_apply_augment(cat, awk_chest, hb1, flight)
-    assert !cat_can_apply_augment(cat, awk_chest, hb2, hb1)
-}
-
-test "XP Capsule uses rounded tenths only to choose the deposit branch" {
-    assert xp_to_take_from_player(0i32, 0.0f32) == 0i32
-    assert xp_to_take_from_player(0i32, 1.0f32 / 7.0f32) == 1i32
-    assert xp_to_take_from_player(10i32, 0.0f32) == 25i32
-    assert xp_to_take_from_player(10i32, 1.0f32 / 27.0f32) == 25i32
-    assert xp_to_take_from_player(10i32, 2.0f32 / 27.0f32) == 2i32
-    // Level 28 has a 102-point bar; just below 5% takes level 27's 97 XP.
-    assert xp_to_take_from_player(28i32, 0.04999f32) == 97i32
-    assert xp_to_take_from_player(28i32, 0.05f32) == 5i32
-    assert xp_to_give_to_player(10i32, 1.0f32 / 27.0f32) == 26i32
-}
-
-test "crystal tint, XP math, and upgrade multipliers" {
-    assert crystal_tint_rgb(0u32, 1000u32) == 0x00D9D9u32
-    assert crystal_tint_rgb(1000u32, 1000u32) == 0xD9D9D9u32
-    assert rgb_to_signed_argb(0xFFFFFFu32) == -1i32
-    assert rgb_to_signed_argb(0x000000u32) == -16777216i32
-    assert xp_needed_for_next_level(0i32) == 7i32
-    assert xp_needed_for_next_level(15i32) == 37i32
-    assert xp_needed_for_next_level(30i32) == 112i32
-    assert xp_capsule_fill_stage(0i32) == 0u32
-    assert xp_capsule_fill_stage(600i32) == 5u32
-    assert xp_capsule_fill_stage(1200i32) == 10u32
-    assert upgrade_op_time(200i32, 0u8) == 200i32
-    assert upgrade_op_time(200i32, 5u8) == 5i32
-    assert upgrade_op_time(200i32, 6u8) == 1i32
-    assert upgrade_fuel_usage(20i32, 6u8) == 1920i32
-    assert upgrade_fuel_cap(80000i32, 6u8) == 560000i32
-}
-
-test "crop drop math for inferium and resource crops" {
-    let cfg: MaConfig = MaConfig.default()
-    // Inferium on Supremium (tier 5) farmland drops 3 essence, 0 fertilized essence.
-    let (e5, s5, f5) = roll_crop_drops(true, 1u8, 5u8, cfg, 9999u32, 9999u32, 0u32)
-    assert e5 == 3u32 && s5 == 1u32 && f5 == 0u32
-    // Inferium on Awakened Supremium (tier 6) drops 3 or 4 essence.
-    let (e6a, _, _) = roll_crop_drops(true, 1u8, 6u8, cfg, 1000u32, 9999u32, 0u32)
-    let (e6b, _, _) = roll_crop_drops(true, 1u8, 6u8, cfg, 8000u32, 9999u32, 0u32)
-    assert e6a == 4u32 && e6b == 3u32
-    // Resource crop on effective farmland: 20% secondary essence + seed, 10% fertilized.
-    let (re, rs, rf) = roll_crop_drops(false, 3u8, 3u8, cfg, 1500u32, 1500u32, 500u32)
-    assert re == 2u32 && rs == 2u32 && rf == 1u32
-    // Plain vanilla farmland: 0% secondary.
-    let (ve, vs, vf) = roll_crop_drops(false, 3u8, 0u8, cfg, 0u32, 0u32, 9999u32)
-    assert ve == 1u32 && vs == 1u32 && vf == 0u32
-}
-
-test "save/load MAS1 round-trip with negative coords and corrupt-blob rejection" {
-    let w: MaWorld = MaWorld.new()
-    let i0: u64 = world_upsert_node(mut w, pos_key(-1i32, -42i32, 64i32, -99i32), BE_REPROCESSOR, 3u8)
-    w.nodes[i0].energy = 12345i32
-    w.nodes[i0].progress = 77i32
-    w.nodes[i0].active = true
-    w.nodes[i0].upgrade = stack_new(ma_hash("supremium_upgrade"), 1u32, 0u32)
-    w.nodes[i0].slots[0u64] = stack_new(ma_hash("iron_seeds"), 12u32, 0u32)
-    w.nodes[i0].slots[2u64] = stack_new(ma_hash("iron_essence"), 24u32, 0u32)
-    let i1: u64 = world_upsert_node(mut w, pos_key(0i32, 5i32, -10i32, 5i32), BE_ENCHANTER, 4u8)
-    w.nodes[i1].slots[0u64] = stack_new(mc_hash("quartz"), 320u32, 0u32)
-    world_upsert_accel(mut w, pos_key(0i32, -1i32, 60i32, -2i32), 4u8, 120u32)
-
-    let blob: Vec<u8> = world_encode(w)
-    let .Some(dec) = world_decode(blob.view_of()) else {
-        assert false
-        return
-    }
-    assert dec.nodes.len() == 2u64
-    assert dec.accels.len() == 1u64
-    assert dec.nodes[0u64].pos == pos_key(-1i32, -42i32, 64i32, -99i32)
-    assert dec.nodes[0u64].energy == 12345i32
-    assert dec.nodes[0u64].active
-    assert dec.nodes[0u64].upgrade.item_hash == ma_hash("supremium_upgrade")
-    assert dec.nodes[1u64].slots[0u64].count == 320u32
-    assert dec.accels[0u64].tier == 4u8 && dec.accels[0u64].cooldown == 120u32
-
-    // Every truncation fails closed.
-    let k: u64 = 0u64
-    while k < blob.len() {
-        assert world_decode(blob.view_of()[0u64..k]).is_none()
-        k += 1u64
-    }
-    // Bad magic, bad version, trailing byte fail closed.
-    let bad: Vec<u8> = blob.clone()
-    bad[0u64] = 0u8
-    assert world_decode(bad.view_of()).is_none()
-    let trail: Vec<u8> = blob.clone()
-    trail.push(0u8)
-    assert world_decode(trail.view_of()).is_none()
-}
-
-test "C2S codec round-trip and spoofed packet rejection" {
-    let buf: [u8; 64] = [0u8; 64]
-    let p1: MaC2s = .Click { screen_id: SCREEN_REPROCESSOR, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }
-    let n1: u64 = encode_c2s(p1, mut buf)
-    assert decode_c2s(buf[0u64..n1]) == .Some(p1)
-    let p2: MaC2s = .AoeOffset { dh: -1i8, dv: 1i8 }
-    let n2: u64 = encode_c2s(p2, mut buf)
-    assert decode_c2s(buf[0u64..n2]) == .Some(p2)
-    let p3: MaC2s = .SaveConfig { cfg: MaConfig.default() }
-    let n3: u64 = encode_c2s(p3, mut buf)
-    assert decode_c2s(buf[0u64..n3]) == .Some(p3)
-
-    // Spoofed: empty, unknown tag, bad hotbar slot, zero AOE delta, bad screen ID, bad config bps.
-    let empty: [u8; 0] = []
-    assert decode_c2s(empty).is_none()
-    assert decode_c2s([99u8]).is_none()
-    assert decode_c2s([C2S_AOE_OFFSET, 1u8, 1u8]).is_none()
-    assert decode_c2s([C2S_AOE_OFFSET, 5u8, 1u8]).is_none()
-    let bad_click: [u8; 9] = [C2S_CLICK, 0x3Fu8, 0x0Fu8, 0u8, 0u8, 0u8, 0u8, ACT_HOTBAR_SWAP, 9u8]
-    assert decode_c2s(bad_click).is_none()
-    let bad_cfg: [u8; 25] = [0u8; 25]
-    bad_cfg[0u64] = C2S_SAVE_CONFIG
-    wire.put_u32_le(mut bad_cfg, 1u64, 99999u32)
-    assert decode_c2s(bad_cfg).is_none()
-}
-
-test "config command permissions and bounds" {
-    let cfg: MaConfig = MaConfig.default()
-    let denied: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture set seedCraftingRecipes true", 0u8)
-    assert denied.matched && !denied.changed && !cfg.seed_crafting_recipes
-    let ok: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture set seedCraftingRecipes true", 2u8)
-    assert ok.matched && ok.changed && cfg.seed_crafting_recipes
-    let bad: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture set inferiumDropChance 2.5", 2u8)
-    assert bad.matched && !bad.changed
-    let ok2: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture set inferiumDropChance 0.75", 2u8)
-    assert ok2.changed && cfg.inferium_drop_bps == 7500u32
-    let rst: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture reset", 2u8)
-    assert rst.changed && cfg == MaConfig.default()
-}
-
-test "double click gathers matching components from real slots only" {
-    let cat = MaCatalog.new()
-    let n = MaNode.new(pos_key(0i32, 1i32, 64i32, 1i32), BE_HARVESTER, 2u8)
-    let pinv: [MaStack; 36] = [stack_empty(); 36]
-    let item = ma_hash("iron_essence")
-    let carried = stack_new(item, 1u32, 7u32)
-    n.slots[1u64] = stack_new(item, 40u32, 7u32)
-    n.slots[2u64] = stack_new(item, 15u32, 8u32)
-    pinv[0u64] = stack_new(item, 30u32, 7u32)
-    let ctx = ClickContext { carried_is_fuel: false, src_is_fuel: false, carried_max: 64u32, src_max: 64u32, creative: false }
-    let bad = apply_node_click(cat, mut n, mut pinv, mut carried, MenuClick { vslot: 99i32, act: ACT_PICKUP_MATCHING, arg: 0u8 }, ctx)
-    assert !bad.changed && carried.count == 1u32
-    let ok = apply_node_click(cat, mut n, mut pinv, mut carried, MenuClick { vslot: 1i32, act: ACT_PICKUP_MATCHING, arg: 0u8 }, ctx)
-    assert ok.changed && carried.count == 64u32 && pinv[0u64].count == 7u32
-    assert stack_is_empty(n.slots[1u64]) && n.slots[2u64].count == 15u32
-}
-
-test "randomized container click conservation fuzz (Reprocessor, Enchanter 512-cap, Harvester)" {
-    let cat: MaCatalog = MaCatalog.new()
-    let h_seed: u64 = ma_hash("iron_seeds")
-    let h_coal: u64 = mc_hash("coal")
-    let h_upg: u64 = ma_hash("tertium_upgrade")
-    let h_ess: u64 = ma_hash("iron_essence")
-    let kinds: [u8; 3] = [BE_REPROCESSOR, BE_ENCHANTER, BE_HARVESTER]
-    let ki: u64 = 0u64
-    while ki < 3u64 {
-        let n: MaNode = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), kinds[ki], 2u8)
-        let pinv: [MaStack; 36] = [stack_empty(); 36]
-        pinv[0u64] = stack_new(h_seed, 50u32, 0u32)
-        pinv[1u64] = stack_new(h_seed, 40u32, 0u32)
-        pinv[2u64] = stack_new(h_coal, 30u32, 0u32)
-        pinv[3u64] = stack_new(h_upg, 3u32, 0u32)
-        pinv[4u64] = stack_new(h_ess, 17u32, 7u32) // distinct meta_id preserved
-        let carried: MaStack = stack_empty()
-        let d_seed: u32 = 0u32
-        let d_coal: u32 = 0u32
-        let d_upg: u32 = 0u32
-        let d_ess: u32 = 0u32
-        let rng: prim.SplitMix64 = prim.SplitMix64.new(0xBEEF_0000u64 + ki)
-        let step: u32 = 0u32
-        while step < 400u32 {
-            let pick: u32 = rng_u32(mut rng, 42u32)
-            let vslot: i32 = if pick < 36u32 {
-                VSLOT_PLAYER_BASE + pick.to_i32()
-            } else if pick == 36u32 {
-                VSLOT_UPGRADE
-            } else {
-                (pick - 37u32).to_i32()
-            }
-            let act: u8 = (1u32 + rng_u32(mut rng, 9u32)).to_u8()
-            let arg: u8 = if act == ACT_HOTBAR_SWAP { rng_u32(mut rng, 9u32).to_u8() } else { rng_u32(mut rng, 2u32).to_u8() }
-            let cf: bool = carried.item_hash == h_coal
-            let sf: bool = if vslot >= VSLOT_PLAYER_BASE { pinv[(vslot - VSLOT_PLAYER_BASE).to_u64()].item_hash == h_coal } else { false }
-            let ctx = ClickContext { carried_is_fuel: cf, src_is_fuel: sf, carried_max: 64u32, src_max: 64u32, creative: false }
-            let out: ClickOutcome = apply_node_click(cat, mut n, mut pinv, mut carried, MenuClick { vslot, act, arg }, ctx)
-            if !stack_is_empty(out.dropped) {
-                if out.dropped.item_hash == h_seed { d_seed += out.dropped.count }
-                else if out.dropped.item_hash == h_coal { d_coal += out.dropped.count }
-                else if out.dropped.item_hash == h_upg { d_upg += out.dropped.count }
-                else if out.dropped.item_hash == h_ess && out.dropped.meta_id == 7u32 { d_ess += out.dropped.count }
-            }
-            assert total_count_of(n, pinv, carried, d_seed, h_seed, 0u32) == 90u32
-            assert total_count_of(n, pinv, carried, d_coal, h_coal, 0u32) == 30u32
-            assert total_count_of(n, pinv, carried, d_upg, h_upg, 0u32) == 3u32
-            assert total_count_of(n, pinv, carried, d_ess, h_ess, 7u32) == 17u32
-            step += 1u32
-        }
-        ki += 1u64
-    }
-}
-
-test "PortBus sided item and energy I/O plus fuel burning and lava bucket remainder" {
-    let cat: MaCatalog = MaCatalog.new()
-    let n: MaNode = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_REPROCESSOR, 2u8)
-    let h_seed: u64 = ma_hash("iron_seeds")
-    let h_lava: u64 = mc_hash("lava_bucket")
-    let h_bucket: u64 = mc_hash("bucket")
-    // UP inserts input, side inserts fuel, DOWN rejects insert.
-    assert node_port_insert_item(cat, mut n, 1u8, stack_new(h_seed, 10u32, 0u32), false, 64u32, false) == 10u32
-    assert node_port_insert_item(cat, mut n, 0u8, stack_new(h_seed, 5u32, 0u32), false, 64u32, false) == 0u32
-    assert node_port_insert_item(cat, mut n, 2u8, stack_new(h_lava, 1u32, 0u32), true, 1u32, false) == 1u32
-    assert node_step_fuel(mut n, machine_rates(BE_REPROCESSOR, 0u8), 20000i32, stack_new(h_bucket, 1u32, 0u32))
-    assert n.slots[1u64].item_hash == h_bucket && n.slots[1u64].count == 1u32
-    assert n.energy == 40i32 && n.fuel_left == 399960i32
-    // Energy insert respects capacity and simulate flag.
-    assert node_insert_energy(cat, mut n, 100000i64, true) == 79960i64
-    assert n.energy == 40i32
-    assert node_insert_energy(cat, mut n, 100000i64, false) == 79960i64
-    assert n.energy == 80000i32
-    // Output extraction only pulls slot 2, never slot 0.
-    assert node_port_extract_item(mut n, 0u8, 0u64, 0u32, 64u32, false) == 0u32
-    n.slots[2u64] = stack_new(ma_hash("iron_essence"), 8u32, 0u32)
-    assert node_port_extract_item(mut n, 0u8, 0u64, 0u32, 5u32, false) == 5u32
-    assert n.slots[2u64].count == 3u32
-    assert node_comparator_level(cat, n) >= 1u8
-}
-
-test "harvester scan covers exact 3x3 square in front of facing" {
-    let si: i32 = -1i32
-    let p: PosKey = pos_key(0i32, 10i32, 64i32, 10i32)
-    let first: PosKey = harvester_next_pos(p, 2u8, 1i32, mut si) // north -> center (10, 64, 8)
-    assert first == pos_key(0i32, 9i32, 64i32, 9i32)
-    let k: i32 = 1i32
-    while k < 9i32 {
-        let next = harvester_next_pos(p, 2u8, 1i32, mut si)
-        assert next == pos_key(0i32, 9i32 + k % 3i32, 64i32, 9i32 - k / 3i32)
-        k += 1i32
-    }
-    let wrap: PosKey = harvester_next_pos(p, 2u8, 1i32, mut si)
-    assert wrap == first
-}
-
-test "MAPD v1 pending drops round-trip, merge, and corruption rejection" {
-    let q: Vec<PendingDrop> = Vec.new<PendingDrop>()
-    let p1: PosKey = pos_key(-1i32, -120i32, 64i32, 42i32)
-    let p2: PosKey = pos_key(0i32, 5i32, -10i32, -3i32)
-    pending_drops_push(mut q, p1, stack_new(ma_hash("inferium_essence"), 40u32, 0u32))
-    pending_drops_push(mut q, p1, stack_new(ma_hash("inferium_essence"), 30u32, 0u32))
-    pending_drops_push(mut q, p2, stack_new(ma_hash("soul_jar"), 1u32, 7u32))
-    assert q.len() == 2u64
-    assert q[0u64].stack.count == 70u32
-
-    let raw: Vec<u8> = pending_drops_encode(q.view_of())
-    assert raw.len() == 20u64 + 64u64
-    let .Some(dec) = pending_drops_decode(raw.view_of()) else {
-        assert false
-        return
-    }
-    assert dec.len() == 2u64
-    assert dec[0u64] == q[0u64]
-    assert dec[1u64] == q[1u64]
-
-    // Empty blob round-trips cleanly.
-    let empty: Vec<PendingDrop> = Vec.new<PendingDrop>()
-    let eraw: Vec<u8> = pending_drops_encode(empty.view_of())
-    let .Some(edec) = pending_drops_decode(eraw.view_of()) else {
-        assert false
-        return
-    }
-    assert edec.is_empty()
-
-    // Truncation, flipped checksum, and flipped payload byte all fail closed.
-    assert pending_drops_decode(raw.view_of()[0u64..raw.len() - 1u64]).is_none()
-    let bad_crc: Vec<u8> = raw.clone()
-    let last: u64 = bad_crc.len() - 1u64
-    bad_crc[last] = bad_crc[last] ^ 1u8
-    assert pending_drops_decode(bad_crc.view_of()).is_none()
-    let bad_body: Vec<u8> = raw.clone()
-    bad_body[16u64] = bad_body[16u64] ^ 0x80u8
-    assert pending_drops_decode(bad_body.view_of()).is_none()
-}
-
-test "spawner display entity cycles every 2 seconds and fuel remainder preserves meta" {
-    let cat: MaCatalog = MaCatalog.new()
-    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
-    assert spawner_display_entity(rb, 0u64, 0u64) == 0u64
-    assert spawner_display_entity(rb, mc_hash("cobblestone"), 0u64) == 0u64
-    assert spawner_display_entity(rb, ma_hash("cow_essence"), 0u64) == mc_hash("cow")
-    let z0: u64 = spawner_display_entity(rb, ma_hash("zombie_essence"), 0u64)
-    let z1: u64 = spawner_display_entity(rb, ma_hash("zombie_essence"), 2_000_000_000u64)
-    let z3: u64 = spawner_display_entity(rb, ma_hash("zombie_essence"), 6_000_000_000u64)
-    assert z0 != 0u64 && z1 != 0u64 && z0 != z1 && z3 == z0
-
-    let n: MaNode = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_FURNACE, 2u8)
-    let h_fuel: u64 = content.id_hash("othermod", "super_cell")
-    let h_rem: u64 = content.id_hash("othermod", "empty_cell")
-    n.slots[1u64] = stack_new(h_fuel, 1u32, 3u32)
-    assert node_step_fuel(mut n, machine_rates(BE_FURNACE, 0u8), 200_000_000i32, stack_new(h_rem, 1u32, 9u32))
-    assert n.slots[1u64].item_hash == h_rem && n.slots[1u64].meta_id == 9u32
-    assert n.fuel_item_value == 1_000_000_000i32
-}
-
-priv fn t_make_tool_patch(damage: i32, ench_id: str, level: i32) -> Vec<u8> {
-    let p: component.ComponentPatch = component.ComponentPatch.new()
-    let dmg: Vec<u8> = component.encode_i32_payload(damage)
-    component.ComponentPatch.set_key(mut p, component.KEY_DAMAGE, dmg.view_of())
-    if !ench_id.is_empty() {
-        let es: Vec<component.EnchantmentEntry> = Vec.new<component.EnchantmentEntry>()
-        es.push(component.EnchantmentEntry { id: .Named(ench_id.clone()), level })
-        let ep: Vec<u8> = component.encode_enchantments_payload(es.view_of())
-        component.ComponentPatch.set_key(mut p, component.KEY_ENCHANTMENTS, ep.view_of())
-    }
-    component.encode_patch(p)
-}
-
-priv fn t_rechecksum(mut blob: Vec<u8>) {
-    let bl: u64 = blob.len() - 8u64
-    let d: u64 = std.hash.xxh64(blob.view_of()[0u64..bl], 0u64)
-    wire.put_u64_le(mut blob.view_of_mut(), bl, d)
-}
-
-priv fn t_seal_mas1_v2_raw_table(table: [u8]) -> Vec<u8> {
-    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64 + table.len())
-    b.push_u32_le(SAVE_MAGIC)
-    b.push_u16_le(SAVE_VERSION)
-    b.push_u16_le(0u16)
-    b.push_u32_le(0u32)
-    b.push_u32_le(0u32)
-    b.push_bytes(table)
-    let d: u64 = std.hash.xxh64(b.view_of(), 0u64)
-    b.push_u64_le(d)
-    std.bytes.Bytes.into_vec(move b)
-}
-
-priv fn t_seal_one_meta(mid: u32, raw: [u8]) -> Vec<u8> {
-    let tb: std.bytes.Bytes = std.bytes.Bytes.new()
-    tb.push_u32_le(1u32)
-    tb.push_u32_le(mid)
-    tb.push_u32_le(raw.len().to_u32())
-    tb.push_bytes(raw)
-    t_seal_mas1_v2_raw_table(tb.view_of())
-}
-
-priv fn t_seal_two_meta(m1: u32, r1: [u8], m2: u32, r2: [u8]) -> Vec<u8> {
-    let tb: std.bytes.Bytes = std.bytes.Bytes.new()
-    tb.push_u32_le(2u32)
-    tb.push_u32_le(m1)
-    tb.push_u32_le(r1.len().to_u32())
-    tb.push_bytes(r1)
-    tb.push_u32_le(m2)
-    tb.push_u32_le(r2.len().to_u32())
-    tb.push_bytes(r2)
-    t_seal_mas1_v2_raw_table(tb.view_of())
-}
-
-@budget(max_heap_allocs: 0)
-priv fn t_decode_world_zero_alloc_reject(src: [u8]) -> bool {
-    world_decode_with_meta(src).is_none()
-}
-
-@budget(max_heap_allocs: 0)
-priv fn t_decode_drops_zero_alloc_reject(src: [u8]) -> bool {
-    pending_drops_decode_with_meta(src).is_none()
-}
-
-test "MAS1 v2 and MAPD v2 MCP1 round-trip, v1 compat, META_ID_INVALID, and corrupt-blob rejection" {
-    let pa: Vec<u8> = t_make_tool_patch(1234i32, "minecraft:efficiency", 5i32)
-    let pb: Vec<u8> = t_make_tool_patch(99i32, "minecraft:fortune", 3i32)
-    assert is_persistable_mcp1(pa.view_of()) && is_persistable_mcp1(pb.view_of())
-
-    let w: MaWorld = MaWorld.new()
-    let i0: u64 = world_upsert_node(mut w, pos_key(-1i32, -7i32, 64i32, 11i32), BE_FURNACE, 3u8)
-    w.nodes[i0].upgrade = stack_new(ma_hash("supremium_upgrade"), 1u32, 9u32)
-    w.nodes[i0].slots[0u64] = stack_new(mc_hash("diamond_pickaxe"), 1u32, 2u32)
-    world_upsert_accel(mut w, pos_key(0i32, 1i32, 60i32, -2i32), 6u8, 40u32)
-
-    // Unsorted entries plus 0 and META_ID_INVALID sentinels: sentinels skipped, output sorted ascending.
-    let metas: Vec<MaMetaEntry> = Vec.new<MaMetaEntry>()
-    metas.push(MaMetaEntry { meta_id: 0u32, bytes: pa.clone() })
-    metas.push(MaMetaEntry { meta_id: 9u32, bytes: pb.clone() })
-    metas.push(MaMetaEntry { meta_id: META_ID_INVALID, bytes: pb.clone() })
-    metas.push(MaMetaEntry { meta_id: 2u32, bytes: pa.clone() })
-
-    let .Some(blob) = world_encode_v2(w, metas.view_of()) else {
-        assert false
-        return
-    }
-    // Captured from 361dc9f: changing both halves of a codec must not hide format drift.
-    assert std.hash.xxh64(blob.view_of(), 0u64) == 16084057043196765239u64
-    let .Some(dec) = world_decode_with_meta(blob.view_of()) else {
-        assert false
-        return
-    }
-    assert dec.version == SAVE_VERSION
-    assert dec.world.nodes.len() == 1u64 && dec.world.accels.len() == 1u64
-    assert dec.world.nodes[0u64].upgrade.meta_id == 9u32
-    assert dec.world.nodes[0u64].slots[0u64].meta_id == 2u32
-    assert dec.metas.len() == 2u64
-    assert dec.metas[0u64].meta_id == 2u32 && std.bytes.eq(dec.metas[0u64].bytes.view_of(), pa.view_of())
-    assert dec.metas[1u64].meta_id == 9u32 && std.bytes.eq(dec.metas[1u64].bytes.view_of(), pb.view_of())
-    assert world_decode(blob.view_of()).is_some()
-
-    // Legacy MAS1 v1 decodes with version 1 and empty meta table.
-    let v1: Vec<u8> = world_encode(w)
-    assert std.hash.xxh64(v1.view_of(), 0u64) == 8229000463485812018u64
-    let .Some(dv1) = world_decode_with_meta(v1.view_of()) else {
-        assert false
-        return
-    }
-    assert dv1.version == SAVE_VERSION_V1 && dv1.metas.is_empty()
-    assert dv1.world.nodes[0u64].slots[0u64].meta_id == 2u32
-
-    // Every prefix truncation, checksum flip, body flip, trailing byte, bad version, and bad flags fail closed.
-    let k: u64 = 0u64
-    while k < blob.len() {
-        assert world_decode_with_meta(blob.view_of()[0u64..k]).is_none()
-        k += 1u64
-    }
-    let bad_crc: Vec<u8> = blob.clone()
-    let last: u64 = bad_crc.len() - 1u64
-    bad_crc[last] = bad_crc[last] ^ 1u8
-    assert t_decode_world_zero_alloc_reject(bad_crc.view_of())
-    let bad_body: Vec<u8> = blob.clone()
-    bad_body[20u64] = bad_body[20u64] ^ 0x40u8
-    assert t_decode_world_zero_alloc_reject(bad_body.view_of())
-    let trail: Vec<u8> = blob.clone()
-    trail.push(0u8)
-    assert world_decode_with_meta(trail.view_of()).is_none()
-    let bad_ver: Vec<u8> = blob.clone()
-    wire.put_u16_le(mut bad_ver.view_of_mut(), 4u64, 3u16)
-    t_rechecksum(mut bad_ver)
-    assert t_decode_world_zero_alloc_reject(bad_ver.view_of())
-    let bad_flags: Vec<u8> = blob.clone()
-    wire.put_u16_le(mut bad_flags.view_of_mut(), 6u64, 1u16)
-    t_rechecksum(mut bad_flags)
-    assert t_decode_world_zero_alloc_reject(bad_flags.view_of())
-
-    // Re-checksummed corrupt meta tables fail closed (including zero-alloc rejection on inflated counts).
-    let infl: [u8; 4] = [0u8; 4]
-    wire.put_u32_le(mut infl, 0u64, MAX_SAVE_META_ENTRIES)
-    let infl_blob: Vec<u8> = t_seal_mas1_v2_raw_table(infl)
-    assert t_decode_world_zero_alloc_reject(infl_blob.view_of())
-    wire.put_u32_le(mut infl, 0u64, MAX_SAVE_META_ENTRIES + 1u32)
-    let over_cnt: Vec<u8> = t_seal_mas1_v2_raw_table(infl)
-    assert t_decode_world_zero_alloc_reject(over_cnt.view_of())
-
-    assert world_decode_with_meta(t_seal_one_meta(0u32, pa.view_of()).view_of()).is_none()
-    assert world_decode_with_meta(t_seal_one_meta(META_ID_INVALID, pa.view_of()).view_of()).is_none()
-    let emp_mcp1: Vec<u8> = component.empty_patch_bytes()
-    assert world_decode_with_meta(t_seal_one_meta(1u32, emp_mcp1.view_of()).view_of()).is_none()
-    let junk: Vec<u8> = Vec.filled<u8>(40u64, 0xAAu8)
-    assert world_decode_with_meta(t_seal_one_meta(1u32, junk.view_of()).view_of()).is_none()
-
-    // Duplicate and unsorted meta_ids in raw table.
-    assert world_decode_with_meta(t_seal_two_meta(5u32, pa.view_of(), 5u32, pb.view_of()).view_of()).is_none()
-    assert world_decode_with_meta(t_seal_two_meta(9u32, pa.view_of(), 5u32, pb.view_of()).view_of()).is_none()
-
-    // Trailing byte inside meta table (before valid checksum) and oversized entry byte_len.
-    let tb_trail: std.bytes.Bytes = std.bytes.Bytes.new()
-    tb_trail.push_u32_le(0u32)
-    tb_trail.push_byte(0u8)
-    assert world_decode_with_meta(t_seal_mas1_v2_raw_table(tb_trail.view_of()).view_of()).is_none()
-    let tb_big: std.bytes.Bytes = std.bytes.Bytes.new()
-    tb_big.push_u32_le(1u32)
-    tb_big.push_u32_le(1u32)
-    tb_big.push_u32_le((marrow.COMPONENT_MAX_PATCH_BYTES + 1u64).to_u32())
-    tb_big.push_bytes(pa.view_of())
-    assert world_decode_with_meta(t_seal_mas1_v2_raw_table(tb_big.view_of()).view_of()).is_none()
-
-    // Encoder rejects duplicate meta_id, invalid MCP1, raw META_ID_INVALID stack, and > MAX_SAVE_BYTES.
-    let dup_m: Vec<MaMetaEntry> = Vec.new<MaMetaEntry>()
-    dup_m.push(MaMetaEntry { meta_id: 3u32, bytes: pa.clone() })
-    dup_m.push(MaMetaEntry { meta_id: 3u32, bytes: pb.clone() })
-    assert world_encode_v2(w, dup_m.view_of()).is_none()
-    let bad_m: Vec<MaMetaEntry> = Vec.new<MaMetaEntry>()
-    bad_m.push(MaMetaEntry { meta_id: 3u32, bytes: junk.clone() })
-    assert world_encode_v2(w, bad_m.view_of()).is_none()
-    let w_inv: MaWorld = MaWorld.new()
-    let ii: u64 = world_upsert_node(mut w_inv, pos_key(0i32, 0i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
-    w_inv.nodes[ii].slots[0u64] = MaStack { item_hash: mc_hash("diamond"), count: 1u32, meta_id: META_ID_INVALID }
-    let no_m: [MaMetaEntry; 0] = []
-    assert world_encode_v2(w_inv, no_m).is_none()
-
-    let big_payload: Vec<u8> = Vec.filled<u8>(1_000_000u64, 0x5Au8)
-    let big_patch: Vec<u8> = mcp1_single("mysticalagriculture:test_big", big_payload.view_of())
-    assert is_persistable_mcp1(big_patch.view_of())
-    let over_m: Vec<MaMetaEntry> = Vec.new<MaMetaEntry>()
-    let bi: u32 = 1u32
-    while bi <= 9u32 {
-        over_m.push(MaMetaEntry { meta_id: bi, bytes: big_patch.clone() })
-        bi += 1u32
-    }
-    assert world_encode_v2(w, over_m.view_of()).is_none()
-    let no_q: [PendingDrop; 0] = []
-    assert pending_drops_encode_v2(no_q, over_m.view_of()).is_none()
-    let too_long: Vec<u8> = Vec.filled<u8>(MAX_SAVE_BYTES + 1u64, 0u8)
-    assert t_decode_world_zero_alloc_reject(too_long.view_of())
-    assert t_decode_drops_zero_alloc_reject(too_long.view_of())
-
-    // MAPD v2 round-trip, v1 compat, truncation, checksum flip, and invalid count/stack rejection.
-    let q: Vec<PendingDrop> = Vec.new<PendingDrop>()
-    pending_drops_push(mut q, pos_key(0i32, 2i32, 64i32, -3i32), stack_new(mc_hash("diamond_pickaxe"), 1u32, 2u32))
-    let .Some(pblob) = pending_drops_encode_v2(q.view_of(), metas.view_of()) else {
-        assert false
-        return
-    }
-    assert std.hash.xxh64(pblob.view_of(), 0u64) == 8569769232756031744u64
-    let .Some(pdec) = pending_drops_decode_with_meta(pblob.view_of()) else {
-        assert false
-        return
-    }
-    assert pdec.version == PENDING_DROPS_VERSION && pdec.drops.len() == 1u64 && pdec.metas.len() == 2u64
-    let pv1: Vec<u8> = pending_drops_encode(q.view_of())
-    assert std.hash.xxh64(pv1.view_of(), 0u64) == 3547895461392449493u64
-    let .Some(pdv1) = pending_drops_decode_with_meta(pv1.view_of()) else {
-        assert false
-        return
-    }
-    assert pdv1.version == PENDING_DROPS_VERSION_V1 && pdv1.metas.is_empty()
-    assert pending_drops_decode_with_meta(pblob.view_of()[0u64..(pblob.len() - 1u64)]).is_none()
-    let pbad: Vec<u8> = pblob.clone()
-    let plast: u64 = pbad.len() - 1u64
-    pbad[plast] = pbad[plast] ^ 1u8
-    assert t_decode_drops_zero_alloc_reject(pbad.view_of())
-    let pb_infl: std.bytes.Bytes = std.bytes.Bytes.new()
-    pb_infl.push_u32_le(PENDING_DROPS_MAGIC)
-    pb_infl.push_u16_le(PENDING_DROPS_VERSION)
-    pb_infl.push_u16_le(0u16)
-    pb_infl.push_u32_le(0u32)
-    pb_infl.push_u32_le(MAX_PENDING_DROPS)
-    let pd_d: u64 = std.hash.xxh64(pb_infl.view_of(), 0u64)
-    pb_infl.push_u64_le(pd_d)
-    assert t_decode_drops_zero_alloc_reject(pb_infl.view_of())
-    let q_inv: [PendingDrop; 1] = [PendingDrop {
-        pos: pos_key(0i32, 0i32, 64i32, 0i32),
-        stack: MaStack { item_hash: mc_hash("diamond"), count: 1u32, meta_id: META_ID_INVALID },
-    }]
-    assert pending_drops_encode_v2(q_inv, no_m).is_none()
-}
-
-test "MaMetaCache O(1) lifecycle, alloc_blood_meta_id wrap, and raw item_hash preservation" {
-    let pa: Vec<u8> = t_make_tool_patch(12i32, "", 0i32)
-    let pb: Vec<u8> = t_make_tool_patch(34i32, "minecraft:unbreaking", 3i32)
-    let emp: Vec<u8> = component.empty_patch_bytes()
-    let junk: [u8; 16] = [1u8; 16]
-
-    let c: MaMetaCache = MaMetaCache.new()
-    assert !MaMetaCache.put(mut c, 0u32, pa.view_of())
-    assert !MaMetaCache.put(mut c, META_ID_INVALID, pa.view_of())
-    assert !MaMetaCache.put(mut c, 1u32, emp.view_of())
-    assert !MaMetaCache.put(mut c, 1u32, junk)
-    assert c.live_bytes == 0u64 && c.entries.is_empty()
-
-    assert MaMetaCache.put(mut c, 1u32, pa.view_of())
-    assert c.live_bytes == pa.len()
-    // Same-bytes put is a no-op; overwrite updates live_bytes accurately.
-    assert MaMetaCache.put(mut c, 1u32, pa.view_of())
-    assert c.live_bytes == pa.len()
-    assert MaMetaCache.put(mut c, 1u32, pb.view_of())
-    assert c.live_bytes == pb.len()
-    assert MaMetaCache.put(mut c, 2u32, pa.view_of())
-    assert c.live_bytes == pa.len() + pb.len()
-    let keep: Set<u32> = Set.new<u32>()
-    let _: bool = keep.insert(2u32)
-    MaMetaCache.prune_to(mut c, keep)
-    assert !MaMetaCache.contains(c, 1u32) && MaMetaCache.contains(c, 2u32)
-    assert c.live_bytes == pa.len()
-    assert MaMetaCache.remove(mut c, 2u32)
-    assert !MaMetaCache.remove(mut c, 2u32)
-    assert !MaMetaCache.remove(mut c, 0u32)
-    assert !MaMetaCache.remove(mut c, META_ID_INVALID)
-    assert c.live_bytes == 0u64 && c.entries.is_empty()
-
-    // alloc_blood_meta_id wraps from BLOOD_META_ID_MAX (0xFFFF_FFFE) to BLOOD_META_ID_MIN (0x8000_0000).
-    let max_seed: u64 = component.BLOOD_META_ID_MODULUS - 1u64
-    let res: Set<u32> = Set.new<u32>()
-    let first: u32 = alloc_blood_meta_id(max_seed, res)
-    assert first == component.BLOOD_META_ID_MAX
-    let _: bool = res.insert(component.BLOOD_META_ID_MAX)
-    let wrapped: u32 = alloc_blood_meta_id(max_seed, res)
-    assert wrapped == component.BLOOD_META_ID_MIN
-    assert wrapped != META_ID_INVALID
-
-    // remap_stack_meta never mutates raw 64-bit xxh64 item_hash (even when low/high 32 bits match meta_id).
-    let remap: Map<u32, u32> = Map.new<u32, u32>()
-    remap.insert(1u32, 2u32)
-    remap.insert(2u32, 1u32)
-    remap.insert(3u32, META_ID_INVALID)
-    let seen: Set<u32> = Set.new<u32>()
-    let tricky_hash: u64 = (1u64 << 32u64) | 1u64
-    let s1: MaStack = remap_stack_meta(MaStack { item_hash: tricky_hash, count: 5u32, meta_id: 1u32 }, remap, mut seen)
-    assert s1.item_hash == tricky_hash && s1.count == 5u32 && s1.meta_id == 2u32
-    let s_inv: MaStack = remap_stack_meta(MaStack { item_hash: tricky_hash, count: 1u32, meta_id: META_ID_INVALID }, remap, mut seen)
-    assert s_inv.meta_id == META_ID_INVALID && !seen.contains(META_ID_INVALID)
-    let s_zero: MaStack = remap_stack_meta(MaStack { item_hash: tricky_hash, count: 1u32, meta_id: 0u32 }, remap, mut seen)
-    assert s_zero.meta_id == 0u32 && !seen.contains(0u32)
-    let s_bad_dst: MaStack = remap_stack_meta(MaStack { item_hash: tricky_hash, count: 1u32, meta_id: 3u32 }, remap, mut seen)
-    assert s_bad_dst.meta_id == 3u32
-
-    // Simultaneous 1 <-> 2 swap on MaWorld and PendingDrop.
-    let w: MaWorld = MaWorld.new()
-    let ni: u64 = world_upsert_node(mut w, pos_key(0i32, 0i32, 64i32, 0i32), BE_INFUSION_ALTAR, 2u8)
-    w.nodes[ni].slots[0u64] = stack_new(tricky_hash, 1u32, 1u32)
-    w.nodes[ni].slots[1u64] = stack_new(tricky_hash, 1u32, 2u32)
-    let ws: Set<u32> = Set.new<u32>()
-    assert world_remap_meta_ids(mut w, remap, mut ws)
-    assert w.nodes[ni].slots[0u64].meta_id == 2u32 && w.nodes[ni].slots[1u64].meta_id == 1u32
-    assert w.nodes[ni].slots[0u64].item_hash == tricky_hash
 }

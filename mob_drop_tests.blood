@@ -54,3 +54,63 @@ test "inferium drop candidate uses exact membership and preserves modded mobs" {
 
     assert inferium_drop_candidate(cat, full_hash("mymod:robot"))
 }
+
+test "inferium excludes armor stands but drops from a pig at 100 percent" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        marrow.Save.cfg_set("ma.inferiumDropChance", "1.0")
+        on_init()
+        on_world_load()
+        let victim: marrow.LivingDeathEvent = marrow.LivingDeathEvent {
+            kind: marrow.LIVING_DEATH_EV_DEATH, flags: 0u32, dim: 0i32, from_dim: 0i32,
+            player_id: 0u32, old_player_id: 0u32,
+            entity_id: live_entity_id(99u32), attacker_id: ai.ENTITY_NULL, direct_id: ai.ENTITY_NULL,
+            damage_type_hash: mc_hash("fall"), entity_type_hash: mc_hash("armor_stand"),
+            pos: marrow.Vec3d { x: 1.0, y: 64.0, z: 1.0 },
+        }
+        marrow.sim_set_living_death_event(sim, .Some(victim))
+        on_living_death()
+        assert marrow.sim_dropped_items_ex(sim).is_empty()
+        victim.entity_type_hash = mc_hash("pig")
+        marrow.sim_set_living_death_event(sim, .Some(victim))
+        on_living_death()
+        assert marrow.sim_dropped_items_ex(sim).len() == 1u64
+    }
+}
+
+test "simhost_soulium_dagger_siphon" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    let cat: MaCatalog = MaCatalog.new()
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(ma_hash("passive_soulium_dagger"), 1u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 1u16, stack_to_handle(stack_new(cat.h_soul_jar, 1u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 2u16, stack_to_handle(stack_new(cat.h_soul_jar, 1u32, 0u32)))
+        marrow.sim_set_living_death_event(sim, .Some(marrow.LivingDeathEvent {
+            kind: marrow.LIVING_DEATH_EV_DEATH, flags: 0u32, dim: 0i32, from_dim: 0i32,
+            player_id: 0u32, old_player_id: 0u32,
+            entity_id: live_entity_id(99u32), attacker_id: live_entity_id(1u32), direct_id: live_entity_id(1u32),
+            damage_type_hash: mc_hash("player_attack"), entity_type_hash: mc_hash("pig"),
+            pos: marrow.Vec3d { x: 1.0, y: 64.0, z: 1.0 },
+        }))
+        on_living_death()
+        let j1: SoulJarData = read_soul_jar(cat, stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 1u16)).meta_id)
+        let j2: SoulJarData = read_soul_jar(cat, stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 2u16)).meta_id)
+        assert j1.soul_idx == 0u8 && j1.milli == 1500u32
+        assert j2.soul_idx == SOUL_NONE && j2.milli == 0u32
+
+        let enchs: [marrow.ItemEnchantment; 64] = [marrow.ItemEnchantment { hash: 0u64, level: 1u32 }; 64]
+        let i: u64 = 0u64
+        while i < 63u64 { enchs[i].hash = i + 1u64; i += 1u64 }
+        enchs[63u64] = marrow.ItemEnchantment { hash: cat.h_ench_siphoner, level: 2u32 }
+        let details = marrow.sim_item_details_new(1u32, 0u32, 500u32, 0u64, 0u32, "Dagger", "", enchs, [], "", "", [])
+        marrow.sim_set_player_item_details(sim, 1u32, 0u16, move details)
+        assert enchantment_level(1u32, 0u16, cat.h_ench_siphoner) == 2u32
+        assert enchantment_level(1u32, 0u16, cat.h_ench_enlightenment) == 0u32
+    }
+}

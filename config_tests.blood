@@ -66,3 +66,17 @@ test "an authorized config edit reaches both connected players, not just the nex
     })
     assert recipients == 6u32
 }
+
+test "config command permissions and bounds" {
+    let cfg: MaConfig = MaConfig.default()
+    let denied: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture set seedCraftingRecipes true", 0u8)
+    assert denied.matched && !denied.changed && !cfg.seed_crafting_recipes
+    let ok: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture set seedCraftingRecipes true", 2u8)
+    assert ok.matched && ok.changed && cfg.seed_crafting_recipes
+    let bad: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture set inferiumDropChance 2.5", 2u8)
+    assert bad.matched && !bad.changed
+    let ok2: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture set inferiumDropChance 0.75", 2u8)
+    assert ok2.changed && cfg.inferium_drop_bps == 7500u32
+    let rst: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture reset", 2u8)
+    assert rst.changed && cfg == MaConfig.default()
+}

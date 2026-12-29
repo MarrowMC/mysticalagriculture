@@ -430,3 +430,44 @@ test "shift-click merges matching components before empty slots and does not spi
         assert inv[35u64] == stack_new(mc_hash("apple"), 64u32, 7u32)
     }
 }
+
+test "PortBus sided item and energy I/O plus fuel burning and lava bucket remainder" {
+    let cat: MaCatalog = MaCatalog.new()
+    let n: MaNode = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_REPROCESSOR, 2u8)
+    let h_seed: u64 = ma_hash("iron_seeds")
+    let h_lava: u64 = mc_hash("lava_bucket")
+    let h_bucket: u64 = mc_hash("bucket")
+    // UP inserts input, side inserts fuel, DOWN rejects insert.
+    assert node_port_insert_item(cat, mut n, 1u8, stack_new(h_seed, 10u32, 0u32), false, 64u32, false) == 10u32
+    assert node_port_insert_item(cat, mut n, 0u8, stack_new(h_seed, 5u32, 0u32), false, 64u32, false) == 0u32
+    assert node_port_insert_item(cat, mut n, 2u8, stack_new(h_lava, 1u32, 0u32), true, 1u32, false) == 1u32
+    assert node_step_fuel(mut n, machine_rates(BE_REPROCESSOR, 0u8), 20000i32, stack_new(h_bucket, 1u32, 0u32))
+    assert n.slots[1u64].item_hash == h_bucket && n.slots[1u64].count == 1u32
+    assert n.energy == 40i32 && n.fuel_left == 399960i32
+    // Energy insert respects capacity and simulate flag.
+    assert node_insert_energy(cat, mut n, 100000i64, true) == 79960i64
+    assert n.energy == 40i32
+    assert node_insert_energy(cat, mut n, 100000i64, false) == 79960i64
+    assert n.energy == 80000i32
+    // Output extraction only pulls slot 2, never slot 0.
+    assert node_port_extract_item(mut n, 0u8, 0u64, 0u32, 64u32, false) == 0u32
+    n.slots[2u64] = stack_new(ma_hash("iron_essence"), 8u32, 0u32)
+    assert node_port_extract_item(mut n, 0u8, 0u64, 0u32, 5u32, false) == 5u32
+    assert n.slots[2u64].count == 3u32
+    assert node_comparator_level(cat, n) >= 1u8
+}
+
+test "harvester scan covers exact 3x3 square in front of facing" {
+    let si: i32 = -1i32
+    let p: PosKey = pos_key(0i32, 10i32, 64i32, 10i32)
+    let first: PosKey = harvester_next_pos(p, 2u8, 1i32, mut si) // north -> center (10, 64, 8)
+    assert first == pos_key(0i32, 9i32, 64i32, 9i32)
+    let k: i32 = 1i32
+    while k < 9i32 {
+        let next = harvester_next_pos(p, 2u8, 1i32, mut si)
+        assert next == pos_key(0i32, 9i32 + k % 3i32, 64i32, 9i32 - k / 3i32)
+        k += 1i32
+    }
+    let wrap: PosKey = harvester_next_pos(p, 2u8, 1i32, mut si)
+    assert wrap == first
+}

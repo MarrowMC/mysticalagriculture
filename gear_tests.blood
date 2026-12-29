@@ -321,3 +321,171 @@ test "itm_18_armor_tiers_match_upstream_materials" {
     assert awk_h.armor_pts > inf_h.armor_pts
     assert awk_h.toughness > inf_h.toughness
 }
+
+test "sickle queues vertical plant breaks, respects vetoes and skips recursive area harvests" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let plant = mc_hash("short_grass")
+    marrow.sim_register_block_state(sim, 91u32, "minecraft:short_grass", true, 0u32, 0.0f32, [])
+    marrow.sim_register_block_state(sim, 92u32, "minecraft:stone", false, 0u32, 1.5f32, [])
+    marrow.sim_add_named_tag(sim, marrow.TAG_KIND_BLOCK, "mysticalagriculture:mineable/sickle", [plant])
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let sickle = stack_new(ma_hash("iron_sickle"), 1u32, 0u32)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(sickle))
+        marrow.WorldWrite.set_block(0i32, 4i32, 65i32, 4i32, 91u32)
+        marrow.WorldWrite.set_block(0i32, 5i32, 64i32, 4i32, 91u32)
+        marrow.WorldWrite.set_block(0i32, 3i32, 64i32, 4i32, 92u32)
+        let ev = marrow.event_context_empty()
+        ev.player_id = 1u32
+        ev.x = 4i32
+        ev.y = 64i32
+        ev.z = 4i32
+        ev.block_state_id = 91u32
+        ev.block_hash = plant
+        ev.flags = marrow.EV_FLAG_QUEUED
+        marrow.sim_set_event_context(sim, ev)
+        on_block_break()
+        assert marrow.sim_drain_player_break_blocks(sim) == 0u32
+        ev.flags = 0u32
+        marrow.sim_set_event_context(sim, ev)
+        on_block_break()
+        marrow.sim_set_player_break_block_veto(sim, 0i32, 5i32, 64i32, 4i32, true)
+        assert marrow.sim_drain_player_break_blocks(sim) == 1u32
+        let broken = marrow.sim_player_broken_blocks(sim)
+        assert broken.len() == 1u64 && broken[0u64].y == 65i32
+        assert marrow.WorldRead.get_block(0i32, 5i32, 64i32, 4i32) == 91u32
+        assert marrow.WorldRead.get_block(0i32, 3i32, 64i32, 4i32) == 92u32
+    }
+}
+
+test "simhost_tinkering_table_install_and_flight_augment" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let cat: MaCatalog = MaCatalog.new()
+    let h_tt: u64 = ma_hash("tinkering_table")
+    let h_chest: u64 = ma_hash("supremium_chestplate")
+    let h_flight: u64 = ma_hash("flight_augment")
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        st_place(sim, 1i32, 64i32, 0i32, h_tt)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_chest, 1u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 1u16, stack_to_handle(stack_new(h_flight, 1u32, 0u32)))
+        st_interact(sim, 1u32, 1i32, 64i32, 0i32, h_tt, false)
+
+        let buf: [u8; 16] = [0u8; 16]
+        let n1: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_TINKERING, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n1])
+        let n2: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_TINKERING, vslot: 201i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n2])
+        let n3: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_TINKERING, vslot: 0i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n3])
+        on_net_c2s()
+
+        let out_c: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        assert out_c.item_hash == h_chest && out_c.count == 1u32
+        assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 1u16))
+        let ad: AugmentData = read_augments(cat, out_c.meta_id)
+        assert ad.slot0 == (cat_find_augment(cat, h_flight) ?? 254u8)
+
+        assert marrow.WorldWrite.set_player_slot(1u32, SLOT_CHESTPLATE, stack_to_handle(out_c))
+        on_server_tick()
+        assert marrow.WorldWrite.set_player_slot(1u32, SLOT_CHESTPLATE, marrow.stack_handle_empty())
+        on_server_tick()
+    }
+}
+
+priv fn st_use_area(hoe: bool, sneak: bool, attached: bool) -> u32 {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let cat = MaCatalog.new()
+    let id = if hoe { ma_hash("supremium_hoe") } else { ma_hash("supremium_shovel") }
+    let aug = if hoe { ma_hash("tilling_aoe_iv_augment") } else { ma_hash("pathing_aoe_iv_augment") }
+    let .Some(idx) = cat_find_augment(cat, aug) else { assert false; return 0u32 }
+    marrow.sim_register_block_state(sim, 701u32, "minecraft:dirt", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, 702u32, "minecraft:farmland[moisture=0]", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, 703u32, "minecraft:dirt_path", false, 0u32, 0.5f32, [])
+    let changed: u32 = 0u32
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let ad = augment_data_empty()
+        ad.slot0 = idx
+        let meta = if attached { write_augments(0u32, ad) } else { 0u32 }
+        if attached { assert read_augments(cat, meta).slot0 == idx }
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(id, 1u32, meta)))
+        let ev = marrow.event_context_empty()
+        ev.player_id = 1u32
+        ev.item_hash = id
+        ev.meta_id = meta
+        ev.hook_id = 35u16
+        ev.x = 6i32
+        ev.y = 64i32
+        ev.z = 6i32
+        ev.face = 1u8
+        ev.flags = if sneak { EV_SNEAKING } else { 0u32 }
+        let i: i32 = 0i32
+        while i < 81i32 {
+            marrow.WorldWrite.set_block(0i32, 2i32 + i % 9i32, 64i32, 2i32 + i / 9i32, 701u32)
+            i += 1i32
+        }
+        marrow.sim_set_event_context(sim, ev)
+        on_item_action()
+        i = 0i32
+        while i < 81i32 {
+            let sid = marrow.WorldRead.get_block(0i32, 2i32 + i % 9i32, 64i32, 2i32 + i / 9i32)
+            if i != 40i32 && sid != 701u32 {
+                if hoe { assert sid == 702u32 } else { assert sid == 703u32 }
+                changed += 1u32
+            }
+            i += 1i32
+        }
+    }
+    changed
+}
+
+test "area_no_augment_preserves_neighbors" { assert st_use_area(true, false, false) == 0u32 }
+test "area_standing_hoe" { assert st_use_area(true, false, true) == 0u32 }
+test "area_crouching_hoe" { assert st_use_area(true, true, true) == 80u32 }
+test "area_standing_shovel" { assert st_use_area(false, false, true) == 0u32 }
+test "area_crouching_shovel" { assert st_use_area(false, true, true) == 80u32 }
+
+test "absorption last application belongs to player data and survives session removal" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    st_setup_player(sim, 2u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_entity_data_mod_id(sim, MA_NS)
+    let wi = marrow.world_info_empty()
+    wi.game_time = 9601i64
+    marrow.sim_set_world_info(sim, 0i32, wi)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        apply_absorption(1u32, 0u8)
+        assert absorb_last_tick(live_entity_id(1u32)) == 9601i64
+        assert absorb_last_tick(live_entity_id(2u32)) == 0i64
+        let ev = marrow.event_context_empty()
+        ev.player_id = 1u32
+        marrow.sim_set_event_context(sim, ev)
+        on_player_leave()
+        on_player_join()
+        wi.game_time = 19201i64
+        marrow.sim_set_world_info(sim, 0i32, wi)
+        apply_absorption(1u32, 0u8)
+        assert absorb_last_tick(live_entity_id(1u32)) == 9601i64
+        wi.game_time = 19202i64
+        marrow.sim_set_world_info(sim, 0i32, wi)
+        apply_absorption(1u32, 0u8)
+        assert absorb_last_tick(live_entity_id(1u32)) == 19202i64
+    }
+}

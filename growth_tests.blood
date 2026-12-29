@@ -90,3 +90,20 @@ test "watering can half-width and single area-level chance roll" {
     assert !watering_should_tick(0u32, 0u8)
     assert watering_should_tick(9999u32, 100u8)
 }
+
+test "crop drop math for inferium and resource crops" {
+    let cfg: MaConfig = MaConfig.default()
+    // Inferium on Supremium (tier 5) farmland drops 3 essence, 0 fertilized essence.
+    let (e5, s5, f5) = roll_crop_drops(true, 1u8, 5u8, cfg, 9999u32, 9999u32, 0u32)
+    assert e5 == 3u32 && s5 == 1u32 && f5 == 0u32
+    // Inferium on Awakened Supremium (tier 6) drops 3 or 4 essence.
+    let (e6a, _, _) = roll_crop_drops(true, 1u8, 6u8, cfg, 1000u32, 9999u32, 0u32)
+    let (e6b, _, _) = roll_crop_drops(true, 1u8, 6u8, cfg, 8000u32, 9999u32, 0u32)
+    assert e6a == 4u32 && e6b == 3u32
+    // Resource crop on effective farmland: 20% secondary essence + seed, 10% fertilized.
+    let (re, rs, rf) = roll_crop_drops(false, 3u8, 3u8, cfg, 1500u32, 1500u32, 500u32)
+    assert re == 2u32 && rs == 2u32 && rf == 1u32
+    // Plain vanilla farmland: 0% secondary.
+    let (ve, vs, vf) = roll_crop_drops(false, 3u8, 0u8, cfg, 0u32, 0u32, 9999u32)
+    assert ve == 1u32 && vs == 1u32 && vf == 0u32
+}

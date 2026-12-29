@@ -20,7 +20,7 @@
 | 6 · Essence Furnace | A powered furnace at progress 37 with a non-smeltable apple resets to zero, exactly like an empty slot. `processing.blood:90–96,124–131` merges these states. | `EssenceFurnaceTileEntity.java:197–235` keeps 37 for a nonempty invalid input but resets to zero for empty. Test replacing the input and starvation separately. |
 | 7 · XP Capsule | At level 10 with 1/27 progress, `components.blood:187–193` selects 1 XP for deposit; the Java formula selects 25. At 2/27 both select 2. Confirmed in live clients above. | `ExperienceCapsuleItem.java:73–90` rounds progress to tenths before choosing the previous-level branch. [ab3b340a](https://github.com/BlakeBr0/MysticalAgriculture/commit/ab3b340a) changed eligibility, not this rounding rule. The difference is how much XP moves, not the total. |
 
-The original pre-fix patch is no longer needed. `historical_tests.blood` runs all 17 cases as part of `marrow test .` with the SDK and database flags in the [build instructions](../README.md#build-test--verify). Current regression coverage lives in `sim_tests.blood`, `altar_tests.blood`, `machine_tests.blood`, `processing_tests.blood` and `spawner_tests.blood`.
+The original pre-fix patch is no longer needed. `historical_tests.blood` runs all 17 cases as part of `marrow test .` with the SDK and database flags in the [build instructions](../README.md#build-test--verify). Current regression coverage is grouped by domain; `sim_tests.blood` supplies the shared player and world fixtures for the session tests.
 
 ## Additional differences from source inspection
 
