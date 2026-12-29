@@ -2,10 +2,17 @@ namespace mysticalagriculture
 
 priv fn ring_matches(mut tag: RecipeTag, cat: MaCatalog, ing: IngSpec, stack: MaStack) -> bool needs { marrow.WorldRead, marrow.Data } {
     if ing.kind == ING_ITEM { return ing.hash == stack.item_hash && !stack_is_empty(stack) }
-    if ing.kind == ING_TAG && ing.hash != cat.h_tag_crystals {
-        return !stack_is_empty(stack) && matches_item_tag(mut tag, ing.hash, stack.item_hash)
+    if ing.kind == ING_TAG {
+        return !stack_is_empty(stack) && recipe_tag_matches(mut tag, cat, ing.hash, stack.item_hash)
     }
     ing_matches(cat, ing, stack)
+}
+
+// The caller has already rejected empty centers. Most recipes can be ruled
+// out by a single hash check before entering the material matcher.
+priv fn center_matches(mut tag: RecipeTag, cat: MaCatalog, input: IngSpec, center: MaStack) -> bool needs { marrow.WorldRead, marrow.Data } {
+    if input.kind == ING_ITEM { return input.hash == center.item_hash }
+    ring_matches(mut tag, cat, input, center)
 }
 
 // Each set bit is an available pedestal. Visit low bits first so overlaps
@@ -80,7 +87,7 @@ pub fn match_infusion(cat: MaCatalog, rb: MaRecipeBook, center: MaStack, ped_sta
         i += 1u64
         let recipe: view InfusionRecipe = rb.infusion[index]
         if recipe.count.to_u64() != count { continue }
-        if !ring_matches(mut tag, cat, recipe.input, center) { continue }
+        if !center_matches(mut tag, cat, recipe.input, center) { continue }
         if recipe.crop_idx != 255u8 {
             if !enabled_seed(cat, recipe) { continue }
             // Exact materials need no pre-scan: testing them is just a hash comparison.
@@ -124,7 +131,7 @@ pub fn match_awakening(
     let i = 0u64
     while i < rb.awakening.len() {
         let recipe: view AwakeningRecipe = rb.awakening[i]
-        if ring_matches(mut tag, cat, recipe.input, center) && match_pedestals(mut tag, cat, recipe.ings, peds, all_pedestals) {
+        if center_matches(mut tag, cat, recipe.input, center) && match_pedestals(mut tag, cat, recipe.ings, peds, all_pedestals) {
             if match_vessels(recipe, vessels) is .Some(mapping) { return .Some((i, mapping)) }
         }
         i += 1u64
@@ -151,7 +158,7 @@ pub fn seed_grid_result(cat: MaCatalog, rb: MaRecipeBook, grid: [marrow.StackHan
     while i < rb.infusion.len() {
         let recipe: view InfusionRecipe = rb.infusion[i]
         i += 1u64
-        if !enabled_seed(cat, recipe) || !ring_matches(mut tag, cat, recipe.input, center) { continue }
+        if !enabled_seed(cat, recipe) || !center_matches(mut tag, cat, recipe.input, center) { continue }
         let j = 0u64
         while j < order.len() {
             let slot = order[j]

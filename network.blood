@@ -147,6 +147,10 @@ pub fn on_net_s2c() needs { marrow.Core, marrow.Net, marrow.Ui } {
                     show_menu(mut sl[0u64], viewer)
                 }
             }
+        } else if tag == S2C_VESSEL_COLORS && !sl[0u64].has_local_server {
+            if decode_vessel_colors(sl[0u64].s2c_buf.view_of()[0u64..plen.to_u64()]) is .Some(colors) {
+                sl[0u64].cat.vessel_colors = colors
+            }
         } else if tag == S2C_CONFIG && plen == 25u32 {
             if config_decode(sl[0u64].s2c_buf.view_of()[1u64..25u64]) is .Some(c) {
                 sl[0u64].cfg = c

@@ -20,6 +20,7 @@ An **unofficial, clean-room Marrow port** of [Mystical Agriculture](https://gith
 ## Notes on Optional External Mods & Config
 
 - **External-mod rows (`n/a`):** Patchouli guidebook, CraftTweaker scripts, and Jade/TOP/JEI plugin adapters are excluded (see [`PARITY.md`](PARITY.md)). `EssenceStaffItem` is marked `Not Yet Implemented` upstream.
+- **Vessel colors:** Override `data/mysticalagriculture/mysticalagriculture/essence_vessel_colors.json` in a server datapack and use `/reload`. Supply an object mapping elemental essence IDs to RGB strings, e.g. `{"mysticalagriculture:air_essence":"#123456"}`. Omitted elements in a replacement file render white.
 - **World generation:** Reopen the world after changing generation toggles. Minecraft applies the biome modifiers to new terrain; existing chunks are not repopulated.
 - **`unbreakableSupremiumArmor`:** Toggling this option at runtime updates the default component map for newly created or reloaded `ItemStack`s; already-held in-memory stacks keep their prior prototype until reloaded (`MarrowMC/marrow#886`).
 
@@ -36,7 +37,7 @@ marrow fuse --compile . -o mysticalagriculture.clot --mc 26.4.1 --sdk <marrow-sd
 marrow fuzz --clot mysticalagriculture.clot --dll <marrow.dll> --seed 0x6D6172726F77 --runs 200 --steps 100 --fault-rate 0.05 --timeout-sec 300 --out-dir <fuzz-dir> --json
 ```
 
-Marrow `0.3.22` on Linux ARM64: 186 native tests (including 17 historical regression cases), 103,000 fuzz steps and 1,557 live single-player checks across four scenarios, including a relaunch. A dedicated server with one pre-refactor and one current client verified shared furnace access and cursor refunds on reconnect. See [the verification notes](PARITY.md#verification-and-open-comparisons) for scope and remaining differences.
+Marrow `0.3.22` on Linux ARM64: 190 native tests (including 17 historical regression cases), 103,000 fuzz steps and 1,557 live single-player checks across four scenarios, including a relaunch. A dedicated server with one pre-refactor and one current client verified shared furnace access and cursor refunds on reconnect. See [the verification notes](PARITY.md#verification-and-open-comparisons) for scope and remaining differences.
 
 ## License & Credits
 

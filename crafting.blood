@@ -19,7 +19,7 @@ priv fn craft_farmland(cat: MaCatalog, recipe: FarmlandTillSpec, slots: [marrow.
         if !stack_is_empty(stack) {
             if !dirt && stack.item_hash == cat.h_mc_dirt { dirt = true }
             else if !essence && stack.item_hash == recipe.essence_hash { essence = true }
-            else if hoe.is_none() && item_tag_matches(cat.h_tag_hoes, stack.item_hash) { hoe = .Some(i) }
+            else if hoe.is_none() && ing_matches(cat, ing_tag(cat.h_tag_hoes), stack) { hoe = .Some(i) }
             else { return }
         }
         i += 1u64

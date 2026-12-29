@@ -259,13 +259,13 @@ pub fn tier_prefix(idx: u8) -> str {
     }
 }
 
-/// Returns the 24-bit RGB color of an elemental essence inside an Essence Vessel, or `0`.
+/// Vessel colors may be black. Only the item identity determines eligibility.
 @budget(max_heap_allocs: 0)
 pub fn vessel_essence_color(cat: MaCatalog, item_hash: u64) -> u32 {
-    if item_hash == cat.h_air_ess { return 0xDAD64Du32 }
-    if item_hash == cat.h_earth_ess { return 0x54DA4Du32 }
-    if item_hash == cat.h_water_ess { return 0x4D7EDAu32 }
-    if item_hash == cat.h_fire_ess { return 0xDA4D4Du32 }
+    if item_hash == cat.h_air_ess { return cat.vessel_colors[0u64] }
+    if item_hash == cat.h_earth_ess { return cat.vessel_colors[1u64] }
+    if item_hash == cat.h_water_ess { return cat.vessel_colors[2u64] }
+    if item_hash == cat.h_fire_ess { return cat.vessel_colors[3u64] }
     0u32
 }
 

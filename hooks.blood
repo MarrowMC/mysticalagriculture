@@ -23,6 +23,7 @@ pub struct MaLiveState {
     pub cfg: MaConfig
     /// Precomputed item/block/crop/augment/soul catalog.
     pub cat: MaCatalog
+    pub datapack_revision: u64
     /// Precomputed recipe book.
     pub rb: MaRecipeBook
     /// Persistent world block entities and growth accelerators.
@@ -101,7 +102,7 @@ priv fn new_anchor() -> MaStateAnchor {
         has_local_server: false, load_failed: false, dirty: false,
         server_tick: 0u64, client_tick: 0u64,
         rng: prim.SplitMix64.new(0x4D59_5354_4147_5249u64),
-        cfg: MaConfig.default(), cat, rb, world: MaWorld.new(),
+        cfg: MaConfig.default(), cat, datapack_revision: 0u64, rb, world: MaWorld.new(),
         wg: WgStateCache.empty(), abilities: Vec.new<PlayerAbilityState>(),
         automation_ready: Map.new<u64, u64>(), rc: MaRenderCache.new(),
         display: MaDisplayClient.new(), display_sync: MaDisplaySync.new(),
@@ -138,6 +139,9 @@ priv fn reset_session_views(mut st: MaLiveState) {
     reset_client_menu(mut st)
     st.client_pid = 0u32
     st.has_local_server = false
+    st.datapack_revision = 0u64
+    st.cat.vessel_colors = DEFAULT_VESSEL_COLORS
+    st.cat.item_overrides.clear()
     st.pending_c2s.clear()
     st.cfg_ui = ConfigScreenUi.new()
     st.pending_cfg_open = 0u8
@@ -182,6 +186,7 @@ pub fn on_world_load() needs { marrow.Core, marrow.WorldWrite, marrow.Data, marr
     sl[0u64].automation_ready = Map.new<u64, u64>()
     sl[0u64].wg = WgStateCache.empty()
     MaRenderCache.reset_world_states(mut sl[0u64].rc)
+    let _ = refresh_datapacks(mut sl[0u64])
     sl[0u64].cfg = config_load()
     sl[0u64].config_sync_pending = false
     refresh_crop_availability(mut sl[0u64].cat)
@@ -203,7 +208,7 @@ pub fn on_world_save() needs { marrow.Core, marrow.WorldRead, marrow.Save } {
     save_if_dirty(mut sl[0u64], .WorldSave)
 }
 
-/// Player join hook (`HOOK_PLAYER_JOIN`): syncs config.
+/// Player join hook (`HOOK_PLAYER_JOIN`): syncs config and the current vessel palette.
 pub fn on_player_join() needs { marrow.Core, marrow.Net } {
     let ev: marrow.EventContext = marrow.Core.event_context()
     if ev.player_id == 0u32 { return }
@@ -212,6 +217,7 @@ pub fn on_player_join() needs { marrow.Core, marrow.Net } {
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     invalidate_creative_tab(mut sl[0u64])
     let _ = send_config(sl[0u64], ev.player_id)
+    send_vessel_colors(sl[0u64], ev.player_id)
 }
 
 /// Player leave hook (`HOOK_PLAYER_LEAVE`): refunds open-screen cursor and drops ability cache.
@@ -223,6 +229,7 @@ pub fn on_player_leave() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrit
     if ev.player_id == 0u32 || ev.player_id == sl[0u64].client_pid {
         reset_client_menu(mut sl[0u64])
         sl[0u64].display = MaDisplayClient.new()
+        if !sl[0u64].has_local_server { sl[0u64].cat.vessel_colors = DEFAULT_VESSEL_COLORS }
         sl[0u64].pending_c2s.clear()
     }
     display_sync_forget(mut sl[0u64].display_sync, ev.player_id)
@@ -249,6 +256,8 @@ pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     sl[0u64].server_tick += 1u64
     sl[0u64].c2s_this_tick = 0u32
 
+    let palette_changed = refresh_datapacks(mut sl[0u64])
+
     // Retry deferred default item components and persisted pending item drops.
     retry_default_components(mut sl[0u64])
     retry_component_mirror(mut sl[0u64])
@@ -266,6 +275,7 @@ pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     while pi < count {
         if pids[pi] != 0u32 {
             if sl[0u64].config_sync_pending { let _ = send_config(sl[0u64], pids[pi]) }
+            if palette_changed { send_vessel_colors(sl[0u64], pids[pi]) }
             tick_player_augments(mut sl[0u64], pids[pi])
         }
         pi += 1u64

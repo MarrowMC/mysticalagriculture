@@ -15,17 +15,25 @@
 ## Verification and open comparisons
 
 - The spawner matches Cucumber 9.0.7: `randInt(0, 49)` includes both endpoints. Index 49 gives offset (−3, +4), one column beyond the square, on 1 in 50 draws.
-- `marrow test`: 186/186 passed (including the 17 historical cases), no cached verdicts, skips or refusals. Blood lint and strict wiring passed; Marrow reported 10 English-name warnings for nine essence models and the unused guidebook model. All 593 item definitions have English names.
+- `marrow test`: 190/190 passed (including the 17 historical cases), no cached verdicts, skips or refusals. Blood lint and strict wiring passed; Marrow reported 10 English-name warnings for nine essence models and the unused guidebook model. All 593 item definitions have English names.
 - Release fuse and three fault profiles: 200 × 100 steps at 5%, 200 × 100 at 25%, 630 × 100 at 25%. No traps or violations; the last profile reaches 210/210 blocks. These checks do not compare two game clients.
-- Optimized build SHA-256: `9ce2c278e990378685d9c43ff0c6285f6b2aa6f21f1e149c1c3fd9e36f43c4f2`. All four strict Minecraft 26.4.1 scenarios passed sequentially with the runtime required: working slice 511/511 including relaunch, ultrawide 87/87, full scenario 875/875 and world generation 84/84. The upstream arena cleanup split added two steps. These are 1,557 checks, not an exhaustive equivalence proof. On an earlier build a concurrent run missed the furnace GUI; the cause is unconfirmed.
+- Optimized build SHA-256: `2935dd9f5aca8b84edecf3520b88d18266875d9f7d797b9a7ab07ab5eaa13101`. All four strict Minecraft 26.4.1 scenarios passed sequentially with the runtime required: working slice 511/511 including relaunch, ultrawide 87/87, full scenario 875/875 and world generation 84/84. The upstream arena cleanup split added two steps. These are 1,557 checks, not an exhaustive equivalence proof. On an earlier build a concurrent run missed the furnace GUI; the cause is unconfirmed.
 - Compatibility: `save_codec_tests.blood`, `menu_tests.blood` and `config_tests.blood` pin the byte fingerprints from `5d2ce7b` for both MAS1 and MAPD versions, the component-bearing menu and config, plus literal click and close packets. The optimized server loaded a pre-refactor world and served both the old (`5d2ce7b`) and new clients simultaneously. Both saw the same three iron; the old client disconnected with five gold on its cursor and rejoined with exactly five. After retrieval the server reported the original inventories. This is a local offline-profile test, not public-server authentication testing.
 - Parity checkpoint dedicated loopback retest: English and Traditional Chinese clients saw the same 3 iron in one furnace while only the second held 5 gold. After disconnecting and rejoining, that player had exactly 5 gold; the first retrieved the 3 iron. Server inventory queries confirmed the totals, and both clients reported one active mod and zero traps.
 - Previous archive (`6586b266…`), dedicated loopback retest after restart: English and German clients opened the same furnace. Both saw the three iron A inserted; only B saw five gold on the cursor. B disconnected while carrying it, then rejoined with exactly five gold and could still see the three iron. After A retrieved the iron, server queries confirmed both original inventories. Both clients reported one active mod and zero traps.
 - Earlier dedicated smoke test (archive `0cb95be4…`): a private loopback server and two separate 960×540 clients. Both opened different furnaces. A shift-clicked 3 raw iron while B held 5 raw gold on the cursor. B disconnected, rejoined with exactly 5 gold, and saw A's 3 iron in the shared furnace. A retrieved the iron; B inserted gold and both screens showed 5. B retrieved the gold. A placed and removed iron on a pedestal in view of B. Server inventory queries ended at 3 iron and 5 gold; both clients reported one active mod and zero traps. This was a local offline-profile test, not an authenticated public-server or latency test. Both clients and the server were stopped.
-- Remaining limits: exact whole-world layouts, custom tag overrides, fake-player classification, optional integrations, and resource-pack color reloads have not been proven equivalent. Remote display snapshots contain up to 48 tracked nearby public displays per viewer; large component patches may render as base items. The server remains authoritative. The 32-bit accelerator delay limit still applies.
+- Remaining limits: exact whole-world layouts, arbitrary tag graphs, external fake-player dispatch and optional integrations. Remote display snapshots contain up to 48 tracked nearby public displays per viewer; large component patches may render as base items. The server remains authoritative. The 32-bit accelerator delay limit still applies.
 
 - Live variant check: in a one-block-high glass enclosure all five slimes retained by the spawner were small (NBT Size 0). The taller control produced Sizes 0, 1 and 3. The host finalizes on synchronous spawn rather than before insertion, so failed clearance requires removing the mob. SimHost verifies no retained entity and no essence debit on failure. This does not establish identical spawn event ordering for other mods.
 - Locale check: the Tinkering Table, Fish Soul Jar and config screen ran in all 15 languages. The Traditional Chinese toggle changed from 開啟 to 關閉 in the live semantic tree. Key and placeholder checks cover 888 UI and display keys per locale, not a linguistic review of all translations. The custom screen font supplement covers shipped menu labels, not arbitrary resource-pack characters.
+
+### Datapack and automation comparisons
+
+See [Marrow upstream follow-ups](docs/MARROW_UPSTREAM.md) for host reproductions, source links and acceptance checks.
+
+- **Item tags:** On a dedicated 26.4.1 server, a higher-priority pack replaced `c:gems/diamond` with apple. Vanilla `execute if items` accepted apple and rejected diamond, but Marrow 0.3.22 returned both from `Data.tag_entries`: it unions the mounted MTAG and live tables. Before the fix the altar accepted both. After the fix it followed vanilla through enable, disable, re-enable and reload. The server reads layered item-tag replacements once per revision, with additions above the replacement, and intersects them with published item members. The same rule covers recipe inputs and tag outputs. Nested references use the host's published membership; this is not a general replacement for Minecraft's tag resolver. Block tags and conditional mod loaders are outside the comparison.
+- **Essence Vessels:** Upstream `EssenceVesselColorManager.java:31–60,77–92` uses a **server datapack**, not a client texture reload. With air set to `#123456`, water to black and earth omitted, both connected clients received those colors and white for earth. Disabling the pack restored defaults; re-enabling restored the custom palette. A separate 13-byte S2C message (tag 6) carries RGB for air, earth, water and fire. Older clients can ignore it. The live probe checked the received values; SimHost separately checked that black still emits a mesh. No pixel-perfect comparison is claimed.
+- **Watering:** Four synthetic filled-can uses on the live server returned PASS without entering the mod's item hook. A synthetic block placement succeeded in the same run. Marrow logged `HOOK_REENTRY_SKIPPED` for `HOOK_ITEM_ACTION`; `HostCoreRuntime.dispatchIfActive` skips nested native dispatch. The mod cannot classify an event it never receives. The synthetic cooldown and config tests exercise delivered events in SimHost, not live fake-player equivalence.
 
 ## Machine tick comparison
 
@@ -150,6 +158,27 @@ Same two-client probe and units as above, in before / after / after / before ord
 | Absorption I augment | 0.896 / 1.024 / 1.136 | 0.832 / 0.960 / 1.136 |
 | Diamond seeds in a crafting grid | 41.760 / 50.880 / 57.664 | 41.392 / 48.656 / 55.456 |
 
+### First-use latency investigation
+
+Four two-client runs of the cleanup build (control, probe, probe, control) repeated each diamond and wrong-essence batch immediately. With no prior tag query, the first 32 diamond matches took 453 and 324 µs. Inserting a single typed tag read just before that batch took 386 and 384 µs and left the batch at 48 µs both times. This moves the cost, not a net speedup. The host's `svc_data_tag_entries` synchronizes the vanilla MTAG snapshot on first access. No artificial warmup was added.
+
+Across 736 wrong-essence batches the median was 11.36 µs, p99 12.14 µs and maximum 25.10 µs. Six exceeded 18 µs, split between the first and repeated batches. Their paired calls were under 12 µs and all results agreed. The spikes did not reproduce consistently, and the timings do not identify their cause. These are 32-call batches, not server ticks.
+
+### Datapack build versus `2045267`
+
+The first override implementation made exact matches slower. Checking a nonempty center's exact item hash before calling the general matcher removed that regression. Final default-pack retest, before / after / after / before: 184 batches per version per case, **median / p95 / maximum in µs per 32 calls**. Every count and result ID agreed. The grid median rose by 0.448 µs and the unknown-material maximum by 0.272 µs per batch; this is not a claim of uniformly lower latency.
+
+| Scenario | Before | After |
+|---|---:|---:|
+| Stone seeds | 3.920 / 4.288 / 13.984 | 3.616 / 3.968 / 4.736 |
+| Diamond seeds | 52.272 / 62.176 / 424.688 | 51.328 / 54.944 / 421.392 |
+| Unknown material, valid essence | 55.504 / 56.352 / 68.912 | 55.456 / 56.096 / 69.184 |
+| Diamond with the wrong essence | 11.344 / 11.760 / 28.624 | 11.168 / 11.488 / 11.616 |
+| Absorption I augment | 0.912 / 1.024 / 1.168 | 0.800 / 0.944 / 1.152 |
+| Diamond seeds in a crafting grid | 41.536 / 42.400 / 55.088 | 41.984 / 42.560 / 52.848 |
+
+Snapshot building is separate from these timings. A diagnostic server with a replacement tag and a custom palette spent 9.428 ms building its initial snapshot, then 2.177, 3.834 and 2.113 ms on disable, re-enable and reload. Unchanged revisions do not rescan files. These four observations are not an upper bound for larger packs.
+
 ## World generation comparison
 
 - On seed `0x6D6172726F77`, compare saved Nether blocks by **coordinate and material** (Soulstone or Soulium Ore). Reference: NeoForge 26.1.2.71, MA 9.0.12 and Cucumber 9.0.7. The reference client crashed in OpenAL on exit after confirming all dimensions were saved. Comparisons use the persisted region files, not a clean Java exit. The port targets Minecraft 26.4.1, not a byte-identical world save.
@@ -173,6 +202,7 @@ The files share the `mysticalagriculture` namespace. Start with the owner of a d
 | Fuel, processing or automation | `machine_rules.blood`, `machines.blood`, `processing.blood`, `ports.blood` | Refuel before work. Keep host replies and the save notification local to a single `ProcessingTick`. Reprocessor recipes follow catalog order, not alphabetical order. Harvest and spawn rules live in `harvester.blood` and `spawner.blood`. |
 | Container interaction | `menus.blood`, `menu_clicks.blood`, `inventory.blood`, `quick_move.blood` | Stage the cursor and node until slot writes succeed. `slots.blood` owns capacity and merging. Enchanter preview and collection must use the same plan. |
 | Saves and recovery | `persistence.blood`, `save_codec.blood`, `metadata.blood`, `drops.blood` | A corrupt blob blocks writes. Normal saves and shutdown can backfill missing components only from tables written during this session. |
+| Datapack reloads | `datapacks.blood`, `vessel_colors.blood` | Publish tag replacements and colors together after the server revision stabilizes. Only colors go to remote clients. |
 | Transport and display | `network.blood`, `client_actions.blood`, `menu_wire.blood`, `display_sync.blood` | The transport supplies the player. A session serial guards actions. Only public display slots go to other viewers. |
 | Growth, harvest or crafting | `growth.blood`, `cultivation.blood`, `watering.blood`, `area_harvest.blood`, `recipes.blood`, `altar_recipes.blood`, `crafting.blood` | Keep ordered seed grids distinct from unordered altar matching. `altars.blood` resolves remainders before consuming inputs. Optional outputs must exist. |
 | Player, gear or loot | `block_events.blood`, `item_actions.blood`, `player_effects.blood`, `augment_effects.blood`, `mob_drops.blood` | Server state owns drops and effects. Preserve the component formats in `components.blood`. |

@@ -252,3 +252,66 @@ test "infusion matches sparse rings in physical order and consumes each occupied
     }
     assert checked == 255u64
 }
+
+test "a replacing datapack removes baked diamond members in both seed layouts" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let name = "c:gems/diamond"
+    let file = "c:tags/item/gems/diamond.json"
+    let diamond = mc_hash("diamond")
+    let apple = mc_hash("apple")
+    let gold = mc_hash("gold_ingot")
+    let essence = ma_hash("supremium_essence")
+    // Marrow publishes the union of the mounted and the live tag tables.
+    marrow.sim_add_named_tag(sim, marrow.TAG_KIND_ITEM, name, [diamond, apple, gold])
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, file, "{\"values\":[\"minecraft:diamond\"]}")
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, file, "{\"replace\":true,\"values\":[\"minecraft:apple\"]}")
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, file, "{\"values\":[{\"id\":\"minecraft:gold_ingot\",\"required\":false}]}")
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        marrow.Save.cfg_set("ma.seedCraftingRecipes", "true")
+        on_world_load()
+        assert seed_grid(sim, apple, essence, false) == ma_hash("diamond_seeds")
+        assert seed_grid(sim, gold, essence, false) == ma_hash("diamond_seeds")
+        assert seed_grid(sim, diamond, essence, false) == 0u64
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            let e = stack_new(essence, 1u32, 0u32)
+            let d = stack_new(diamond, 1u32, 0u32)
+            let a = stack_new(apple, 1u32, 0u32)
+            let base = stack_new(ma_hash("prosperity_seed_base"), 1u32, 0u32)
+            assert match_infusion(sl[0u64].cat, sl[0u64].rb, base, [d,e,d,e,d,e,d,e]).is_none()
+            assert match_infusion(sl[0u64].cat, sl[0u64].rb, base, [a,e,a,e,a,e,a,e]).is_some()
+        }
+        marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, file, "{\"replace\":true,\"values\":[]}")
+        marrow.sim_set_data_revision(sim, 2u64)
+        on_server_tick()
+        assert seed_grid(sim, apple, essence, false) == 0u64
+    }
+}
+
+test "replacement output tags honor nested items and never invent an absent provider" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let key = content.id_hash("c", "ores/tin")
+    let file = "c:tags/item/ores/tin.json"
+    let old = 1u64
+    let tin = content.id_hash("example", "tin_ore")
+    marrow.sim_add_named_tag(sim, marrow.TAG_KIND_ITEM, "c:ores/tin", [old, tin])
+    marrow.sim_add_named_tag(sim, marrow.TAG_KIND_ITEM, "example:tin", [tin])
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, file, "{\"values\":[]}")
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, file, "{\"replace\":true,\"values\":[\"#example:tin\",{\"id\":\"absent:tin\",\"required\":false}]}")
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let cat: view MaCatalog = sl[0u64].cat
+        assert first_tag_item(cat, key) == .Some(tin)
+        assert !ing_matches(cat, ing_tag(key), stack_new(old, 1u32, 0u32))
+        assert !ing_matches(cat, ing_tag(key), stack_new(content.id_hash("absent", "tin"), 1u32, 0u32))
+    }
+}

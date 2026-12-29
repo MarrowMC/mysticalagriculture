@@ -118,6 +118,8 @@ pub struct MaCatalog {
     pub h_water_ess: u64
     /// Fire essence hash.
     pub h_fire_ess: u64
+    pub vessel_colors: [u32; 4]
+    item_overrides: Vec<ItemTagOverride>
     /// Awakened Supremium armor set (boots, legs, chest, helm).
     pub h_awk_armor: [u64; 4]
     /// `mysticalagriculture:mystical_enlightenment` enchantment hash.
@@ -342,6 +344,8 @@ pub fn MaCatalog.new() -> MaCatalog {
         h_earth_ess: ma_hash("earth_essence"),
         h_water_ess: ma_hash("water_essence"),
         h_fire_ess: ma_hash("fire_essence"),
+        vessel_colors: DEFAULT_VESSEL_COLORS,
+        item_overrides: Vec.new<ItemTagOverride>(),
         h_awk_armor: [
             ma_hash("awakened_supremium_boots"),
             ma_hash("awakened_supremium_leggings"),

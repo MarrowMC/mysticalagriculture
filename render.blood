@@ -489,8 +489,8 @@ pub fn render_world_nodes(
                 } else if n.kind == BE_ESSENCE_VESSEL {
                     let s: MaStack = n.slots[0u64]
                     if !stack_is_empty(s) {
-                        let rgb: u32 = vessel_essence_color(cat, s.item_hash)
-                        if rgb != 0u32 {
+                        if cat_is_vessel_item(cat, s.item_hash) {
+                            let rgb = vessel_essence_color(cat, s.item_hash)
                             // Upstream: fill = amount / slotLimit, height = 0.4 * fill, box spans
                             // XZ 0.2..0.8, Y 0.75..0.75 + height. Sides clip the fill axis from
                             // `(16 - 11 * fill) / 16` to `1`; top/bottom keep the full sprite.
