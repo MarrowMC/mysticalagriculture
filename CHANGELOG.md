@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-29 v0.0.3 (prerelease)
+
+### Highlights
+
+- Improved 26.1 gameplay parity for crop growth, altar crafting, XP capsules and spawner placement. [#15](https://github.com/MarrowMC/mysticalagriculture/pull/15)
+- Reduced repeated farm and machine lookups. Server-owned menus reject stale clicks and refund cursor items on disconnect.
+- Layered item-tag replacements now affect recipe matching. Essence Vessel colors update for connected clients on server datapack reload.
+- Use matching client and server builds. Tested on Minecraft 26.4.1, Marrow 0.3.25 and Blood 0.0.26. The manifest requires Marrow `^0.3.22`.
+
+**Changes since the last published prerelease:** https://github.com/MarrowMC/mysticalagriculture/compare/v0.0.1...v0.0.3
+
 ## 2026-12-27 v0.0.2
 
 ### Highlights

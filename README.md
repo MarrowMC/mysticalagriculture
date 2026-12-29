@@ -1,10 +1,10 @@
 # Mystical Agriculture (Unofficial Marrow Port)
 
-An **unofficial, clean-room Marrow port** of [Mystical Agriculture](https://github.com/BlakeBr0/MysticalAgriculture) (`26.1.2-9.0.12`, MIT, by BlakeBr0 and contributors), written in Blood `0.0.25` for standalone Marrow on unmodified vanilla Minecraft `26.4.1`.
+An **unofficial, clean-room Marrow port** of [Mystical Agriculture](https://github.com/BlakeBr0/MysticalAgriculture) (`26.1.2-9.0.12`, MIT, by BlakeBr0 and contributors), written in Blood `0.0.26` for standalone Marrow on unmodified vanilla Minecraft `26.4.1`.
 
 > Not made by, endorsed by, or affiliated with BlakeBr0 or upstream contributors.
 >
-> **Development build:** `0.0.2` for Marrow `^0.3.22` (remote chunk tracking) and Blood `0.0.25`. Use the same build on the server and clients: menu actions now include a session number. See [parity and verification limits](PARITY.md).
+> **Prerelease v0.0.3** · Minecraft `26.4.1` · Marrow `^0.3.22` (tested on `0.3.25`) · Blood `0.0.26`. Install matching builds on the server and clients: menu actions include a session number. See [parity and verification limits](https://github.com/MarrowMC/mysticalagriculture/blob/v0.0.3/PARITY.md).
 
 ![Mystical Agriculture on standalone Marrow](docs/cover.webp)
 
@@ -19,14 +19,14 @@ An **unofficial, clean-room Marrow port** of [Mystical Agriculture](https://gith
 
 ## Notes on Optional External Mods & Config
 
-- **External-mod rows (`n/a`):** Patchouli guidebook, CraftTweaker scripts, and Jade/TOP/JEI plugin adapters are excluded (see [`PARITY.md`](PARITY.md)). `EssenceStaffItem` is marked `Not Yet Implemented` upstream.
+- **External-mod rows (`n/a`):** Patchouli guidebook, CraftTweaker scripts, and Jade/TOP/JEI plugin adapters are excluded (see [`PARITY.md`](https://github.com/MarrowMC/mysticalagriculture/blob/v0.0.3/PARITY.md)). `EssenceStaffItem` is marked `Not Yet Implemented` upstream.
 - **Vessel colors:** Override `data/mysticalagriculture/mysticalagriculture/essence_vessel_colors.json` in a server datapack and use `/reload`. Supply an object mapping elemental essence IDs to RGB strings, e.g. `{"mysticalagriculture:air_essence":"#123456"}`. Omitted elements in a replacement file render white.
 - **World generation:** Reopen the world after changing generation toggles. Minecraft applies the biome modifiers to new terrain; existing chunks are not repopulated.
 - **`unbreakableSupremiumArmor`:** Toggling this option at runtime updates the default component map for newly created or reloaded `ItemStack`s; already-held in-memory stacks keep their prior prototype until reloaded (`MarrowMC/marrow#886`).
 
 ## Working on the mod
 
-Start with [the module map](PARITY.md#where-parity-rules-live). The Blood files share one namespace. Keep registered callback names, saved bytes and packet layouts stable when moving logic.
+Start with [the module map](https://github.com/MarrowMC/mysticalagriculture/blob/v0.0.3/PARITY.md#where-parity-rules-live). The Blood files share one namespace. Keep registered callback names, saved bytes and packet layouts stable when moving logic.
 
 ## Build, Test & Verify
 
@@ -37,7 +37,7 @@ marrow fuse --compile . -o mysticalagriculture.clot --mc 26.4.1 --sdk <marrow-sd
 marrow fuzz --clot mysticalagriculture.clot --dll <marrow.dll> --seed 0x6D6172726F77 --runs 200 --steps 100 --fault-rate 0.05 --timeout-sec 300 --out-dir <fuzz-dir> --json
 ```
 
-Marrow `0.3.22` on Linux ARM64: 190 native tests (including 17 historical regression cases), 103,000 fuzz steps and 1,557 live single-player checks across four scenarios, including a relaunch. A dedicated server with one pre-refactor and one current client verified shared furnace access and cursor refunds on reconnect. See [the verification notes](PARITY.md#verification-and-open-comparisons) for scope and remaining differences.
+Marrow `0.3.25` on Linux ARM64: 190 native tests (including 17 historical regression cases), 103,000 fuzz steps and 1,557 live single-player checks across four scenarios, including a relaunch. Two clients on a dedicated server verified shared furnace access and cursor refunds on reconnect. See [the verification notes](https://github.com/MarrowMC/mysticalagriculture/blob/v0.0.3/PARITY.md#verification-and-open-comparisons) for scope and remaining differences.
 
 ## License & Credits
 
