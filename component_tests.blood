@@ -197,3 +197,33 @@ test "capsule deposits the previous level at one point and withdraws only its re
         assert total == 185i32
     }
 }
+
+priv layer NoModelData: marrow.WorldWrite needs { marrow.WorldWrite } {
+    fn component_intern_snbt(_base: u32, _kind: u8, _snbt: str) -> u32 { META_ID_INVALID }
+    ..
+}
+
+test "item progress survives missing model data but never claims a failed component merge" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let jar = SoulJarData { soul_idx: 0u8, milli: 4500u32 }
+    provide { marrow.SimHost(sim) } {
+        let base = write_watering_can(0u32, true, false)
+        assert meta_id_is_valid(base)
+        provide { NoModelData } {
+            let soul = write_soul_jar(cat, base, jar)
+            assert read_soul_jar(cat, soul).milli == 4500u32
+            let capsule = write_xp_capsule(base, 750i32)
+            assert read_xp_capsule(cat, capsule) == 750i32
+            let crystal = write_crystal_uses(base, 17u32, 100u32)
+            assert read_crystal_uses(cat, crystal) == 17u32
+            assert read_watering_can(cat, crystal) == (true, false)
+        }
+        provide { StNoMergeWorldWrite } {
+            assert try_write_soul_jar(cat, base, jar).is_none()
+            assert try_write_xp_capsule(base, 750i32).is_none()
+            assert write_crystal_uses(base, 17u32, 100u32) == base
+        }
+    }
+}

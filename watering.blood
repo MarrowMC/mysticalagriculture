@@ -17,7 +17,7 @@ priv fn water_as_player(mut st: MaLiveState, pid: u32, pos: PosKey, can: Waterin
 // The host's synthetic actor is not on the player roster. Only act on the held
 // stack from a server item-use event; never fill, toggle or write an absent slot.
 pub fn water_unmirrored(mut st: MaLiveState, ev: marrow.EventContext) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
-    if !st.cfg.fake_player_watering || ev.face > 5u8 || ev.meta_id == 0u32 || ev.meta_id == META_ID_INVALID { return }
+    if !st.cfg.fake_player_watering || ev.face > 5u8 || !meta_id_is_valid(ev.meta_id) { return }
     let .Some(can) = cat_find_watering_can(st.cat, ev.item_hash) else { return }
     if marrow.WorldRead.player_vitals(ev.player_id).is_some() { return }
     let players: [u32; 1024] = [0u32; 1024]

@@ -52,7 +52,6 @@ pub fn ing_matches(cat: MaCatalog, ing: IngSpec, s: MaStack) -> bool needs { mar
     if ing.kind == ING_EMPTY { return stack_is_empty(s) }
     if stack_is_empty(s) { return false }
     if ing.kind == ING_ITEM { return s.item_hash == ing.hash }
-    if ing.kind == ING_ITEM2 { return s.item_hash == ing.hash || s.item_hash == ing.alt_hash }
     if ing.kind == ING_TAG {
         if ing.hash == cat.h_tag_crystals {
             return s.item_hash == cat.h_crystal || s.item_hash == cat.h_master_crystal

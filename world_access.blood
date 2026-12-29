@@ -156,13 +156,6 @@ pub fn state_is_bonemealable(sid: u32) -> bool needs { marrow.WorldRead } {
     }
 }
 
-/// Returns `true` when `sid` is a `BonemealableBlock` or a tracked plant (sugar cane, cactus, nether wart).
-pub fn state_is_growable_plant(sid: u32) -> bool needs { marrow.WorldRead } {
-    if sid == 0u32 { return false }
-    if state_is_bonemealable(sid) { return true }
-    marrow.WorldRead.block_plant_info(sid).is_some()
-}
-
 /// Returns block hardness for `sid`.
 pub fn state_hardness(sid: u32) -> f32 needs { marrow.WorldRead } {
     let ss: [u32; 1] = [sid]

@@ -101,10 +101,8 @@ pub fn decode_c2s(src: [u8]) -> Option<MaC2s> {
         if act == ACT_NONE || act > ACT_PICKUP_MATCHING { return .None }
         if act == ACT_HOTBAR_SWAP && arg > 8u8 { return .None }
         if act == ACT_DROP && arg > 1u8 { return .None }
-        let ok_slot: bool = (vslot >= 0i32 && vslot < 16i32)
-            || vslot == VSLOT_UPGRADE
-            || vslot == VSLOT_ENCH_OUT
-            || (vslot >= VSLOT_PLAYER_BASE && vslot < VSLOT_PLAYER_BASE + 36i32)
+        let ok_slot = (vslot >= 0i32 && vslot.to_u64() < NODE_MAX_SLOTS)
+            || vslot == VSLOT_UPGRADE || vslot == VSLOT_ENCH_OUT || player_slot_index(vslot).is_some()
         if !ok_slot { return .None }
         return .Some(.Click { screen_id: sid, vslot, act, arg })
     }

@@ -36,13 +36,17 @@ pub fn roll_crop_drops(
     (ess, seeds, fert)
 }
 
+priv fn set_named_block(pos: PosKey, name: str) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(sid) = marrow.WorldRead.block_state_id(name) else { return false }
+    marrow.WorldWrite.set_block(pos.dim, pos.x, pos.y, pos.z, sid)
+    true
+}
+
 /// Sets a Mystical Agriculture crop's `age` (`0..=7`) at `pos`.
 pub fn set_crop_age(cat: MaCatalog, crop_idx: u64, pos: PosKey, age: i32) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
     let a: i32 = std.num.clamp(age, 0i32, 7i32)
     let name: str = "mysticalagriculture:${cat.crops[crop_idx].id}_crop[age=${a}]"
-    let .Some(sid) = marrow.WorldRead.block_state_id(name) else { return false }
-    marrow.WorldWrite.set_block(pos.dim, pos.x, pos.y, pos.z, sid)
-    true
+    set_named_block(pos, name)
 }
 
 /// Sets an infused farmland's `moisture` (`0..=7`) at `pos`.
@@ -53,9 +57,7 @@ pub fn set_farmland_moisture(tier: u8, pos: PosKey, moisture: i32) -> bool needs
     } else {
         "mysticalagriculture:${tier_prefix(tier)}_farmland[moisture=${m}]"
     }
-    let .Some(sid) = marrow.WorldRead.block_state_id(name) else { return false }
-    marrow.WorldWrite.set_block(pos.dim, pos.x, pos.y, pos.z, sid)
-    true
+    set_named_block(pos, name)
 }
 
 /// Returns `true` when `farmland_tier` (`1..=6`) is the effective farmland for crop tier
@@ -250,45 +252,30 @@ pub fn apply_ma_fertilizer(
         if age < 0i32 || age >= 7i32 { return false }
         if !crop_can_grow(cat, cfg, ci, pos) { return false }
         let next_age: i32 = if instant { 7i32 } else { std.num.min(7i32, age + rng_range(mut rng, 2i32, 5i32)) }
-        if set_crop_age(cat, ci, pos, next_age) {
-            let _: bool = marrow.WorldWrite.level_event(pos.dim, 1505u32, pos.x, pos.y, pos.z, 0u32)
-            return true
-        }
+        if !set_crop_age(cat, ci, pos, next_age) { return false }
+    } else if !fertilize_host_plant(sid, pos, instant) {
         return false
     }
-    // Vanilla and cross-mod CropBlock / SaplingBlock / BonemealableBlock via apply_bonemeal_ex.
+    let _ = marrow.WorldWrite.level_event(pos.dim, 1505u32, pos.x, pos.y, pos.z, 0u32)
+    true
+}
+
+priv fn fertilize_host_plant(sid: u32, pos: PosKey, instant: bool) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let flags = marrow.BONEMEAL_ALLOW_MARROW
     if instant {
-        let crop_flags: u32 = marrow.BONEMEAL_FORCE_SUCCESS | marrow.BONEMEAL_ALLOW_MARROW
-        if marrow.WorldRead.block_plant_info(sid) is .Some(pi) {
-            if pi.kind == marrow.PLANT_CROP {
-                // Upstream `MysticalFertilizerItem` sets a `CropBlock` straight to its max age.
-                if pi.is_mature || pi.max_age == 0u16 { return false }
-                let grew: bool = false
-                if state_crop_max_age(sid, pi.max_age) is .Some(nsid) {
-                    grew = marrow.WorldWrite.set_block_flags(pos.dim, pos.x, pos.y, pos.z, nsid, marrow.SET_BLOCK_UPDATE_CLIENTS)
+        flags = flags | marrow.BONEMEAL_FORCE_SUCCESS | marrow.BONEMEAL_GROW_TREE
+        if marrow.WorldRead.block_plant_info(sid) is .Some(plant) {
+            if plant.kind == marrow.PLANT_CROP {
+                if plant.is_mature || plant.max_age == 0u16 { return false }
+                // Mystical Fertilizer matures crops directly when the state is available.
+                if state_crop_max_age(sid, plant.max_age) is .Some(mature) {
+                    if marrow.WorldWrite.set_block_flags(pos.dim, pos.x, pos.y, pos.z, mature, marrow.SET_BLOCK_UPDATE_CLIENTS) { return true }
                 }
-                if !grew {
-                    grew = marrow.WorldWrite.apply_bonemeal_ex(pos.dim, pos.x, pos.y, pos.z, crop_flags)
-                }
-                if grew {
-                    let _: bool = marrow.WorldWrite.level_event(pos.dim, 1505u32, pos.x, pos.y, pos.z, 0u32)
-                    return true
-                }
-                return false
+                flags = marrow.BONEMEAL_ALLOW_MARROW | marrow.BONEMEAL_FORCE_SUCCESS
             }
         }
-        let tree_flags: u32 = marrow.BONEMEAL_FORCE_SUCCESS | marrow.BONEMEAL_GROW_TREE | marrow.BONEMEAL_ALLOW_MARROW
-        if marrow.WorldWrite.apply_bonemeal_ex(pos.dim, pos.x, pos.y, pos.z, tree_flags) {
-            let _: bool = marrow.WorldWrite.level_event(pos.dim, 1505u32, pos.x, pos.y, pos.z, 0u32)
-            return true
-        }
-        return false
     }
-    if marrow.WorldWrite.apply_bonemeal_ex(pos.dim, pos.x, pos.y, pos.z, marrow.BONEMEAL_ALLOW_MARROW) {
-        let _: bool = marrow.WorldWrite.level_event(pos.dim, 1505u32, pos.x, pos.y, pos.z, 0u32)
-        return true
-    }
-    false
+    marrow.WorldWrite.apply_bonemeal_ex(pos.dim, pos.x, pos.y, pos.z, flags)
 }
 
 /// Extended `.BlockEvent` hook: crop `randomTick`, vanilla-bonemeal veto on MA crops, farmland hydration.

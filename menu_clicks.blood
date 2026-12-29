@@ -53,14 +53,15 @@ pub fn handle_menu_click(mut st: MaLiveState, pid: u32, screen: u16, click: Menu
 
 priv fn click_context(cat: MaCatalog, menu: ServerMenu, n: MaNode, click: MenuClick, creative: bool) -> ClickContext needs { marrow.WorldRead } {
     let slot = click.vslot
-    let on_node = slot >= 0i32 && slot.to_u64() < be_slot_count(n.kind)
-    let on_player = slot >= VSLOT_PLAYER_BASE && slot < VSLOT_PLAYER_BASE + 36i32
+    let on_node = is_node_slot(n.kind, slot)
+    let player_slot = player_slot_index(slot)
+    let on_player = player_slot.is_some()
     let swap = click.act == ACT_HOTBAR_SWAP
     let transfer = click.act == ACT_PICKUP_ALL || click.act == ACT_PICKUP_HALF
         || click.act == ACT_PLACE_ALL || click.act == ACT_PLACE_ONE
     let source = if on_node {
         if swap && click.arg <= 8u8 { menu.pinv[click.arg.to_u64()] } else { n.slots[slot.to_u64()] }
-    } else if on_player { menu.pinv[(slot - VSLOT_PLAYER_BASE).to_u64()] } else { stack_empty() }
+    } else if player_slot is .Some(index) { menu.pinv[index] } else { stack_empty() }
     let cursor = menu.carried
     let fuel_slot = be_is_powered(n.kind) && slot == machine_fuel_slot(n.kind).to_i32()
     let route_to_machine = on_player && click.act == ACT_QUICK_MOVE && be_is_powered(n.kind)
@@ -95,7 +96,7 @@ priv fn transact_click(mut st: MaLiveState, mut menu: ServerMenu, ni: u64, click
     } else {
         let ctx = click_context(st.cat, menu, node, click, creative)
         let outcome = if click.act == ACT_QUICK_MOVE && be_is_powered(node.kind)
-            && click.vslot >= VSLOT_PLAYER_BASE && click.vslot < VSLOT_PLAYER_BASE + 36i32 {
+            && player_slot_index(click.vslot).is_some() {
             apply_machine_quick_move(st.cat, st.rb, mut node, mut menu.pinv, click.vslot, ctx)
         } else {
             apply_node_click(st.cat, mut node, mut menu.pinv, mut cursor, click, ctx)

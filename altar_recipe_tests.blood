@@ -216,3 +216,39 @@ test "a tag lookup retries interrupted transfers and finds items beyond the firs
         assert !matches_item_tag(mut tag, large, 97u64)
     }
 }
+
+test "infusion matches sparse rings in physical order and consumes each occupied slot once" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let book = build_recipe_book(cat.crops.view_of())
+    let base = stack_new(mc_hash("apple"), 1u32, 0u32)
+    book.infusion[0u64].input = ing_item(base.item_hash)
+    let checked = 0u64
+    provide { marrow.SimHost(sim) } {
+        let mask = 1u64
+        while mask < 256u64 {
+            let ring = [stack_empty(); 8]
+            let count = 0u64
+            let last = 0u64
+            let slot = 0u64
+            while slot < ring.len() {
+                if (mask & (1u64 << slot)) != 0u64 {
+                    let item = if count % 2u64 == 0u64 { mc_hash("stone") } else { mc_hash("dirt") }
+                    ring[slot] = stack_new(item, 2u32, 0u32)
+                    book.infusion[0u64].ings[count] = ing_item(item)
+                    last = slot
+                    count += 1u64
+                }
+                slot += 1u64
+            }
+            book.infusion[0u64].count = count.to_u8()
+            assert match_infusion(cat, book, base, ring) == .Some(0u64)
+            ring[last] = stack_new(mc_hash("sand"), 1u32, 0u32)
+            assert match_infusion(cat, book, base, ring).is_none()
+            checked += 1u64
+            mask += 1u64
+        }
+    }
+    assert checked == 255u64
+}

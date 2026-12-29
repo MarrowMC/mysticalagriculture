@@ -61,7 +61,7 @@ priv fn craft_shaped(cat: MaCatalog, recipe: ShapedCustomRecipe, slots: [marrow.
         if !ing_matches(cat, recipe.ings[i], stack_from_handle(slots[i])) { return }
         i += 1u64
     }
-    if recipe.mode != 0u8 {
+    if recipe.mode != COMBINE_CRYSTAL {
         let meta = transfer_components(cat, slots, recipe.transfer_slot.to_u64())
         let result = stack_new(recipe.result_hash, recipe.result_count, meta)
         let _ = marrow.WorldWrite.set_craft_output(stack_to_handle(result), [])

@@ -629,18 +629,14 @@ pub fn build_content_defs() -> Vec<u8> {
     )
 
     // 2 Enchantments (explicit 26.4.1 JSONs also in data/mysticalagriculture/enchantment/).
-    b.add_enchantment(MA_NS, "mystical_enlightenment", content.EnchantmentDef {
+    let enchantment = content.EnchantmentDef {
         id_hash: 0u64, name_off: 0u32, name_len: 0u32, min_level: 1u8, max_level: 5u8,
         weight: 10u16, min_cost_base: 1u16, min_cost_per_lvl: 11u16,
         max_cost_base: 21u16, max_cost_per_lvl: 11u16, anvil_cost: 1u16,
         target_mask: 1u16, flags: 0u32, exclusive_group: 0u32,
-    })
-    b.add_enchantment(MA_NS, "soul_siphoner", content.EnchantmentDef {
-        id_hash: 0u64, name_off: 0u32, name_len: 0u32, min_level: 1u8, max_level: 5u8,
-        weight: 10u16, min_cost_base: 1u16, min_cost_per_lvl: 11u16,
-        max_cost_base: 21u16, max_cost_per_lvl: 11u16, anvil_cost: 1u16,
-        target_mask: 1u16, flags: 0u32, exclusive_group: 0u32,
-    })
+    }
+    b.add_enchantment(MA_NS, "mystical_enlightenment", enchantment)
+    b.add_enchantment(MA_NS, "soul_siphoner", enchantment)
 
     b.finish()
 }

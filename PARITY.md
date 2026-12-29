@@ -15,9 +15,9 @@
 ## Verification and open comparisons
 
 - The spawner matches Cucumber 9.0.7: `randInt(0, 49)` includes both endpoints. Index 49 gives offset (−3, +4), one column beyond the square, on 1 in 50 draws.
-- `marrow test`: 182/182 passed (including the 17 historical cases), no cached verdicts, skips or refusals. Blood lint and strict wiring passed; Marrow reported 10 English-name warnings for nine essence models and the unused guidebook model. All 593 item definitions have English names.
+- `marrow test`: 186/186 passed (including the 17 historical cases), no cached verdicts, skips or refusals. Blood lint and strict wiring passed; Marrow reported 10 English-name warnings for nine essence models and the unused guidebook model. All 593 item definitions have English names.
 - Release fuse and three fault profiles: 200 × 100 steps at 5%, 200 × 100 at 25%, 630 × 100 at 25%. No traps or violations; the last profile reaches 210/210 blocks. These checks do not compare two game clients.
-- Optimized build SHA-256: `cc3bcf269e2f85bf291a580e8b835d271a00f0fd2e7cc95dc241ded05dd13965`. All four strict Minecraft 26.4.1 scenarios passed sequentially with the runtime required: working slice 511/511 including relaunch, ultrawide 87/87, full scenario 875/875 and world generation 84/84. The upstream arena cleanup split added two steps. These are 1,557 checks, not an exhaustive equivalence proof. On the previous build a concurrent run missed the furnace GUI; the cause is unconfirmed.
+- Optimized build SHA-256: `9ce2c278e990378685d9c43ff0c6285f6b2aa6f21f1e149c1c3fd9e36f43c4f2`. All four strict Minecraft 26.4.1 scenarios passed sequentially with the runtime required: working slice 511/511 including relaunch, ultrawide 87/87, full scenario 875/875 and world generation 84/84. The upstream arena cleanup split added two steps. These are 1,557 checks, not an exhaustive equivalence proof. On an earlier build a concurrent run missed the furnace GUI; the cause is unconfirmed.
 - Compatibility: `save_codec_tests.blood`, `menu_tests.blood` and `config_tests.blood` pin the byte fingerprints from `5d2ce7b` for both MAS1 and MAPD versions, the component-bearing menu and config, plus literal click and close packets. The optimized server loaded a pre-refactor world and served both the old (`5d2ce7b`) and new clients simultaneously. Both saw the same three iron; the old client disconnected with five gold on its cursor and rejoined with exactly five. After retrieval the server reported the original inventories. This is a local offline-profile test, not public-server authentication testing.
 - Parity checkpoint dedicated loopback retest: English and Traditional Chinese clients saw the same 3 iron in one furnace while only the second held 5 gold. After disconnecting and rejoining, that player had exactly 5 gold; the first retrieved the 3 iron. Server inventory queries confirmed the totals, and both clients reported one active mod and zero traps.
 - Previous archive (`6586b266…`), dedicated loopback retest after restart: English and German clients opened the same furnace. Both saw the three iron A inserted; only B saw five gold on the cursor. B disconnected while carrying it, then rejoined with exactly five gold and could still see the three iron. After A retrieved the iron, server queries confirmed both original inventories. Both clients reported one active mod and zero traps.
@@ -118,20 +118,37 @@ A separate SimHost comparison against the previous code checked exact amounts an
 
 ### Altar and seed matching
 
-The altar checks exact essence requirements before reading material tags. This only rejects impossible rings; the first free matching pedestal still wins, including when the material tag also contains the essence. Crafting grids check the declared edges before corners. Both paths use the current item registry, reusing one typed tag reply within a match, never across ticks. Failed reads are not cached.
+Infusion now tracks occupied pedestals with one bit per slot instead of copying stacks into a compact array. Matching takes the lowest available matching slot in recipe order, even when a material tag contains the essence. Exact items compare directly. Seeds that start with a tag still check for enough essence before querying the registry. A typed tag reply lives only for the current search; failed reads are not cached. Crafting grids check declared edges before corners.
 
-Temporary probes ran the matchers on a dedicated 26.4.1 server with two clients and live tags, before/after/after/before against `2fb8fdd`. Each entry is **µs per batch of 32 calls**, 184 batches per scenario per version, not whole-server tick time. All corresponding batch counts and result IDs agreed. Plain stone and first-recipe augment checks cost slightly more; tag-heavy and invalid recipes benefited most.
+The previous matcher made stone seeds and the first augment slower by doing extra work even for exact items. The first bitmask build (`06cf5c5a…`, before the recipe table cleanup) was faster on all six workloads at the median, p95 and observed maximum in this comparison. The maximum is not a latency bound. Diamond infusion peaked in the first measured batch in all six runs. That bitmask build took 446.097 µs at worst, versus at most 66.289 µs in later batches.
 
-| Scenario | Median before | Median after | p95 before | p95 after |
-|---|---:|---:|---:|---:|
-| Stone seeds | 8.13 | 9.04 | 8.45 | 13.12 |
-| Diamond seeds | 2598.54 | 54.67 | 2749.88 | 73.50 |
-| Unknown material, valid essence | 10133.33 | 63.76 | 10181.65 | 75.50 |
-| Diamond with the wrong essence | 9904.37 | 14.61 | 9936.18 | 16.00 |
-| Absorption I augment | 1.23 | 1.66 | 1.46 | 1.84 |
-| Diamond seeds in a crafting grid | 566.59 | 44.26 | 569.55 | 47.19 |
+Dedicated 26.4.1 server, two clients, live tags. Order: original, previous, bitmask, bitmask, previous, original. Each cell is **median / p95 / maximum in µs per 32 calls**, 184 batches per scenario per version, not tick time. Every batch returned the same match count and result ID across versions.
 
-A separate SimHost comparison against the old matchers covered 3,072 infusion cases, 2,160 seed grids and 912 awakening cases. It checked every compiled recipe, rotated and incomplete rings, and all 24 vessel permutations with both sufficient and insufficient essence. All 6,144 results agreed, including vessel slot mappings.
+| Scenario | Original (`2fb8fdd`) | Previous (`da8b594`) | Bitmask |
+|---|---:|---:|---:|
+| Stone seeds | 8.112 / 8.480 / 22.144 | 9.232 / 10.400 / 25.728 | 4.016 / 4.512 / 4.656 |
+| Diamond seeds | 2603.975 / 2865.737 / 3005.241 | 55.936 / 66.048 / 451.714 | 52.480 / 54.688 / 446.097 |
+| Unknown material, valid essence | 10149.004 / 10349.521 / 10673.501 | 64.417 / 65.761 / 78.832 | 56.896 / 57.568 / 67.648 |
+| Diamond with the wrong essence | 9911.211 / 10019.980 / 10431.389 | 15.617 / 16.000 / 29.648 | 11.888 / 12.000 / 12.096 |
+| Absorption I augment | 1.376 / 1.696 / 1.808 | 1.728 / 1.936 / 2.176 | 0.960 / 1.216 / 1.472 |
+| Diamond seeds in a crafting grid | 567.394 / 570.434 / 595.218 | 44.416 / 44.929 / 59.008 | 42.240 / 42.768 / 50.400 |
+
+A separate SimHost comparison against the original matchers covered 3,072 infusion cases, 2,160 seed grids and 912 awakening cases. It checked every compiled recipe, rotated and incomplete rings, and all 24 vessel permutations with both sufficient and insufficient essence. All 6,144 results agreed, including vessel slot mappings. The native suite also checks all 255 nonempty pedestal layouts with both matching and mismatched items.
+
+### Recipe table cleanup
+
+Recipe builders now describe the repeated grids, pedestal layouts and weighted spawn pools once. A temporary Blood comparison rebuilt the previous literal tables alongside the new builders. All 621 entries across ten tables (including spawn weights) agreed in order and every retained field. Removed fields were unused inside the mod: alternate-item predicates had no producer, altar IDs had no reader, and enchantment compatibility comes from the live registry. The custom crafting and farmland recipe IDs are still required and checked. The 6,144 matcher comparisons above also passed after cleanup.
+
+Same two-client probe and units as above, in before / after / after / before order (184 batches per version per case). All counts and results agreed. All six medians fell; tail timings were mixed. Diamond infusion peaked on the first batch in every run. The largest wrong-essence batch occurred after warm-up. These observations do not establish a change in whole-tick latency.
+
+| Scenario | Before cleanup (median / p95 / max) | After cleanup (median / p95 / max) |
+|---|---:|---:|
+| Stone seeds | 4.032 / 4.272 / 4.528 | 3.776 / 3.968 / 4.288 |
+| Diamond seeds | 52.336 / 60.960 / 439.569 | 50.992 / 59.056 / 441.729 |
+| Unknown material, valid essence | 56.912 / 57.872 / 135.232 | 55.328 / 63.041 / 70.289 |
+| Diamond with the wrong essence | 11.872 / 12.064 / 25.888 | 11.312 / 11.712 / 27.184 |
+| Absorption I augment | 0.896 / 1.024 / 1.136 | 0.832 / 0.960 / 1.136 |
+| Diamond seeds in a crafting grid | 41.760 / 50.880 / 57.664 | 41.392 / 48.656 / 55.456 |
 
 ## World generation comparison
 

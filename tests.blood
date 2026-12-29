@@ -112,6 +112,25 @@ test "catalog counts and recipe book completeness" {
     assert rb.spawn_pool.len() == 30u64
 }
 
+test "gear recipe IDs and transfer rules follow the original registry order" {
+    let cat = MaCatalog.new()
+    let book = build_recipe_book(cat.crops.view_of())
+    let gear = book.shaped_custom.view_of()
+    // The first gear tier in the registry is Imperium, not Inferium.
+    assert gear[8u64].id_hash == ma_hash("gear/imperium_axe")
+    assert gear[8u64].ings[4u64] == ing_item(ma_hash("tertium_axe"))
+    assert gear[25u64].ings[4u64] == ing_item(mc_hash("diamond_axe"))
+    assert gear[35u64].ings[4u64] == ing_item(ma_hash("diamond_scythe"))
+    assert gear[38u64].ings[4u64] == ing_item(ma_hash("diamond_sickle"))
+    assert gear[41u64].ings[4u64] == ing_tag(ma_hash("watering_cans"))
+    assert gear[58u64].ings[4u64] == ing_item(ma_hash("inferium_watering_can"))
+    assert gear[58u64].transfer_slot == 4u8 && gear[59u64].transfer_slot == 255u8
+    assert gear[93u64].id_hash == ma_hash("soulium_dagger")
+    let can = book.awakening[18u64]
+    assert can.transfer_components && can.result_hash == ma_hash("awakened_supremium_watering_can")
+    assert can.ings[0u64] == ing_item(ma_hash("awakened_supremium_ingot"))
+}
+
 test "MCNT archive includes framing beyond the content payload" {
     let raw: Vec<u8> = build_content_defs()
     assert raw.len() > 1000u64

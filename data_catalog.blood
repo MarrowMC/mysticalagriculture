@@ -4,8 +4,6 @@ namespace mysticalagriculture
 // (136 crops, 55 augments, 23 mob soul types, and entity-to-soul mappings).
 // Clean-room Blood data definitions; no runtime file I/O.
 
-/// Augment kind discriminant constants (26 upstream augment classes).
-pub const AUG_NONE: u8 = 0u8
 /// Absorption I-V (armor, 9600-tick cooldown).
 pub const AUG_ABSORPTION: u8 = 1u8
 /// Luck I-III (armor).

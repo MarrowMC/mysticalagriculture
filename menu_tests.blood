@@ -346,6 +346,15 @@ test "C2S codec round-trip and spoofed packet rejection" {
     let p1: MaC2s = .Click { screen_id: SCREEN_REPROCESSOR, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }
     let n1: u64 = encode_c2s(p1, mut buf)
     assert decode_c2s(buf[0u64..n1]) == .Some(p1)
+    // Slot numbers are wire values, independent of the current screen's layout.
+    let slot = -1i32
+    while slot <= 236i32 {
+        wire.put_i32_le(mut buf, 3u64, slot)
+        let valid = (slot >= 0i32 && slot <= 15i32) || slot == 100i32 || slot == 101i32
+            || (slot >= 200i32 && slot <= 235i32)
+        assert decode_c2s(buf[0u64..n1]).is_some() == valid
+        slot += 1i32
+    }
     let p2: MaC2s = .AoeOffset { dh: -1i8, dv: 1i8 }
     let n2: u64 = encode_c2s(p2, mut buf)
     assert decode_c2s(buf[0u64..n2]) == .Some(p2)
@@ -408,5 +417,25 @@ test "menu fuel checks follow the destination for pickup, hotbar swap and shift-
         click.vslot = VSLOT_PLAYER_BASE
         let shifted = click_context(cat, menu, node, click, false)
         assert shifted.src_is_fuel && shifted.src_max == 12u32
+    }
+}
+
+test "menus retain component patches above the display snapshot limit" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        let payload = Vec.filled<u8>(700u64, 0x3Cu8)
+        let patch = mcp1_single("mysticalagriculture:display_heavy", payload.view_of())
+        let meta = marrow.WorldWrite.component_merge(0u32, patch.view_of())
+        assert meta_id_is_valid(meta)
+        let m = MenuView.empty()
+        m.serial = 1u32
+        m.node = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_HARVESTER, 2u8)
+        m.carried = stack_new(mc_hash("diamond"), 1u32, meta)
+        let bytes = encode_menu(m)
+        let .Some(viewed) = decode_menu(bytes.view_of()) else { assert false; return }
+        let .Some(raw) = hk_read_host_mcp1(viewed.carried.meta_id) else { assert false; return }
+        assert raw.len() == patch.len() && raw.len() > DISPLAY_STACK_META_LIMIT
+        assert std.hash.xxh64(raw.view_of(), 0u64) == std.hash.xxh64(patch.view_of(), 0u64)
     }
 }

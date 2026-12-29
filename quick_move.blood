@@ -10,16 +10,12 @@ pub fn apply_machine_quick_move(
     vslot: i32,
     ctx: ClickContext,
 ) -> ClickOutcome needs { marrow.WorldRead, marrow.Data } {
-    if vslot < VSLOT_PLAYER_BASE || vslot >= VSLOT_PLAYER_BASE + 36i32 { return unchanged_click() }
-    let pi: u64 = (vslot - VSLOT_PLAYER_BASE).to_u64()
+    let .Some(pi) = player_slot_index(vslot) else { return unchanged_click() }
     let cur: MaStack = pinv[pi]
     if stack_is_empty(cur) { return unchanged_click() }
     if !be_is_powered(n.kind) { return unchanged_click() }
     if cat_upgrade_tier(cat, cur.item_hash) > 0u8 {
-        if !stack_is_empty(n.upgrade) { return unchanged_click() }
-        n.upgrade = stack_new(cur.item_hash, 1u32, cur.meta_id)
-        pinv[pi] = stack_new(cur.item_hash, cur.count - 1u32, cur.meta_id)
-        return completed_move()
+        return move_one_upgrade(mut n, mut pinv[pi])
     }
 
     // Commit to one destination. A full input never spills into the fuel

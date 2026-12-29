@@ -7,7 +7,7 @@ pub fn on_item_action() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     let ev: marrow.EventContext = marrow.Core.event_context()
     if ev.player_id == 0u32 { return }
     if (ev.flags & marrow.EV_FLAG_ITEM_BROKEN) != 0u32 {
-        if ev.meta_id == component.META_ID_EMPTY || ev.meta_id == META_ID_INVALID { return }
+        if !meta_id_is_valid(ev.meta_id) { return }
         let .Some(lease) = claim_live_state() else { return }
         defer marrow.state_release<MaStateAnchor>(move lease)
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)

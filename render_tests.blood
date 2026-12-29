@@ -348,16 +348,7 @@ priv fn rt_set_vessel_png_asset(sim: std.sync.Shared<std.sync.Mutex<marrow.SimSt
         i += 1u64
     }
     let png: Vec<u8> = image.encode_png_rgba8(16u32, 16u32, px.view_of(), false)
-    let h: u64 = std.hash.xxh64(ESSENCE_VESSEL_CONTENTS_PATH, 0u64)
-    let _ = std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
-        let copy: Vec<u8> = Vec.with_capacity<u8>(png.len())
-        let k: u64 = 0u64
-        while k < png.len() {
-            copy.push(png[k])
-            k += 1u64
-        }
-        let _ = st.assets.insert(h, move copy)
-    })
+    set_test_asset(sim, ESSENCE_VESSEL_CONTENTS_PATH, png.view_of())
 }
 
 // Independent f64 derivation of upstream `EssenceVesselRenderer` side UV offset

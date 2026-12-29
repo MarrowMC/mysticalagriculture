@@ -28,6 +28,15 @@ pub const VSLOT_ENCH_OUT: i32 = 101i32
 /// Base virtual slot index for the 36 player inventory slots (`200..=235`).
 pub const VSLOT_PLAYER_BASE: i32 = 200i32
 
+priv fn player_slot_index(vslot: i32) -> Option<u64> {
+    if vslot < VSLOT_PLAYER_BASE || vslot >= VSLOT_PLAYER_BASE + 36i32 { return .None }
+    .Some((vslot - VSLOT_PLAYER_BASE).to_u64())
+}
+
+priv fn is_node_slot(kind: u8, vslot: i32) -> bool {
+    vslot >= 0i32 && vslot.to_u64() < be_slot_count(kind)
+}
+
 /// Encodes a `marrow.SlotAction` into `(ACT_*, arg)`.
 @budget(max_heap_allocs: 0)
 pub fn encode_slot_action(act: marrow.SlotAction) -> (u8, u8) {
@@ -169,10 +178,8 @@ priv fn tinkering_change(kind: u8, slot: u64) -> u8 {
 priv fn gather_matching(mut node: MaNode, mut inventory: [MaStack; 36], mut carried: MaStack, target: i32, limit: u32) -> ClickOutcome {
     if stack_is_empty(carried) || carried.count >= limit { return unchanged_click() }
     let count = be_slot_count(node.kind)
-    let node_slot = target >= 0i32 && target.to_u64() < count
-    let player_slot = target >= VSLOT_PLAYER_BASE && target < VSLOT_PLAYER_BASE + 36i32
     let upgrade = target == VSLOT_UPGRADE && be_is_powered(node.kind)
-    if !node_slot && !player_slot && !upgrade { return unchanged_click() }
+    if !is_node_slot(node.kind, target) && player_slot_index(target).is_none() && !upgrade { return unchanged_click() }
     let before = carried.count
     // The first three tinkering slots represent one item and its components.
     let i = if node.kind == BE_TINKERING_TABLE { 3u64 } else { 0u64 }
@@ -189,12 +196,23 @@ priv fn gather_matching(mut node: MaNode, mut inventory: [MaStack; 36], mut carr
     if carried.count != before { completed_move() } else { unchanged_click() }
 }
 
-priv fn move_to_player(mut source: MaStack, mut inventory: [MaStack; 36], limit: u32, change: u8) -> ClickOutcome {
-    if stack_is_empty(source) { return unchanged_click() }
-    let left = insert_stacks(mut inventory, source, limit)
+priv fn finish_transfer(mut source: MaStack, left: MaStack, change: u8) -> ClickOutcome {
     if left.count == source.count { return unchanged_click() }
     source = left
     ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: change }
+}
+
+priv fn move_one_upgrade(mut node: MaNode, mut source: MaStack) -> ClickOutcome {
+    if !stack_is_empty(node.upgrade) { return unchanged_click() }
+    node.upgrade = stack_new(source.item_hash, 1u32, source.meta_id)
+    source = stack_new(source.item_hash, source.count - 1u32, source.meta_id)
+    completed_move()
+}
+
+priv fn move_to_player(mut source: MaStack, mut inventory: [MaStack; 36], limit: u32, change: u8) -> ClickOutcome {
+    if stack_is_empty(source) { return unchanged_click() }
+    let left = insert_stacks(mut inventory, source, limit)
+    finish_transfer(mut source, left, change)
 }
 
 priv fn swap_hotbar(cat: MaCatalog, mut node: MaNode, slot: u64, mut inventory: [MaStack; 36], bar: u8, limit: u32, fuel: bool) -> ClickOutcome {
@@ -220,9 +238,7 @@ priv fn swap_hotbar(cat: MaCatalog, mut node: MaNode, slot: u64, mut inventory: 
 priv fn move_to_container(cat: MaCatalog, mut node: MaNode, mut source: MaStack, limit: u32, fuel: bool) -> ClickOutcome {
     if stack_is_empty(source) { return unchanged_click() }
     if be_is_powered(node.kind) && cat_upgrade_tier(cat, source.item_hash) > 0u8 && stack_is_empty(node.upgrade) {
-        node.upgrade = stack_new(source.item_hash, 1u32, source.meta_id)
-        source = stack_new(source.item_hash, source.count - 1u32, source.meta_id)
-        return completed_move()
+        return move_one_upgrade(mut node, mut source)
     }
     let first = if fuel && be_is_powered(node.kind) { machine_fuel_slot(node.kind) } else { 0u64 }
     let count = be_slot_count(node.kind)
@@ -240,9 +256,7 @@ priv fn move_to_container(cat: MaCatalog, mut node: MaNode, mut source: MaStack,
         let updated = tinkering_change(node.kind, slot)
         if updated != 0u8 { change = updated }
     }
-    if left.count == source.count { return unchanged_click() }
-    source = left
-    ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: change }
+    finish_transfer(mut source, left, change)
 }
 
 /// Applies one strictly conserving container click on the server.
@@ -271,7 +285,7 @@ pub fn apply_node_click(
         let (changed, dropped) = click_single_slot(mut n.upgrade, mut carried, act, arg, accepts, 1u32, 64u32, ctx.creative)
         return ClickOutcome { changed, dropped, tink_slot_changed: 0u8 }
     }
-    if vslot >= 0i32 && vslot.to_u64() < be_slot_count(n.kind) {
+    if is_node_slot(n.kind, vslot) {
         let slot = vslot.to_u64()
         let limit = stack_limit_or_default(cat, n.slots[slot].item_hash, ctx.src_max)
         let change = tinkering_change(n.kind, slot)
@@ -282,8 +296,7 @@ pub fn apply_node_click(
         let (changed, dropped) = click_single_slot(mut n.slots[slot], mut carried, act, arg, accepts, capacity, limit, ctx.creative)
         return ClickOutcome { changed, dropped, tink_slot_changed: if changed { change } else { 0u8 } }
     }
-    if vslot < VSLOT_PLAYER_BASE || vslot >= VSLOT_PLAYER_BASE + 36i32 { return unchanged_click() }
-    let slot = (vslot - VSLOT_PLAYER_BASE).to_u64()
+    let .Some(slot) = player_slot_index(vslot) else { return unchanged_click() }
     let limit = stack_limit_or_default(cat, pinv[slot].item_hash, ctx.src_max)
     if act == ACT_QUICK_MOVE { return move_to_container(cat, mut n, mut pinv[slot], limit, ctx.src_is_fuel) }
     if act == ACT_HOTBAR_SWAP {

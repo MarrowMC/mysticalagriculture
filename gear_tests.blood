@@ -3,6 +3,9 @@ namespace mysticalagriculture
 // Property/registration tests for BLK-01..13 and ITM-12..22 gear against pinned
 // MysticalAgriculture c1597f2 and Cucumber 26.1.2 sources.
 
+priv const EXPECTED_TOOL_DURABILITY: [u32; 6] = [2000u32, 2800u32, 4000u32, 6000u32, 0u32, 0u32]
+priv const EXPECTED_ENCHANTABILITY: [u16; 6] = [12u16, 14u16, 16u16, 18u16, 20u16, 22u16]
+
 priv fn gt_item_extras(raw: [u8], v: content.ContentPackView, name: str) -> Option<content.ItemExtras> {
     let .Some(idx) = content.find_index(raw, content.TBL_ITEM, ma_hash(name)) else {
         return .None
@@ -159,10 +162,8 @@ test "itm_13_14_16_essence_tool_tiers_match_upstream" {
     let r: [u8] = raw.view_of()
     let .Ok(v) = content.ContentPackView.open(r) else { assert false; return }
 
-    let durs: [u32; 6] = [2000u32, 2800u32, 4000u32, 6000u32, 0u32, 0u32]
     let spds: [f32; 6] = [9.0f32, 11.0f32, 14.0f32, 19.0f32, 25.0f32, 30.0f32]
     let dmgs: [f32; 6] = [4.0f32, 6.0f32, 9.0f32, 13.0f32, 20.0f32, 25.0f32]
-    let enchs: [u16; 6] = [12u16, 14u16, 16u16, 18u16, 20u16, 22u16]
 
     let t: u8 = 1u8
     while t <= 6u8 {
@@ -171,15 +172,15 @@ test "itm_13_14_16_essence_tool_tiers_match_upstream" {
         let rep: str = "#mysticalagriculture:${p}_tool_materials"
 
         let .Some(sw) = content.find_item(r, ma_hash("${p}_sword")) else { assert false; return }
-        assert sw.durability == durs[idx] && sw.category == content.ITEM_WEAPON
+        assert sw.durability == EXPECTED_TOOL_DURABILITY[idx] && sw.category == content.ITEM_WEAPON
         assert sw.attack_dmg == 4.0f32 + dmgs[idx] && sw.attack_speed == -2.4f32
-        assert sw.harvest_tier == 4u8 && sw.enchantability == enchs[idx]
+        assert sw.harvest_tier == 4u8 && sw.enchantability == EXPECTED_ENCHANTABILITY[idx]
         assert (sw.flags & content.ITEM_NO_CREATIVE_BREAK) != 0u32
         let .Some(swe) = gt_item_extras(r, v, "${p}_sword") else { assert false; return }
         assert swe.repair_id == rep && swe.mineable_tag.is_empty()
 
         let .Some(pk) = content.find_item(r, ma_hash("${p}_pickaxe")) else { assert false; return }
-        assert pk.durability == durs[idx] && pk.category == content.ITEM_TOOL
+        assert pk.durability == EXPECTED_TOOL_DURABILITY[idx] && pk.category == content.ITEM_TOOL
         assert pk.attack_dmg == 2.0f32 + dmgs[idx] && pk.attack_speed == -2.8f32
         assert pk.mining_speed == spds[idx] && pk.harvest_tier == 4u8
 
@@ -194,19 +195,19 @@ test "itm_13_14_16_essence_tool_tiers_match_upstream" {
         assert ho.attack_dmg == 1.0f32 && ho.attack_speed == 0.0f32
 
         let .Some(sp) = content.find_item(r, ma_hash("${p}_spear")) else { assert false; return }
-        assert sp.category == content.ITEM_WEAPON && sp.durability == durs[idx]
+        assert sp.category == content.ITEM_WEAPON && sp.durability == EXPECTED_TOOL_DURABILITY[idx]
         assert sp.attack_dmg == 1.0f32 + dmgs[idx] && sp.attack_speed == -3.047619f32
         let .Some(spe) = gt_item_extras(r, v, "${p}_spear") else { assert false; return }
         assert spe.repair_id == rep
 
         let .Some(sk) = content.find_item(r, ma_hash("${p}_sickle")) else { assert false; return }
-        assert sk.category == content.ITEM_TOOL && sk.durability == durs[idx]
+        assert sk.category == content.ITEM_TOOL && sk.durability == EXPECTED_TOOL_DURABILITY[idx]
         assert sk.attack_dmg == 5.0f32 + dmgs[idx] && sk.attack_speed == -3.0f32
         let .Some(ske) = gt_item_extras(r, v, "${p}_sickle") else { assert false; return }
         assert ske.repair_id == rep && ske.mineable_tag == "mysticalagriculture:mineable/sickle"
 
         let .Some(sy) = content.find_item(r, ma_hash("${p}_scythe")) else { assert false; return }
-        assert sy.category == content.ITEM_WEAPON && sy.durability == durs[idx]
+        assert sy.category == content.ITEM_WEAPON && sy.durability == EXPECTED_TOOL_DURABILITY[idx]
         assert sy.attack_dmg == 5.0f32 + dmgs[idx] && sy.attack_speed == -2.8f32
         let .Some(sye) = gt_item_extras(r, v, "${p}_scythe") else { assert false; return }
         assert sye.repair_id == rep && sye.mineable_tag.is_empty()
@@ -233,7 +234,6 @@ test "itm_15_17_bows_crossbows_shears_and_rods_match_upstream" {
     let r: [u8] = raw.view_of()
     let .Ok(v) = content.ContentPackView.open(r) else { assert false; return }
 
-    let durs: [u32; 6] = [2000u32, 2800u32, 4000u32, 6000u32, 0u32, 0u32]
     let drawm: [f32; 6] = [1.1f32, 1.2f32, 1.35f32, 1.55f32, 1.80f32, 2.10f32]
     let bonus: [f32; 6] = [1.0f32, 1.5f32, 2.0f32, 2.5f32, 3.0f32, 4.0f32]
 
@@ -243,7 +243,7 @@ test "itm_15_17_bows_crossbows_shears_and_rods_match_upstream" {
         let p: str = tier_prefix(t)
 
         let .Some(bw) = content.find_item(r, ma_hash("${p}_bow")) else { assert false; return }
-        assert bw.durability == durs[idx] && bw.category == content.ITEM_BOW
+        assert bw.durability == EXPECTED_TOOL_DURABILITY[idx] && bw.category == content.ITEM_BOW
         assert bw.enchantability == 0u16 && bw.attack_dmg == 0.0f32
         assert gt_item_extras(r, v, "${p}_bow").is_none()
         let .Some(bwe) = gt_item_ext2(r, v, "${p}_bow") else { assert false; return }
@@ -252,7 +252,7 @@ test "itm_15_17_bows_crossbows_shears_and_rods_match_upstream" {
         assert (bwe.flags & content.MIT2_FLAG_ALLOW_FIREWORKS) == 0u8
 
         let .Some(xb) = content.find_item(r, ma_hash("${p}_crossbow")) else { assert false; return }
-        assert xb.durability == durs[idx] && xb.category == content.ITEM_BOW
+        assert xb.durability == EXPECTED_TOOL_DURABILITY[idx] && xb.category == content.ITEM_BOW
         assert xb.enchantability == 0u16
         assert gt_item_extras(r, v, "${p}_crossbow").is_none()
         let .Some(xbe) = gt_item_ext2(r, v, "${p}_crossbow") else { assert false; return }
@@ -261,14 +261,14 @@ test "itm_15_17_bows_crossbows_shears_and_rods_match_upstream" {
         assert xbe.draw_speed_mult == drawm[idx] && xbe.bonus_damage == bonus[idx]
 
         let .Some(sh) = content.find_item(r, ma_hash("${p}_shears")) else { assert false; return }
-        assert sh.durability == durs[idx] && sh.mining_speed == 0.0f32
+        assert sh.durability == EXPECTED_TOOL_DURABILITY[idx] && sh.mining_speed == 0.0f32
         assert sh.enchantability == 0u16 && sh.harvest_tier == 0u8
         assert gt_item_extras(r, v, "${p}_shears").is_none()
         let .Some(she) = gt_item_ext2(r, v, "${p}_shears") else { assert false; return }
         assert she.item_base == content.ITEM_BASE_SHEARS && she.transformer_len == 0u32
 
         let .Some(rd) = content.find_item(r, ma_hash("${p}_fishing_rod")) else { assert false; return }
-        assert rd.durability == durs[idx] && rd.enchantability == 0u16
+        assert rd.durability == EXPECTED_TOOL_DURABILITY[idx] && rd.enchantability == 0u16
         assert gt_item_extras(r, v, "${p}_fishing_rod").is_none()
         let .Some(rde) = gt_item_ext2(r, v, "${p}_fishing_rod") else { assert false; return }
         assert rde.item_base == content.ITEM_BASE_FISHING_ROD
@@ -283,7 +283,6 @@ test "itm_18_armor_tiers_match_upstream_materials" {
 
     let arm: [u32; 6] = [40u32, 60u32, 80u32, 140u32, 280u32, 320u32]
     let tough: [f32; 6] = [2.0f32, 2.25f32, 2.5f32, 2.75f32, 3.0f32, 3.5f32]
-    let enchs: [u16; 6] = [12u16, 14u16, 16u16, 18u16, 20u16, 22u16]
     let dh: [f32; 6] = [3.0f32, 4.0f32, 4.0f32, 5.0f32, 5.0f32, 6.0f32]
     let dc: [f32; 6] = [8.0f32, 8.0f32, 9.0f32, 9.0f32, 10.0f32, 12.0f32]
     let dl: [f32; 6] = [6.0f32, 7.0f32, 8.0f32, 8.0f32, 8.0f32, 10.0f32]
@@ -309,7 +308,7 @@ test "itm_18_armor_tiers_match_upstream_materials" {
             assert it.durability == arm[idx] * mults[pi]
             assert it.armor_pts == defs[pi] && it.toughness == tough[idx]
             assert it.knockback_res == 0.0f32
-            assert it.enchantability == enchs[idx]
+            assert it.enchantability == EXPECTED_ENCHANTABILITY[idx]
             let .Some(ex) = gt_item_extras(r, v, an) else { assert false; return }
             assert ex.repair_id == rep
             assert ex.equip_asset == asset

@@ -25,6 +25,23 @@ priv fn push_i32_le(mut b: std.bytes.Bytes, v: i32) {
     b.push_bytes(tmp)
 }
 
+priv fn push_saved_position(mut b: std.bytes.Bytes, pos: PosKey) {
+    push_i32_le(mut b, pos.dim)
+    push_i32_le(mut b, pos.x)
+    push_i32_le(mut b, pos.y)
+    push_i32_le(mut b, pos.z)
+}
+
+// MAPD and MAS1 v2 cover the entire body, including any component table.
+priv fn append_save_checksum(mut b: std.bytes.Bytes) {
+    let digest = std.hash.xxh64(b.view_of(), 0u64)
+    b.push_u64_le(digest)
+}
+
+priv fn valid_save_checksum(src: [u8], body_len: u64) -> bool {
+    std.hash.xxh64(src[0u64..body_len], 0u64) == wire.get_u64_le(src, body_len)
+}
+
 priv fn push_stack_bytes(mut b: std.bytes.Bytes, s: MaStack) {
     if stack_is_empty(s) {
         b.push_u64_le(0u64)
@@ -135,10 +152,7 @@ priv fn write_world_body(mut b: std.bytes.Bytes, w: MaWorld, version: u16, nc: u
     while i < nc {
         let n: MaNode = w.nodes[i]
         let sc: u64 = be_slot_count(n.kind)
-        push_i32_le(mut b, n.pos.dim)
-        push_i32_le(mut b, n.pos.x)
-        push_i32_le(mut b, n.pos.y)
-        push_i32_le(mut b, n.pos.z)
+        push_saved_position(mut b, n.pos)
         b.push_byte(n.kind)
         b.push_byte(n.facing)
         b.push_byte(if n.active { 1u8 } else { 0u8 })
@@ -159,10 +173,7 @@ priv fn write_world_body(mut b: std.bytes.Bytes, w: MaWorld, version: u16, nc: u
     let j: u64 = 0u64
     while j < ac {
         let a: GrowthAccel = w.accels[j]
-        push_i32_le(mut b, a.pos.dim)
-        push_i32_le(mut b, a.pos.x)
-        push_i32_le(mut b, a.pos.y)
-        push_i32_le(mut b, a.pos.z)
+        push_saved_position(mut b, a.pos)
         b.push_byte(a.tier)
         b.push_byte(0u8)
         b.push_byte(0u8)
@@ -215,8 +226,7 @@ pub fn world_encode_v2(w: MaWorld, metas: [MaMetaEntry]) -> Option<Vec<u8>> {
     let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
     write_world_body(mut b, w, SAVE_VERSION, nc, ac)
     write_meta_table(mut b, metas, order.view_of())
-    let digest: u64 = std.hash.xxh64(b.view_of(), 0u64)
-    b.push_u64_le(digest)
+    append_save_checksum(mut b)
     .Some(std.bytes.Bytes.into_vec(move b))
 }
 
@@ -278,10 +288,9 @@ pub fn world_decode_with_meta(src: [u8]) -> Option<MaWorldSave> {
     if wire.get_u16_le(src, 6u64) != 0u16 { return .None }
     let body_len: u64 = if ver == SAVE_VERSION {
         if src.len() < 28u64 { return .None }
-        let bl: u64 = src.len() - 8u64
-        let want: u64 = wire.get_u64_le(src, bl)
-        if std.hash.xxh64(src[0u64..bl], 0u64) != want { return .None }
-        bl
+        let size = src.len() - 8u64
+        if !valid_save_checksum(src, size) { return .None }
+        size
     } else {
         src.len()
     }
@@ -373,10 +382,7 @@ priv fn write_pending_drops_body(mut b: std.bytes.Bytes, q: [PendingDrop], versi
     let i: u64 = 0u64
     while i < cnt {
         let d: PendingDrop = q[i]
-        push_i32_le(mut b, d.pos.dim)
-        push_i32_le(mut b, d.pos.x)
-        push_i32_le(mut b, d.pos.y)
-        push_i32_le(mut b, d.pos.z)
+        push_saved_position(mut b, d.pos)
         b.push_u64_le(d.stack.item_hash)
         b.push_u32_le(d.stack.count)
         b.push_u32_le(d.stack.meta_id)
@@ -389,8 +395,7 @@ pub fn pending_drops_encode(q: [PendingDrop]) -> Vec<u8> {
     let cnt: u64 = std.num.min(q.len(), MAX_PENDING_DROPS.to_u64())
     let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(20u64 + cnt * 32u64)
     write_pending_drops_body(mut b, q, PENDING_DROPS_VERSION_V1, cnt)
-    let digest: u64 = std.hash.xxh64(b.view_of(), 0u64)
-    b.push_u64_le(digest)
+    append_save_checksum(mut b)
     std.bytes.Bytes.into_vec(move b)
 }
 
@@ -416,8 +421,7 @@ pub fn pending_drops_encode_v2(q: [PendingDrop], metas: [MaMetaEntry]) -> Option
     let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(base_bytes + table_bytes + 8u64)
     write_pending_drops_body(mut b, q, PENDING_DROPS_VERSION, cnt)
     write_meta_table(mut b, metas, order.view_of())
-    let digest: u64 = std.hash.xxh64(b.view_of(), 0u64)
-    b.push_u64_le(digest)
+    append_save_checksum(mut b)
     .Some(std.bytes.Bytes.into_vec(move b))
 }
 
@@ -439,8 +443,7 @@ pub fn pending_drops_decode_with_meta(src: [u8]) -> Option<MaPendingDropsSave> {
     } else if entries_end + 4u64 > body_len {
         return .None
     }
-    let want: u64 = wire.get_u64_le(src, body_len)
-    if std.hash.xxh64(src[0u64..body_len], 0u64) != want { return .None }
+    if !valid_save_checksum(src, body_len) { return .None }
     let out: Vec<PendingDrop> = Vec.with_capacity<PendingDrop>(cnt.to_u64())
     let off: u64 = 12u64
     let i: u32 = 0u32

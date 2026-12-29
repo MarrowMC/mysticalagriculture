@@ -62,8 +62,6 @@ pub const SLOT_OFFHAND: u16 = 40u16
 pub const EV_SNEAKING: u32 = 1u32 << 0u32
 /// `EventContext.flags` bit 1: offhand interaction.
 pub const EV_OFFHAND: u32 = 1u32 << 1u32
-/// `EventContext.flags` bit 2: creative mode.
-pub const EV_CREATIVE: u32 = 1u32 << 2u32
 /// `EventContext.flags` bit 3: non-cancellable committed block break.
 pub const EV_COMMITTED: u32 = 1u32 << 3u32
 
@@ -210,6 +208,18 @@ pub fn full_hash(id: str) -> u64 {
     prim.id_hash_full(id)
 }
 
+/// Same as ma_hash("${prefix}_${suffix}") without allocating the joined path.
+@budget(max_heap_allocs: 0)
+priv fn compound_ma_hash(prefix: str, suffix: str) -> u64 {
+    let hash = std.hash.Xxh64.new(0u64)
+    hash.update(MA_NS)
+    hash.update(":")
+    hash.update(prefix)
+    hash.update("_")
+    hash.update(suffix)
+    hash.finish()
+}
+
 /// Returns the essence item hash for tier value `1..=6` (6 = awakened supremium).
 pub fn tier_essence_hash(tier_val: u8) -> u64 {
     match tier_val {
@@ -289,7 +299,7 @@ pub fn be_slot_count(kind: u8) -> u64 {
         BE_FURNACE => 3u64,
         BE_REPROCESSOR => 3u64,
         BE_SOUL_EXTRACTOR => 3u64,
-        BE_HARVESTER => 16u64,
+        BE_HARVESTER => NODE_MAX_SLOTS,
         BE_SPAWNER => 2u64,
         BE_ORE_INFUSER => 4u64,
         _ => 0u64,

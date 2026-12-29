@@ -325,9 +325,7 @@ pub fn spawner_display_entity(rb: MaRecipeBook, item_hash: u64, now_ns: u64) -> 
     let i: u64 = 0u64
     while i < rb.spawner.len() {
         let r: SpawnerRecipe = rb.spawner[i]
-        let hit: bool = (r.input.kind == ING_ITEM && r.input.hash == item_hash)
-            || (r.input.kind == ING_ITEM2 && (r.input.hash == item_hash || r.input.alt_hash == item_hash))
-        if hit && r.pool_len > 0u32 {
+        if r.input.kind == ING_ITEM && r.input.hash == item_hash && r.pool_len > 0u32 {
             let slot: u64 = (now_ns / 2_000_000_000u64) % r.pool_len.to_u64()
             let idx: u64 = r.pool_start.to_u64() + slot
             if idx < rb.spawn_pool.len() {

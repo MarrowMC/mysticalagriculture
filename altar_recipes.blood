@@ -1,47 +1,58 @@
 namespace mysticalagriculture
 
 priv fn ring_matches(mut tag: RecipeTag, cat: MaCatalog, ing: IngSpec, stack: MaStack) -> bool needs { marrow.WorldRead, marrow.Data } {
+    if ing.kind == ING_ITEM { return ing.hash == stack.item_hash && !stack_is_empty(stack) }
     if ing.kind == ING_TAG && ing.hash != cat.h_tag_crystals {
         return !stack_is_empty(stack) && matches_item_tag(mut tag, ing.hash, stack.item_hash)
     }
     ing_matches(cat, ing, stack)
 }
 
-// Match ingredients in recipe order, taking the first still-free pedestal.
-// This matters when a live tag overlaps another ingredient in the recipe.
-priv fn match_pedestals(cat: MaCatalog, ingredients: [IngSpec], stacks: [MaStack]) -> bool needs { marrow.WorldRead, marrow.Data } {
-    let used = [false; 8]
-    let tag = empty_recipe_tag()
+// Each set bit is an available pedestal. Visit low bits first so overlaps
+// between tags and exact ingredients still follow the original ring order.
+priv fn match_pedestals(mut tag: RecipeTag, cat: MaCatalog, ingredients: [IngSpec], stacks: [MaStack], occupied: u64) -> bool needs { marrow.WorldRead, marrow.Data } {
+    let remaining = occupied
     let i = 0u64
     while i < ingredients.len() {
-        let slot = 0u64
-        while slot < stacks.len() {
-            if !used[slot] && ring_matches(mut tag, cat, ingredients[i], stacks[slot]) { break }
-            slot += 1u64
+        let ing = ingredients[i]
+        let available = remaining
+        while available != 0u64 {
+            let slot = std.u64.trailing_zeros(available)
+            if ring_matches(mut tag, cat, ing, stacks[slot]) {
+                remaining = remaining ^ (1u64 << slot)
+                break
+            }
+            available = available & (available - 1u64)
         }
-        if slot == stacks.len() { return false }
-        used[slot] = true
+        if available == 0u64 { return false }
         i += 1u64
     }
     true
 }
 
-// Seed infusions usually need four identical essence slots. Count exact
-// requirements from the recipe itself. Do not consume or reorder any stack:
-// material tags may also include the essence.
+// Reject impossible tiers without reserving any pedestal: the material tag
+// may include the essence, so the original match order must still win.
 priv fn enough_seed_essence(recipe: InfusionRecipe, stacks: [MaStack]) -> bool {
     let edge = recipe.ings[1u64]
-    if edge.kind != ING_ITEM { return true }
-    let required = 0u64
+    if edge.kind != ING_ITEM || recipe.count < 2u8 { return true }
     let available = 0u64
     let i = 0u64
     while i < stacks.len() {
-        let ing = recipe.ings[i]
-        if ing.kind == ING_ITEM && ing.hash == edge.hash { required += 1u64 }
-        if stacks[i].item_hash == edge.hash { available += 1u64 }
+        if stacks[i].item_hash == edge.hash && !stack_is_empty(stacks[i]) { available += 1u64 }
         i += 1u64
     }
-    available >= required
+    // Most candidates need a different tier. Only count requirements if present.
+    if available == 0u64 { return false }
+    i = 0u64
+    while i < recipe.count.to_u64() {
+        let ing = recipe.ings[i]
+        if ing.kind == ING_ITEM && ing.hash == edge.hash {
+            if available == 0u64 { return false }
+            available -= 1u64
+        }
+        i += 1u64
+    }
+    true
 }
 
 priv fn enabled_seed(cat: MaCatalog, recipe: InfusionRecipe) -> bool {
@@ -52,12 +63,13 @@ priv fn enabled_seed(cat: MaCatalog, recipe: InfusionRecipe) -> bool {
 /// Infusion ignores gaps in the ring but never reorders the occupied pedestals.
 pub fn match_infusion(cat: MaCatalog, rb: MaRecipeBook, center: MaStack, ped_stacks: [MaStack; 8]) -> Option<u64> needs { marrow.WorldRead, marrow.Data } {
     if stack_is_empty(center) { return .None }
-    let occupied = [stack_empty(); 8]
+    let tag = empty_recipe_tag()
+    let occupied = 0u64
     let count = 0u64
     let slot = 0u64
     while slot < ped_stacks.len() {
         if !stack_is_empty(ped_stacks[slot]) {
-            occupied[count] = ped_stacks[slot]
+            occupied = occupied | (1u64 << slot)
             count += 1u64
         }
         slot += 1u64
@@ -68,12 +80,13 @@ pub fn match_infusion(cat: MaCatalog, rb: MaRecipeBook, center: MaStack, ped_sta
         i += 1u64
         let recipe: view InfusionRecipe = rb.infusion[index]
         if recipe.count.to_u64() != count { continue }
-        if !ing_matches(cat, recipe.input, center) { continue }
+        if !ring_matches(mut tag, cat, recipe.input, center) { continue }
         if recipe.crop_idx != 255u8 {
             if !enabled_seed(cat, recipe) { continue }
-            if !enough_seed_essence(recipe, occupied[0u64..count]) { continue }
+            // Exact materials need no pre-scan: testing them is just a hash comparison.
+            if recipe.ings[0u64].kind != ING_ITEM && !enough_seed_essence(recipe, ped_stacks) { continue }
         }
-        if match_pedestals(cat, recipe.ings[0u64..count], occupied[0u64..count]) { return .Some(index) }
+        if match_pedestals(mut tag, cat, recipe.ings[0u64..count], ped_stacks, occupied) { return .Some(index) }
     }
     .None
 }
@@ -106,10 +119,12 @@ pub fn match_awakening(
     vessels: [MaStack; 4],
 ) -> Option<(u64, [u8; 4])> needs { marrow.WorldRead, marrow.Data } {
     if stack_is_empty(center) { return .None }
+    let tag = empty_recipe_tag()
+    let all_pedestals = (1u64 << peds.len()) - 1u64
     let i = 0u64
     while i < rb.awakening.len() {
         let recipe: view AwakeningRecipe = rb.awakening[i]
-        if ing_matches(cat, recipe.input, center) && match_pedestals(cat, recipe.ings, peds) {
+        if ring_matches(mut tag, cat, recipe.input, center) && match_pedestals(mut tag, cat, recipe.ings, peds, all_pedestals) {
             if match_vessels(recipe, vessels) is .Some(mapping) { return .Some((i, mapping)) }
         }
         i += 1u64
@@ -136,7 +151,7 @@ pub fn seed_grid_result(cat: MaCatalog, rb: MaRecipeBook, grid: [marrow.StackHan
     while i < rb.infusion.len() {
         let recipe: view InfusionRecipe = rb.infusion[i]
         i += 1u64
-        if !enabled_seed(cat, recipe) || !ing_matches(cat, recipe.input, center) { continue }
+        if !enabled_seed(cat, recipe) || !ring_matches(mut tag, cat, recipe.input, center) { continue }
         let j = 0u64
         while j < order.len() {
             let slot = order[j]
