@@ -162,3 +162,7 @@ priv fn hk_hand_slot(pid: u32, flags: u32, hand: u8) -> Option<u16> needs { marr
     let sel: u32 = marrow.WorldRead.player_selected_slot(pid.to_u64())
     if sel > 8u32 { .None } else { .Some(sel.to_u16()) }
 }
+
+pub fn event_block_hash(ev: marrow.EventContext) -> u64 needs { marrow.WorldRead } {
+    if ev.block_hash != 0u64 { ev.block_hash } else { state_block_hash(ev.block_state_id) }
+}

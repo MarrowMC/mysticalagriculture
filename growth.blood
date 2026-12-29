@@ -90,9 +90,7 @@ pub fn crop_growth_denom(center_soil: u8, adj_soil_sum: u32, same_ew: bool, same
 /// from `requiresEffectiveFarmland`, and other crops need effective farmland.
 @budget(max_heap_allocs: 0)
 pub fn crop_farmland_allows(crop_id: str, crop_tier_val: u8, farmland_tier: u8, requires_effective: bool) -> bool {
-    if !requires_effective { return true }
-    if crop_id == "inferium" { return true }
-    crop_effective_farmland(crop_tier_val, farmland_tier)
+    !requires_effective || crop_id == "inferium" || crop_effective_farmland(crop_tier_val, farmland_tier)
 }
 
 /// Checks whether a Mystical Agriculture crop at `pos` is allowed to grow: inferium is exempt from
@@ -102,10 +100,11 @@ pub fn crop_farmland_allows(crop_id: str, crop_tier_val: u8, farmland_tier: u8, 
 pub fn crop_can_grow(cat: MaCatalog, cfg: MaConfig, crop_idx: u64, pos: PosKey) -> bool needs { marrow.WorldRead } {
     if !cfg.requires_effective_farmland { return true }
     let c: view CropSpec = cat.crops[crop_idx]
-    if c.id == "inferium" { return true }
+    // Tier zero represents no farmland. Exempt crops need no host lookup.
+    if crop_farmland_allows(c.id, c.tier_val, 0u8, cfg.requires_effective_farmland) { return true }
     let below_sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y - 1i32, pos.z)
     let ft: u8 = cat_farmland_tier(cat, state_block_hash(below_sid))
-    crop_farmland_allows(c.id, c.tier_val, ft, true)
+    crop_effective_farmland(c.tier_val, ft)
 }
 
 /// Performs one `randomTick` growth attempt on a Mystical Agriculture crop (returns `true` if grown).

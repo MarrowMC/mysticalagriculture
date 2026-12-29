@@ -6,7 +6,7 @@ pub fn on_block_place() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     let .Some(lease) = hk_claim() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-    let bh: u64 = if ev.block_hash != 0u64 { ev.block_hash } else { state_block_hash(ev.block_state_id) }
+    let bh = event_block_hash(ev)
     let pos: PosKey = pos_key(ev.dim, ev.x, ev.y, ev.z)
     let kind: u8 = cat_be_kind(sl[0u64].cat, bh)
     if kind != BE_NONE {
@@ -41,11 +41,9 @@ pub fn on_block_break() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     let pos: PosKey = pos_key(ev.dim, ev.x, ev.y, ev.z)
-    let bh: u64 = if ev.block_hash != 0u64 { ev.block_hash } else { state_block_hash(ev.block_state_id) }
+    let bh = event_block_hash(ev)
 
-    if !sl[0u64].unmirrored_meta.is_empty() {
-        if hk_flush_unmirrored_meta(mut sl[0u64]) { marrow.Save.mark_dirty() }
-    }
+    retry_component_mirror(mut sl[0u64])
     close_menus_at(mut sl[0u64], pos)
     let committed: bool = (ev.flags & EV_COMMITTED) != 0u32
     if world_find_node(sl[0u64].world, pos) is .Some(ni) {
@@ -141,7 +139,7 @@ pub fn on_block_interact() needs { marrow.Core, marrow.WorldRead, marrow.WorldWr
     let (alive, creative) = hk_player_alive_creative(pid)
     if !alive { return }
     let pos: PosKey = pos_key(ev.dim, ev.x, ev.y, ev.z)
-    let bh: u64 = if ev.block_hash != 0u64 { ev.block_hash } else { state_block_hash(ev.block_state_id) }
+    let bh = event_block_hash(ev)
     let kind: u8 = cat_be_kind(sl[0u64].cat, bh)
     if kind == BE_NONE { return }
     if (ev.flags & EV_OFFHAND) != 0u32 || ev.hand == 1u8 { return }
@@ -156,9 +154,7 @@ pub fn on_block_interact() needs { marrow.Core, marrow.WorldRead, marrow.WorldWr
             idx
         },
     }
-    if !sl[0u64].unmirrored_meta.is_empty() {
-        if hk_flush_unmirrored_meta(mut sl[0u64]) { marrow.Save.mark_dirty() }
-    }
+    retry_component_mirror(mut sl[0u64])
     let .Some(hslot) = hk_hand_slot(pid, ev.flags, ev.hand) else { return }
     let held: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, hslot))
     let sneaking: bool = (ev.flags & EV_SNEAKING) != 0u32
@@ -198,8 +194,8 @@ pub fn on_block_interact() needs { marrow.Core, marrow.WorldRead, marrow.WorldWr
     let n: MaNode = sl[0u64].world.nodes[ni]
     let altar = kind == BE_INFUSION_ALTAR || kind == BE_AWAKENING_ALTAR
     if altar || kind == BE_INFUSION_PEDESTAL || kind == BE_AWAKENING_PEDESTAL {
-        let slot: u64 = if altar && !stack_is_empty(n.slots[1u64]) { 1u64 } else { 0u64 }
-        let prev = n.slots[slot]
+        let (visible, prev) = display_visible_slot(kind, n)
+        let slot = visible.to_u64()
         if stack_is_empty(prev) {
             if stack_is_empty(held) { return }
             if !creative && !marrow.WorldWrite.set_player_slot(pid, hslot, stack_to_handle(stack_new(held.item_hash, held.count - 1u32, held.meta_id))) {

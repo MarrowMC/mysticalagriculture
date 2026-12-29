@@ -154,7 +154,7 @@ pub fn on_port_io() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, ma
 
     // Item domain
     if !sl[0u64].unmirrored_meta.is_empty() {
-        if hk_flush_unmirrored_meta(mut sl[0u64]) { marrow.Save.mark_dirty() }
+        retry_component_mirror(mut sl[0u64])
         n = sl[0u64].world.nodes[ni]
     }
     if req.op == marrow.PORT_IO_OP_QUERY {

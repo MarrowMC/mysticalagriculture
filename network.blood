@@ -16,20 +16,6 @@ priv fn hk_send_c2s(mut st: MaLiveState, pkt: MaC2s) needs { marrow.Net } {
     }
 }
 
-// Server-side config transitions invalidate both the prototypes and client snapshots.
-priv fn hk_update_config(mut st: MaLiveState, cfg: MaConfig) {
-    st.cfg = cfg
-    st.default_comps_dirty = true
-    st.default_comps_next_tick = 0u64
-    st.creative_tab_dirty = true
-    st.creative_tab_next_tick = 0u64
-    st.config_sync_pending = true
-}
-
-priv fn hk_save_config(mut st: MaLiveState, cfg: MaConfig) needs { marrow.Save } {
-    config_save(cfg)
-    hk_update_config(mut st, cfg)
-}
 
 priv fn hk_send_config(st: MaLiveState, pid: u32) -> bool needs { marrow.Net } {
     let buf: [u8; 25] = [0u8; 25]
@@ -116,8 +102,7 @@ pub fn on_net_s2c() needs { marrow.Core, marrow.Net, marrow.Ui } {
         } else if tag == S2C_CONFIG && plen == 25u32 {
             if config_decode(sl[0u64].s2c_buf.view_of()[1u64..25u64]) is .Some(c) {
                 sl[0u64].cfg = c
-                sl[0u64].creative_tab_dirty = true
-                sl[0u64].creative_tab_next_tick = 0u64
+                invalidate_creative_tab(mut sl[0u64])
             }
         } else if tag == S2C_OPEN_CONFIG && plen == 1u32 {
             sl[0u64].pending_cfg_open = 2u8
@@ -153,5 +138,20 @@ pub fn on_command_exec() needs { marrow.Core, marrow.Save, marrow.WorldWrite, ma
     }
     if !rep.message.is_empty() && ev.sender_id != 0u32 {
         let _: bool = marrow.WorldWrite.send_player_message(ev.sender_id, marrow.MSG_KIND_SYSTEM, rep.message)
+    }
+}
+
+/// Integrated clients queue actions instead of sending them through the wire.
+/// Validate the session at execution time, including when the menu was replaced.
+pub fn drain_local_actions(mut st: MaLiveState) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    if st.pending_c2s.is_empty() { return }
+    let pending = std.mem.replace<Vec<LocalAction>>(mut st.pending_c2s, Vec.new<LocalAction>())
+    let i = 0u64
+    while i < pending.len() {
+        let action = pending[i]
+        if current_menu_action(st, action.pid, action.serial, action.pkt) {
+            hk_handle_c2s(mut st, action.pid, action.pkt)
+        }
+        i += 1u64
     }
 }

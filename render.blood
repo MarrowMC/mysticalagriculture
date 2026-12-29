@@ -403,7 +403,7 @@ pub fn render_world_nodes(
             let dz: f64 = n.pos.z.to_f64() + 0.5 - cam.z
             if dx * dx + dy * dy + dz * dz <= 4096.0 { // 64-block render distance
                 if n.kind == BE_INFUSION_ALTAR || n.kind == BE_AWAKENING_ALTAR {
-                    let s: MaStack = if !stack_is_empty(n.slots[1u64]) { n.slots[1u64] } else { n.slots[0u64] }
+                    let (_, s) = display_visible_slot(n.kind, n)
                     push_floating_item(
                         mut rc.items, s,
                         n.pos.x.to_f64() + 0.5, n.pos.y.to_f64() + 1.1, n.pos.z.to_f64() + 0.5,

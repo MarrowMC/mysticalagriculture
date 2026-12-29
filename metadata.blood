@@ -315,9 +315,9 @@ priv fn hk_node_has_unmirrored(st: MaLiveState, n: MaNode) -> bool {
 
 // Retries mirroring deferred fallback Blood-range `meta_id`s to the host. Prefers
 // `component_merge` (adopting the host's canonical ID so items stack cleanly), otherwise
-// `component_intern` under the reserved Blood-range ID. Returns `true` if any stored ID changed.
-priv fn hk_flush_unmirrored_meta(mut st: MaLiveState) -> bool needs { marrow.WorldWrite } {
-    if st.unmirrored_meta.is_empty() { return false }
+// `component_intern` under the reserved Blood-range ID. Persist any changed references.
+pub fn retry_component_mirror(mut st: MaLiveState) needs { marrow.WorldWrite, marrow.Save } {
+    if st.unmirrored_meta.is_empty() { return }
     let snap: Vec<u32> = Vec.with_capacity<u32>(st.unmirrored_meta.len())
     let items: [u32] = st.unmirrored_meta.items_view()
     let si: u64 = 0u64
@@ -347,14 +347,13 @@ priv fn hk_flush_unmirrored_meta(mut st: MaLiveState) -> bool needs { marrow.Wor
             let _: bool = st.unmirrored_meta.remove(bid)
         }
     }
-    if remap.is_empty() { return false }
+    if remap.is_empty() { return }
     let seen: Set<u32> = Set.new<u32>()
     let cw: bool = world_remap_meta_ids(mut st.world, remap, mut seen)
     let cp: bool = pending_drops_remap_meta_ids(mut st.pending_drops, remap, mut seen)
     remap_menu_cursors(mut st.menus, remap, mut seen)
     if cw || cp {
         st.dirty = true
-        return true
+        marrow.Save.mark_dirty()
     }
-    false
 }

@@ -112,7 +112,7 @@ test "display sync serves only nearby public visible stacks and ignores integrat
         w.nodes[far].slots[0u64] = stack_new(mc_hash("emerald"), 1u32, 0u32)
 
         let sync: MaDisplaySync = MaDisplaySync.new()
-        display_sync_tick(mut sync, w, 1u64, cat.chan_s2c)
+        ds_tick(mut sync, w, 1u64, cat.chan_s2c)
         assert ds_packet_count(server, 1u32, cat.chan_s2c) == 1u64
         assert ds_packet_count(server, 2u32, cat.chan_s2c) == 0u64
         assert ds_packet_count(server, 3u32, cat.chan_s2c) == 0u64
@@ -220,41 +220,41 @@ test "display sync cadence, deltas, removals, unloaded chunks and serial regress
         let dc: MaDisplayClient = MaDisplayClient.new()
 
         // Tick 1 sends snapshot serial 1.
-        display_sync_tick(mut sync, w, 1u64, cat.chan_s2c)
+        ds_tick(mut sync, w, 1u64, cat.chan_s2c)
         assert ds_packet_count(server, 1u32, cat.chan_s2c) == 1u64
         let b1: Vec<u8> = ds_last_packet(server, 1u32, cat.chan_s2c)
         assert apply_display_packet(mut dc, b1.view_of(), false)
         assert dc.serial == 1u32 && dc.world.nodes.len() == 1u64
 
         // Cadence gate: no send before the next period, and no resend when content is identical.
-        display_sync_tick(mut sync, w, 2u64, cat.chan_s2c)
-        display_sync_tick(mut sync, w, 10u64, cat.chan_s2c)
+        ds_tick(mut sync, w, 2u64, cat.chan_s2c)
+        ds_tick(mut sync, w, 10u64, cat.chan_s2c)
         assert ds_packet_count(server, 1u32, cat.chan_s2c) == 1u64
-        display_sync_tick(mut sync, w, 11u64, cat.chan_s2c)
+        ds_tick(mut sync, w, 11u64, cat.chan_s2c)
         assert ds_packet_count(server, 1u32, cat.chan_s2c) == 1u64
 
         // Content change sends serial 2 only on the next due tick.
         w.nodes[ni].slots[0u64] = stack_new(mc_hash("raw_iron"), 2u32, 0u32)
-        display_sync_tick(mut sync, w, 20u64, cat.chan_s2c)
+        ds_tick(mut sync, w, 20u64, cat.chan_s2c)
         assert ds_packet_count(server, 1u32, cat.chan_s2c) == 1u64
-        display_sync_tick(mut sync, w, 21u64, cat.chan_s2c)
+        ds_tick(mut sync, w, 21u64, cat.chan_s2c)
         assert ds_packet_count(server, 1u32, cat.chan_s2c) == 2u64
         let b2: Vec<u8> = ds_last_packet(server, 1u32, cat.chan_s2c)
         assert apply_display_packet(mut dc, b2.view_of(), false)
         assert dc.serial == 2u32
         let .Some(ni2) = world_find_node(dc.world, pos_key(0i32, 1i32, 64i32, 0i32)) else { assert false; return }
         assert dc.world.nodes[ni2].slots[0u64] == stack_new(mc_hash("raw_iron"), 2u32, 0u32)
-        display_sync_tick(mut sync, w, 31u64, cat.chan_s2c)
+        ds_tick(mut sync, w, 31u64, cat.chan_s2c)
         assert ds_packet_count(server, 1u32, cat.chan_s2c) == 2u64
 
         // Removed node: empty snapshot clears the client display world.
         let _ = world_remove_node(mut w, pos_key(0i32, 1i32, 64i32, 0i32))
-        display_sync_tick(mut sync, w, 41u64, cat.chan_s2c)
+        ds_tick(mut sync, w, 41u64, cat.chan_s2c)
         assert ds_packet_count(server, 1u32, cat.chan_s2c) == 3u64
         let b3: Vec<u8> = ds_last_packet(server, 1u32, cat.chan_s2c)
         assert apply_display_packet(mut dc, b3.view_of(), false)
         assert dc.serial == 3u32 && dc.world.nodes.is_empty()
-        display_sync_tick(mut sync, w, 51u64, cat.chan_s2c)
+        ds_tick(mut sync, w, 51u64, cat.chan_s2c)
         assert ds_packet_count(server, 1u32, cat.chan_s2c) == 3u64
 
         // Stale serial 1 packet is rejected after serial 3 (no regression).
@@ -271,7 +271,7 @@ test "display sync cadence, deltas, removals, unloaded chunks and serial regress
         let di: u64 = world_upsert_node(mut w, pos_key(0i32, 80i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
         w.nodes[di].slots[0u64] = stack_new(mc_hash("gravel"), 1u32, 0u32)
 
-        display_sync_tick(mut sync, w, 61u64, cat.chan_s2c)
+        ds_tick(mut sync, w, 61u64, cat.chan_s2c)
         assert ds_packet_count(server, 1u32, cat.chan_s2c) == 4u64
         let b4: Vec<u8> = ds_last_packet(server, 1u32, cat.chan_s2c)
         let .Some((s4, n4)) = decode_display_packet(b4.view_of()) else { assert false; return }
@@ -282,7 +282,7 @@ test "display sync cadence, deltas, removals, unloaded chunks and serial regress
         // Enabling B's chunk load + tracking includes it in the next due snapshot.
         marrow.sim_set_chunk_loaded(server, 0i32, 1i32, 0i32, true)
         marrow.sim_set_player_tracks_chunk(server, 1u32, 0i32, 1i32, 0i32, true)
-        display_sync_tick(mut sync, w, 71u64, cat.chan_s2c)
+        ds_tick(mut sync, w, 71u64, cat.chan_s2c)
         assert ds_packet_count(server, 1u32, cat.chan_s2c) == 5u64
         let b5: Vec<u8> = ds_last_packet(server, 1u32, cat.chan_s2c)
         let .Some((s5, n5)) = decode_display_packet(b5.view_of()) else { assert false; return }
@@ -296,7 +296,7 @@ test "display sync cadence, deltas, removals, unloaded chunks and serial regress
 
         // Unloading B's chunk removes it from the snapshot and from the client world.
         marrow.sim_set_chunk_loaded(server, 0i32, 1i32, 0i32, false)
-        display_sync_tick(mut sync, w, 81u64, cat.chan_s2c)
+        ds_tick(mut sync, w, 81u64, cat.chan_s2c)
         assert ds_packet_count(server, 1u32, cat.chan_s2c) == 6u64
         let b6: Vec<u8> = ds_last_packet(server, 1u32, cat.chan_s2c)
         let .Some((s6, n6)) = decode_display_packet(b6.view_of()) else { assert false; return }
@@ -337,7 +337,7 @@ test "display sync transfers watering can MCP1 and drops oversized patches" {
         let c2: u64 = world_upsert_node(mut w, pos_key(0i32, 2i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
         w.nodes[c2].slots[0u64] = stack_new(mc_hash("diamond"), 1u32, heavy_meta)
         let sync: MaDisplaySync = MaDisplaySync.new()
-        display_sync_tick(mut sync, w, 1u64, cat.chan_s2c)
+        ds_tick(mut sync, w, 1u64, cat.chan_s2c)
         let pkt: Vec<u8> = ds_last_packet(server, 1u32, cat.chan_s2c)
         assert pkt.len() > 0u64 && pkt.len() <= DISPLAY_PACKET_LIMIT
         pkt
@@ -356,4 +356,10 @@ test "display sync transfers watering can MCP1 and drops oversized patches" {
         assert heavy.stack.item_hash == mc_hash("diamond") && heavy.stack.count == 1u32
         assert heavy.stack.meta_id == 0u32
     }
+}
+
+priv fn ds_tick(mut sync: MaDisplaySync, w: MaWorld, tick: u64, channel: u64) needs { marrow.WorldRead, marrow.Net } {
+    let players: [u32; 1024] = [0u32; 1024]
+    let count = marrow.WorldRead.player_list(mut players).to_u64()
+    display_sync_tick(mut sync, w, tick, channel, players[0u64..count])
 }

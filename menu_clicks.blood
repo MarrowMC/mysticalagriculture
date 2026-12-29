@@ -41,7 +41,7 @@ pub fn handle_menu_click(mut st: MaLiveState, pid: u32, screen: u16, click: Menu
     }
     let (_, creative) = hk_player_alive_creative(pid)
     if !st.unmirrored_meta.is_empty() {
-        if hk_flush_unmirrored_meta(mut st) { marrow.Save.mark_dirty() }
+        retry_component_mirror(mut st)
         if hk_node_has_unmirrored(st, st.world.nodes[ni]) || hk_meta_is_unmirrored(st, st.menus[mi].carried.meta_id) { return }
     }
     let menu = st.menus[mi]

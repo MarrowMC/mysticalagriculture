@@ -255,9 +255,9 @@ priv fn display_serial_newer(inc: u32, cur: u32) -> bool {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn display_pid_online(pids: [u32], count: u64, pid: u32) -> bool {
+priv fn display_pid_online(pids: [u32], pid: u32) -> bool {
     let i: u64 = 0u64
-    while i < count {
+    while i < pids.len() {
         if pids[i] == pid { return true }
         i += 1u64
     }
@@ -331,13 +331,12 @@ priv fn display_collect(w: MaWorld, pid: u32, mut out: Vec<DisplayNode>) needs {
 
 /// Server tick entry: sends changed complete snapshots to online players at most once per
 /// `DISPLAY_SYNC_PERIOD` ticks. Empty snapshots clear removed/unloaded nodes on the client.
-pub fn display_sync_tick(mut sync: MaDisplaySync, w: MaWorld, tick: u64, chan_s2c: u64) needs { marrow.WorldRead, marrow.Net } {
-    let pids: [u32; 1024] = [0u32; 1024]
-    let count: u64 = marrow.WorldRead.player_list(mut pids).to_u64()
+pub fn display_sync_tick(mut sync: MaDisplaySync, w: MaWorld, tick: u64, chan_s2c: u64, pids: [u32]) needs { marrow.WorldRead, marrow.Net } {
+    let count = pids.len()
     // Prune caches for players no longer online.
     let qi: u64 = 0u64
     while qi < sync.peers.len() {
-        if !display_pid_online(pids, count, sync.peers[qi].pid) {
+        if !display_pid_online(pids, sync.peers[qi].pid) {
             let last: u64 = sync.peers.len() - 1u64
             if qi != last { sync.peers[qi] = sync.peers[last] }
             let _ = try sync.peers.pop()
@@ -385,4 +384,13 @@ pub fn display_sync_tick(mut sync: MaDisplaySync, w: MaWorld, tick: u64, chan_s2
         }
         pi += 1u64
     }
+}
+
+/// Use the same tick roster as player effects. A lone integrated viewer can
+/// already see the world; keep visiting old peers until they are pruned.
+pub fn sync_player_displays(mut st: MaLiveState, players: [u32]) needs { marrow.WorldRead, marrow.Net } {
+    if players.len() <= 1u64 && st.client_pid != 0u32 && st.display_sync.peers.is_empty() { return }
+    let sync = std.mem.replace<MaDisplaySync>(mut st.display_sync, MaDisplaySync.new())
+    display_sync_tick(mut sync, st.world, st.server_tick, st.cat.chan_s2c, players)
+    st.display_sync = move sync
 }
