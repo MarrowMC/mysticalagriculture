@@ -197,7 +197,15 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/fill -24 64 -24 28 76 24 minecraft:air"
+        "text": "/fill -24 64 -24 28 69 24 minecraft:air"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -24 70 -24 28 76 24 minecraft:air"
       }
     },
     {
