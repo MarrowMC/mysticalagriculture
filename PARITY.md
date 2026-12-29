@@ -15,9 +15,9 @@
 ## Verification and open comparisons
 
 - The spawner matches Cucumber 9.0.7: `randInt(0, 49)` includes both endpoints. Index 49 gives offset (−3, +4), one column beyond the square, on 1 in 50 draws.
-- `marrow test`: 170/170 passed (including the 17 historical cases), no cached verdicts, skips or refusals. Blood lint and strict wiring passed; Marrow reported 10 English-name warnings for nine essence models and the unused guidebook model. All 593 item definitions have English names.
+- `marrow test`: 177/177 passed (including the 17 historical cases), no cached verdicts, skips or refusals. Blood lint and strict wiring passed; Marrow reported 10 English-name warnings for nine essence models and the unused guidebook model. All 593 item definitions have English names.
 - Release fuse and three fault profiles: 200 × 100 steps at 5%, 200 × 100 at 25%, 630 × 100 at 25%. No traps or violations; the last profile reaches 210/210 blocks. These checks do not compare two game clients.
-- Optimized build SHA-256: `020ea8ccacd68d5b3309c2b06c82a6d3f5248e684024e79233de4b5497ac06bc`. All four strict Minecraft 26.4.1 scenarios passed sequentially with the runtime required: working slice 511/511 including relaunch, ultrawide 87/87, full scenario 875/875 and world generation 84/84. The upstream arena cleanup split added two steps. These are 1,557 checks, not an exhaustive equivalence proof. On the previous build a concurrent run missed the furnace GUI; the cause is unconfirmed.
+- Optimized build SHA-256: `4e234b523c133e4de7d4da8583b52fda9846dc896eaf129ccfb0c3285423dd67`. All four strict Minecraft 26.4.1 scenarios passed sequentially with the runtime required: working slice 511/511 including relaunch, ultrawide 87/87, full scenario 875/875 and world generation 84/84. The upstream arena cleanup split added two steps. These are 1,557 checks, not an exhaustive equivalence proof. On the previous build a concurrent run missed the furnace GUI; the cause is unconfirmed.
 - Compatibility: `save_codec_tests.blood`, `menu_tests.blood` and `config_tests.blood` pin the byte fingerprints from `5d2ce7b` for both MAS1 and MAPD versions, the component-bearing menu and config, plus literal click and close packets. The optimized server loaded a pre-refactor world and served both the old (`5d2ce7b`) and new clients simultaneously. Both saw the same three iron; the old client disconnected with five gold on its cursor and rejoined with exactly five. After retrieval the server reported the original inventories. This is a local offline-profile test, not public-server authentication testing.
 - Parity checkpoint dedicated loopback retest: English and Traditional Chinese clients saw the same 3 iron in one furnace while only the second held 5 gold. After disconnecting and rejoining, that player had exactly 5 gold; the first retrieved the 3 iron. Server inventory queries confirmed the totals, and both clients reported one active mod and zero traps.
 - Previous archive (`6586b266…`), dedicated loopback retest after restart: English and German clients opened the same furnace. Both saw the three iron A inserted; only B saw five gold on the cursor. B disconnected while carrying it, then rejoined with exactly five gold and could still see the three iron. After A retrieved the iron, server queries confirmed both original inventories. Both clients reported one active mod and zero traps.
@@ -29,10 +29,10 @@
 
 ## Machine tick comparison
 
-The baseline is `5787eb4`. A tick-local `ProcessingTick` shares successful smelting matches by dimension, item and component ID, and output limits by item and component ID. The eight entries per lookup are discarded each tick. Missing replies, upgrade speeds, slot capacity checks, progress and energy stay machine-specific.
+The baseline is `5787eb4`. A tick-local `ProcessingTick` shares successful smelting matches by dimension, item and component ID, and output limits by item and component ID. The original eight entries per lookup were discarded each tick. The [diverse farm comparison](#diverse-recipes-and-irrigation) covers the current sizes. Missing replies, upgrade speeds, slot capacity checks, progress and energy stay machine-specific.
 
 - Dedicated loopback, two headless players, 256 raw-iron furnaces, 256 diamond seed reprocessors, 1,024 crop columns with four accelerators each. Minecraft random ticks were disabled; accelerator pulses were enabled. Temporary Blood probes seeded inventories and measured elapsed time with `Core.monotonic_ns()` every third tick from tick 61 through 658. Both builds reported 512 active machines, 4,096 accelerators and identical aggregate output at all 200 samples, ending at 2,478 items.
-- With the server pinned to the same three cores and clients on separate cores, median machine time fell from 680 to 257 µs. The measured section from the node loop through display sync fell from 855 to 453 µs (p95: 1,480 to 1,005 µs). Without CPU pinning the median also fell, but p95 rose from 1,772 to 2,174 µs. These are workload-specific samples, not a general TPS guarantee. Distinct recipes that collide can still require one host call per machine.
+- With the server pinned to the same three cores and clients on separate cores, median machine time fell from 680 to 257 µs. The measured section from the node loop through display sync fell from 855 to 453 µs (p95: 1,480 to 1,005 µs). Without CPU pinning the median also fell, but p95 rose from 1,772 to 2,174 µs. These are workload-specific samples, not a general TPS guarantee. At that checkpoint, distinct recipes colliding in the same slot could still require one host call per machine.
 - Without probes, each of those two releases loaded a copy of the same saved farm with two clients. After a 200-tick warmup, three `tick sprint 600t` runs reported 1.28/1.12/1.19 ms per tick on the checkpoint, 0.68/0.47/0.40 on the new build, then 1.17/0.95/0.85 back on the checkpoint. The first baseline overlapped the headless test suite; the final baseline did not. Sprint timing includes the entire server, not just this mod.
 
 ### Refactor versus optimized baseline
@@ -72,6 +72,49 @@ The release through `723f910` reduced median time but **did not improve worst-ca
 - The accelerator median fell from 133 to 110 µs. The largest observed after spike spent 3,789 µs in the reprocessor half of the node loop. The cause is not isolated. The repeat alone also showed a lower median and a higher maximum.
 - Machine output, player count, active machines and accelerator count matched on all 2,400 paired ticks. Live crop and RNG traces varied even between baseline runs. A separate deterministic SimHost comparison against the original scalar implementation matched each tick's crop states, saved world bytes and next random value for four seeds × 160 ticks. Each of four live checks also compared all 1,024 soil beds against scalar reads at the same instant with zero differences.
 - Separate lookup probe after the timed window: 1,024 position queries, half hits, half misses, four runs. At 8,192 nodes the linear scan took 2.845–2.950 ms per batch, versus 6.1–6.6 µs indexed, with matching result checksums. This excludes index construction and does not predict total TPS. The position map is derived on load, never serialized. Add and remove nodes through `world_upsert_node` and `world_remove_node`; mutating the vector structure or positions directly can invalidate it.
+
+### Isolating machine stalls after `12e8ba4`
+
+Separate temporary Blood timers bracketed each call to `match_cooking` and `known_stack_limit` on cache misses. On the original iron-only workload, **every measured tick** in three 600-tick baseline runs made one cooking query and two output-limit queries. Two runs stayed under 1 ms. In the third, the 2.606 ms peak coincided with 1.833 ms of server-thread scheduling delay; only 0.591 ms was inside the three lookups. A separate JVM method-tracing run showed spikes in different parts of the loop.
+
+A 600-tick post-change iron-only run still made exactly those three queries per tick. Its two samples over 1 ms included one where the seed output-limit lookup alone took 933 µs of the 959 µs reprocessor pass, with no corresponding recorded safepoint or scheduling delay above 50 µs. There is no safe server-side revision signal here to reuse mutable host replies across ticks. The earlier 4.1 ms observation had no per-call or scheduler trace, so its specific cause cannot be recovered.
+
+Two distinct mechanisms appeared in follow-up tests:
+
+- **Time off CPU and JVM pauses.** In a mixed-input diagnostic run, a 4.207 ms sample included a 3.731 ms increase in Linux server-thread run-queue delay. All nine samples over 1 ms in that run overlapped measured scheduling delays. Another run's 29.984 ms sample overlapped a 29.187 ms G1 safepoint. The scheduler counter was sampled about every millisecond; these observations are not precise subtractions from elapsed time.
+- **Avoidable host calls.** Raw iron and potatoes in alternating furnaces collide in both lookup tables: both inputs start at slot 2 and both outputs at slot 7. Replacing the previous entry on each collision caused 256 cooking queries and 257 limit queries per tick including the seed reprocessors. With the original eight-slot tables, bounded probing reduced that to 2 and 3, respectively, throughout 600 instrumented ticks. Only successful replies are stored. Full identities, per-machine capacity checks, and the one-tick lifetime are unchanged.
+
+Timing comparison without the per-call timers or JVM method tracing: two players, 128 raw-iron and 128 potato furnaces interleaved in insertion order, 256 diamond seed reprocessors and 4,096 accelerators. Four fresh servers ran before/after/after/before. The same outer probes measured ticks 61–660, with all samples retained. The only production difference was `processing.blood`.
+
+| Node loop through display sync | Median | p95 | p99 | Maximum | Over 1 ms |
+|---|---:|---:|---:|---:|---:|
+| Direct replacement | 501 µs | 545 µs | 753 µs | 35.980 ms | 8/1,200 |
+| Bounded probing | 270 µs | 369 µs | 690 µs | 8.128 ms | 7/1,200 |
+
+The machine loop alone fell from 370 to 143 µs at the median. Both before-run maxima coincided with young-generation collections in the same logged second. Both versions still exceeded 5 ms twice; the maximum is not a latency bound. All 1,200 paired samples matched on player, active machine, accelerator and aggregate output counts, ending at 2,484 items. The mixed-input result is separate from the original iron-only comparison.
+
+### Diverse recipes and irrigation
+
+The previous mixed farm fit into eight entries. Cycling through 16 smelting recipes and 16 seed types on the same 512 machines exceeded both tables. Separate probes saw 194 cooking and 466 stack-limit lookups per tick. With 32 cooking entries and 64 limit entries, the host answered once per distinct key (16 and 32 calls). The stack-local `ProcessingTick` grew from 776 to 4,104 bytes, once per node walk, without heap allocation or cross-tick reuse. More distinct keys than slots can still cause replacements.
+
+Two fresh 600-tick runs per build, before/before/after/after, used sticks so the machines refueled together every 50 ticks. The comparison below omits the per-call timers but retains every tick including refuels and JVM pauses. All 1,200 paired machine output counts matched and machine save fingerprints agreed at ticks 200, 400 and 660.
+
+| Node loop through display sync | Median | p95 | p99 | Maximum | Over 1 ms |
+|---|---:|---:|---:|---:|---:|
+| 8 cooking / 8 limits | 645 µs | 771 µs | 1,556 µs | 24.901 ms | 22/1,200 |
+| 32 cooking / 64 limits | 284 µs | 452 µs | 1,154 µs | 2.654 ms | 18/1,200 |
+
+Both baseline maxima coincided with G1 collections in the same logged second. The maximum is not a guaranteed speedup. In a separate timed pass all 12 refuel ticks still queried fuel 512 times. Minecraft resolves `COOKING_FUEL` against a loot context that can vary between calls, so fuel is intentionally not shared.
+
+Farmland now checks the same 9 × 2 × 9 region in three strips and falls back to cell reads on incomplete replies. On the live farm, timed batches of 32 checks (32 batches before, 64 after) reduced median time per dry check from 36.31 to 3.52 µs and last-cell water from 35.99 to 3.34 µs. Water at the first cell was slower (0.23 to 0.37 µs). These separate probes ran after the machine timings, not inside them.
+
+### Automation and menu queries
+
+The insertion path now asks for fuel only if that face can feed the machine’s fuel slot. It reads the live stack limit only if varying the limit from 1 to 99 could change a slot transfer. Menu clicks check fuel on the stack that can actually enter a fuel slot, not both stacks on every click. This does **not** reuse fuel results: the live stick and coal components reference context providers, not literal burn times. The datapack revision alone cannot tell whether two evaluations will agree.
+
+A dedicated-server probe timed six batches of 256 simulated reprocessor insertions per sample. Four runs (before/after/after/before) produced 128 samples per version. The median sum of batch times fell from **1.038 ms to 0.306 ms**; p95 fell from 5.172 to 1.705 ms. All 196,608 decisions per version gave matching batch totals. This measures insertion logic with live host queries, not an entire tick or the PortBus transport. The top-feed merge still needs a live limit and its p95 rose from 707 to 861 µs per batch.
+
+A separate SimHost comparison against the previous code checked exact amounts and final node state for 91,000 port cases (all 13 node kinds, seven face values, stack sizes, components and inventory states), including simulation without mutation. Across 20,800 click cases, cursor, inventory, machine state and click outcomes matched.
 
 ## World generation comparison
 
