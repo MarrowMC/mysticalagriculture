@@ -16,17 +16,13 @@ priv fn hk_has_redstone(pos: PosKey) -> bool needs { marrow.WorldRead } {
     marrow.WorldRead.redstone_get(pos.dim, pos.x, pos.y, pos.z) > 0u8
 }
 
-
-
-priv fn hk_tick_powered(mut st: MaLiveState, ni: u64, mut batch: ProcessingTick) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
-    let n: MaNode = st.world.nodes[ni]
-    let (_, _, fuel_slot) = node_machine_base(n.kind)
-    let (op_t, fu, cap) = node_machine_stats(st.cat, n)
-    let (bt, rem_h, rem_m) = if n.fuel_left <= 0i32 && !stack_is_empty(n.slots[fuel_slot]) {
-        let fs: MaStack = n.slots[fuel_slot]
-        lookup_fuel(n.pos.dim, fs.item_hash, fs.meta_id)
-    } else { (0i32, 0u64, 0u32) }
-    let changed: bool = node_step_fuel_meta(mut n, fuel_slot, fu, cap, bt, rem_h, rem_m)
+/// The server commits the node once, after refuelling and attempting one operation.
+pub fn tick_machine(mut st: MaLiveState, ni: u64, mut batch: ProcessingTick) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let n = st.world.nodes[ni]
+    let rates = node_machine_stats(st.cat, n)
+    let op_t = rates.ticks
+    let fu = rates.cost
+    let changed = refuel_machine(mut n, rates)
     let was_run: bool = n.active
     n.active = false
 

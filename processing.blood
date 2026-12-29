@@ -57,7 +57,7 @@ pub fn machine_quick_input_valid(cat: MaCatalog, rb: MaRecipeBook, kind: u8, dim
 pub fn machine_extract(cat: MaCatalog, mut n: MaNode, face: u8, item: u64, meta: u32, amount: u32, simulate: bool) -> u32 needs { marrow.WorldRead } {
     if face > 5u8 || amount == 0u32 { return 0u32 }
     if be_is_powered(n.kind) {
-        let (_, _, slot) = node_machine_base(n.kind)
+        let slot = machine_fuel_slot(n.kind)
         let fuel = n.slots[slot]
         if !stack_is_empty(fuel) && (item == 0u64 || (item == fuel.item_hash && meta == fuel.meta_id)) && lookup_fuel(n.pos.dim, fuel.item_hash, fuel.meta_id).0 <= 0i32 {
             let moved = std.num.min(amount, fuel.count)

@@ -140,14 +140,14 @@ test "machine base stats scale with upgrade tier and furnace uses the recipe coo
     let cat: MaCatalog = MaCatalog.new()
     let f: MaNode = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_FURNACE, 2u8)
     // Upgrade-less machine: OPERATION_TIME 200, FUEL_USAGE 20, FUEL_CAPACITY 80000.
-    let (op0, fu0, cap0) = node_machine_stats(cat, f)
-    assert op0 == 200i32 && fu0 == 20i32 && cap0 == 80000i32
+    let plain = node_machine_stats(cat, f)
+    assert plain.ticks == 200i32 && plain.cost == 20i32 && plain.capacity == 80000i32
     // Tertium upgrade (tier 3): 0.4x time, 6x usage, 4x capacity.
     let f3: MaNode = f
     f3.upgrade = stack_new(ma_hash("tertium_upgrade"), 1u32, 0u32)
     assert node_upgrade_tier(cat, f3) == 3u8
-    let (op3, fu3, cap3) = node_machine_stats(cat, f3)
-    assert op3 == 80i32 && fu3 == 120i32 && cap3 == 320000i32
+    let upgraded = node_machine_stats(cat, f3)
+    assert upgraded.ticks == 80i32 && upgraded.cost == 120i32 && upgraded.capacity == 320000i32
     // Upstream `getOperationTime` substitutes the smelting recipe cooking time before scaling.
     assert node_machine_op_time(BE_FURNACE, 0u8, 100i32) == 100i32
     assert node_machine_op_time(BE_FURNACE, 3u8, 100i32) == 40i32
@@ -310,14 +310,14 @@ test "fuel burning fills the energy buffer only up to the tier capacity" {
     let n: MaNode = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_FURNACE, 2u8)
     n.slots[1u64] = stack_new(h_coal, 3u32, 0u32)
     // Coal burns 1600 ticks * FUEL_TICK_MULTIPLIER(20) = 32000 FE, one item consumed.
-    assert node_step_fuel(mut n, 1u64, 20i32, 80000i32, 1600i32, 0u64)
+    assert node_step_fuel(mut n, machine_rates(BE_FURNACE, 0u8), 1600i32, stack_empty())
     assert n.fuel_item_value == 32000i32 && n.fuel_left == 31960i32 && n.energy == 40i32
     assert n.slots[1u64].count == 2u32
     // Negative: a full buffer neither ignites nor burns fuel.
     let full: MaNode = MaNode.new(pos_key(0i32, 1i32, 64i32, 0i32), BE_FURNACE, 2u8)
     full.slots[1u64] = stack_new(h_coal, 3u32, 0u32)
     full.energy = 80000i32
-    assert !node_step_fuel(mut full, 1u64, 20i32, 80000i32, 1600i32, 0u64)
+    assert !node_step_fuel(mut full, machine_rates(BE_FURNACE, 0u8), 1600i32, stack_empty())
     assert full.slots[1u64].count == 3u32 && full.fuel_left == 0i32
     // Tier-3 capacity (320000) lets the buffer fill past the base capacity.
     let big: MaNode = MaNode.new(pos_key(0i32, 2i32, 64i32, 0i32), BE_FURNACE, 2u8)
@@ -325,11 +325,47 @@ test "fuel burning fills the energy buffer only up to the tier capacity" {
     big.energy = 319900i32
     big.slots[1u64] = stack_new(h_coal, 1u32, 0u32)
     // rate = fuel_usage(120) * 2 = 240, room = 100 -> step 100, buffer reaches exactly 320000.
-    assert node_step_fuel(mut big, 1u64, 120i32, 320000i32, 1600i32, 0u64)
+    assert node_step_fuel(mut big, machine_rates(BE_FURNACE, 3u8), 1600i32, stack_empty())
     assert big.energy == 320000i32 && big.fuel_left == 31900i32
     // Negative: a non-fuel item (0 burn ticks) is never consumed.
     let bad: MaNode = MaNode.new(pos_key(0i32, 3i32, 64i32, 0i32), BE_FURNACE, 2u8)
     bad.slots[1u64] = stack_new(mc_hash("iron_ingot"), 2u32, 0u32)
-    assert !node_step_fuel(mut bad, 1u64, 20i32, 80000i32, 0i32, 0u64)
+    assert !node_step_fuel(mut bad, machine_rates(BE_FURNACE, 0u8), 0i32, stack_empty())
     assert bad.slots[1u64].count == 2u32 && bad.energy == 0i32
+}
+
+test "powered tick spends freshly generated energy and stops without resetting a blocked job" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let raw = mc_hash("raw_iron")
+    let ingot = mc_hash("iron_ingot")
+    marrow.sim_add_cooking_recipe(sim, marrow.COOKING_SMELTING, raw, marrow.CookingMatch {
+        result: stack_to_handle(stack_new(ingot, 1u32, 0u32)), experience: 0.0f32, cooking_time: 2u32,
+    })
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let .Some(lease) = hk_claim() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let n = MaNode.new(pos_key(0i32, 1i32, 64i32, 1i32), BE_FURNACE, 2u8)
+        n.fuel_left = 40i32
+        n.fuel_item_value = 40i32
+        n.slots[0u64] = stack_new(raw, 1u32, 0u32)
+        sl[0u64].world.nodes.push(n)
+        tick_machine(mut sl[0u64], 0u64, mut ProcessingTick.new())
+        let running = sl[0u64].world.nodes[0u64]
+        assert running.active && running.progress == 1i32 && running.energy == 20i32
+        assert running.fuel_left == 0i32 && running.fuel_item_value == 0i32
+        sl[0u64].world.nodes[0u64].slots[2u64] = stack_new(ingot, 64u32, 0u32)
+        sl[0u64].dirty = false
+        tick_machine(mut sl[0u64], 0u64, mut ProcessingTick.new())
+        let paused = sl[0u64].world.nodes[0u64]
+        assert !paused.active && paused.progress == 1i32 && paused.energy == 20i32
+        assert sl[0u64].dirty && paused.slots[0u64] == n.slots[0u64]
+        sl[0u64].world.nodes[0u64].slots[2u64] = stack_empty()
+        tick_machine(mut sl[0u64], 0u64, mut ProcessingTick.new())
+        let finished = sl[0u64].world.nodes[0u64]
+        assert finished.active && finished.progress == 0i32 && finished.energy == 0i32
+        assert stack_is_empty(finished.slots[0u64]) && finished.slots[2u64] == stack_new(ingot, 1u32, 0u32)
+    }
 }

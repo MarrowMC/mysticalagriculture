@@ -143,7 +143,7 @@ pub fn on_port_io() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, ma
             }
             let _: bool = marrow.WorldWrite.port_io_reply(moved, empty_slots)
         } else if req.op == marrow.PORT_IO_OP_QUERY {
-            let (_, _, cap) = node_machine_stats(sl[0u64].cat, n)
+            let cap = node_machine_stats(sl[0u64].cat, n).capacity
             let sv: [marrow.PortSlotView; 1] = [marrow.PortSlotView {
                 resource_hash: 0u64, amount: n.energy.to_i64(), capacity: cap.to_i64(), meta_id: 0u32, flags: 0u32,
             }]

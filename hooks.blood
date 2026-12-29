@@ -400,7 +400,7 @@ pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
             if nd.kind == BE_INFUSION_ALTAR || nd.kind == BE_AWAKENING_ALTAR {
                 tick_altar(mut sl[0u64], i)
             } else if be_is_powered(nd.kind) {
-                hk_tick_powered(mut sl[0u64], i, mut batch)
+                tick_machine(mut sl[0u64], i, mut batch)
             }
             let after: MaNode = sl[0u64].world.nodes[i]
             let cl: u8 = node_comparator_level(sl[0u64].cat, after)

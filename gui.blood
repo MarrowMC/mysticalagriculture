@@ -155,7 +155,7 @@ priv fn g_draw_energy(
     my: f32,
     mut energy_tip: bool,
 ) needs { marrow.Ui } {
-    let (_, _, cap) = node_machine_stats(cat, n)
+    let cap = node_machine_stats(cat, n).capacity
     let er: marrow.Rect = marrow.rect(lx + 7.0f32, ty + 17.0f32, 14.0f32, 78.0f32)
     // Recessed pixel-art FE gauge with crisp 1px bevels and a single hover tooltip.
     g_fill(er.x, er.y, er.w, er.h, 0x373737FFu32)
@@ -263,7 +263,7 @@ pub fn render_node_screen(
         let uy = ty + 8.0f32
         g_slot(th, "ma_upg", n.upgrade, VSLOT_UPGRADE, ux, uy, mx, my, mut act, mut hovered)
         upg_empty_tip = stack_is_empty(n.upgrade) && g_in_rect(mx, my, ux, uy, 18.0f32, 18.0f32)
-        let (_, _, fuel) = node_machine_base(n.kind)
+        let fuel = machine_fuel_slot(n.kind)
         g_slot(th, "ma_m_fuel", n.slots[fuel], fuel.to_i32(), lx + 29.0f32, ty + 55.0f32, mx, my, mut act, mut hovered)
         g_draw_flame(lx + 31.0f32, ty + 39.0f32, g_ratio(n.fuel_left, n.fuel_item_value))
         if n.kind == BE_HARVESTER {
@@ -305,11 +305,11 @@ pub fn render_node_screen(
                 let _ = kit_vanilla.mc_item_tooltip_sdk("ma_tip", hovered.item_hash, hovered.meta_id, extra.view_of(), "")
             }
         } else if energy_tip {
-            let (_, fu, cap) = node_machine_stats(cat, n)
+            let rates = node_machine_stats(cat, n)
             let op_t = processing_time(cat, n)
-            let l0: str = ma_lang_args("", "tooltip.mysticalagriculture.machine_energy", "%s / %s FE", "${n.energy}", "${cap}")
+            let l0: str = ma_lang_args("", "tooltip.mysticalagriculture.machine_energy", "%s / %s FE", "${n.energy}", "${rates.capacity}")
             let l1: str = ma_lang_args("", "tooltip.mysticalagriculture.machine_speed", "Operation Speed: %st", "${op_t}", "")
-            let l2: str = ma_lang_args("", "tooltip.mysticalagriculture.machine_fuel_rate", "Fuel Usage: %s/t", "${fu} FE", "")
+            let l2: str = ma_lang_args("", "tooltip.mysticalagriculture.machine_fuel_rate", "Fuel Usage: %s/t", "${rates.cost} FE", "")
             let lines: [str; 2] = [l1, l2]
             menu_hint("ma_fe_tip", l0, lines)
         } else if upg_empty_tip {

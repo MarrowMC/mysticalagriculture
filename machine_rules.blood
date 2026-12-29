@@ -1,16 +1,21 @@
 namespace mysticalagriculture
 
-/// Returns base `(operation_time, fuel_usage, fuel_slot)` for a powered machine.
+/// The GUI, ports and server use the same slot and upgraded energy budget.
+@derive(Copy, Eq)
+pub struct MachineRates {
+    pub ticks: i32
+    pub cost: i32
+    pub capacity: i32
+    pub fuel_slot: u64
+    pub tier: u8
+}
+
 @budget(max_heap_allocs: 0)
-pub fn node_machine_base(kind: u8) -> (i32, i32, u64) {
+pub fn machine_fuel_slot(kind: u8) -> u64 {
     match kind {
-        BE_FURNACE => (200i32, 20i32, 1u64),
-        BE_REPROCESSOR => (200i32, 20i32, 1u64),
-        BE_SOUL_EXTRACTOR => (100i32, 40i32, 1u64),
-        BE_HARVESTER => (100i32, 40i32, 0u64),
-        BE_SPAWNER => (200i32, 20i32, 1u64),
-        BE_ORE_INFUSER => (200i32, 20i32, 2u64),
-        _ => (200i32, 20i32, 0u64),
+        BE_ORE_INFUSER => 2u64,
+        BE_HARVESTER => 0u64,
+        _ => if be_is_powered(kind) { 1u64 } else { 0u64 },
     }
 }
 
@@ -27,27 +32,40 @@ pub fn node_upgrade_tier(cat: MaCatalog, n: MaNode) -> u8 {
 /// constant base time.
 @budget(max_heap_allocs: 0)
 pub fn node_machine_op_time(kind: u8, tier: u8, cooking_time: i32) -> i32 {
-    let (bt, _, _) = node_machine_base(kind)
-    let base: i32 = if kind == BE_FURNACE && cooking_time > 0i32 { cooking_time } else { bt }
+    if kind == BE_FURNACE && cooking_time > 0i32 { return upgrade_op_time(cooking_time, tier) }
+    let base = if kind == BE_SOUL_EXTRACTOR || kind == BE_HARVESTER { 100i32 } else { 200i32 }
     upgrade_op_time(base, tier)
 }
 
-/// Returns `(op_time, fuel_usage, fuel_cap)` for powered machine `n`.
 @budget(max_heap_allocs: 0)
-pub fn node_machine_stats(cat: MaCatalog, n: MaNode) -> (i32, i32, i32) {
-    let (_, bu, _) = node_machine_base(n.kind)
-    let tier: u8 = node_upgrade_tier(cat, n)
-    (node_machine_op_time(n.kind, tier, 0i32), upgrade_fuel_usage(bu, tier), upgrade_fuel_cap(BASE_FUEL_CAP, tier))
+pub fn machine_rates(kind: u8, tier: u8) -> MachineRates {
+    let base_cost = if kind == BE_SOUL_EXTRACTOR || kind == BE_HARVESTER { 40i32 } else { 20i32 }
+    MachineRates {
+        ticks: node_machine_op_time(kind, tier, 0i32), cost: upgrade_fuel_usage(base_cost, tier),
+        capacity: upgrade_fuel_cap(BASE_FUEL_CAP, tier), fuel_slot: machine_fuel_slot(kind), tier,
+    }
 }
 
-/// Steps solid-fuel burning into the FE buffer on a powered machine (returns `true` if mutated).
 @budget(max_heap_allocs: 0)
-pub fn node_step_fuel(mut n: MaNode, fuel_slot: u64, fuel_usage: i32, fuel_cap: i32, burn_ticks: i32, rem_hash: u64) -> bool {
-    node_step_fuel_meta(mut n, fuel_slot, fuel_usage, fuel_cap, burn_ticks, rem_hash, 0u32)
+pub fn node_machine_stats(cat: MaCatalog, n: MaNode) -> MachineRates {
+    machine_rates(n.kind, node_upgrade_tier(cat, n))
 }
 
-/// Steps solid-fuel burning and FE refill on `n`, preserving `rem_meta` on fuel remainders.
-pub fn node_step_fuel_meta(mut n: MaNode, fuel_slot: u64, fuel_usage: i32, fuel_cap: i32, burn_ticks: i32, rem_hash: u64, rem_meta: u32) -> bool {
+/// Never query fuel metadata while an existing burn is in progress.
+pub fn refuel_machine(mut n: MaNode, rates: MachineRates) -> bool needs { marrow.WorldRead } {
+    let fuel = n.slots[rates.fuel_slot]
+    if n.fuel_left <= 0i32 && !stack_is_empty(fuel) {
+        let (burn_ticks, item, meta) = lookup_fuel(n.pos.dim, fuel.item_hash, fuel.meta_id)
+        return node_step_fuel(mut n, rates, burn_ticks, stack_new(item, 1u32, meta))
+    }
+    node_step_fuel(mut n, rates, 0i32, stack_empty())
+}
+
+/// Burn fuel and preserve container components when replacing the last item.
+@budget(max_heap_allocs: 0)
+pub fn node_step_fuel(mut n: MaNode, rates: MachineRates, burn_ticks: i32, remainder: MaStack) -> bool {
+    let fuel_slot = rates.fuel_slot
+    let fuel_cap = rates.capacity
     let changed: bool = false
     if n.energy > fuel_cap {
         n.energy = fuel_cap
@@ -57,14 +75,13 @@ pub fn node_step_fuel_meta(mut n: MaNode, fuel_slot: u64, fuel_usage: i32, fuel_
     if n.fuel_left <= 0i32 && !stack_is_empty(n.slots[fuel_slot]) && burn_ticks > 0i32 {
         let fs: MaStack = n.slots[fuel_slot]
         // Only consume bucketed fuel (like lava_bucket) when count == 1 so remainder never voids.
-        if rem_hash == 0u64 || fs.count == 1u32 {
+        if stack_is_empty(remainder) || fs.count == 1u32 {
             let fe64: i64 = burn_ticks.to_i64() * FUEL_TICK_MULT.to_i64()
             let fe_val: i32 = if fe64 > 1_000_000_000i64 { 1_000_000_000i32 } else { fe64.to_i32() }
             n.fuel_item_value = fe_val
             n.fuel_left = fe_val
-            if rem_hash != 0u64 {
-                let rm: u32 = if rem_meta == META_ID_INVALID { 0u32 } else { rem_meta }
-                n.slots[fuel_slot] = stack_new(rem_hash, 1u32, rm)
+            if !stack_is_empty(remainder) {
+                n.slots[fuel_slot] = remainder
             } else if fs.count <= 1u32 {
                 n.slots[fuel_slot] = stack_empty()
             } else {
@@ -74,7 +91,7 @@ pub fn node_step_fuel_meta(mut n: MaNode, fuel_slot: u64, fuel_usage: i32, fuel_
         }
     }
     if n.fuel_left > 0i32 {
-        let rate: i32 = fuel_usage * 2i32
+        let rate: i32 = rates.cost * 2i32
         let room: i32 = fuel_cap - n.energy
         let step: i32 = std.num.min(std.num.min(n.fuel_left, rate), room)
         if step > 0i32 {
@@ -94,7 +111,7 @@ pub fn node_step_fuel_meta(mut n: MaNode, fuel_slot: u64, fuel_usage: i32, fuel_
 @budget(max_heap_allocs: 0)
 pub fn node_insert_energy(cat: MaCatalog, mut n: MaNode, amount: i64, simulate: bool) -> i64 {
     if !be_is_powered(n.kind) || amount <= 0i64 { return 0i64 }
-    let (_, _, cap) = node_machine_stats(cat, n)
+    let cap = node_machine_stats(cat, n).capacity
     let room: i64 = (cap - n.energy).to_i64()
     if room <= 0i64 { return 0i64 }
     let take: i64 = if amount < room { amount } else { room }

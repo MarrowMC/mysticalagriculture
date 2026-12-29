@@ -330,7 +330,7 @@ test "PortBus sided item and energy I/O plus fuel burning and lava bucket remain
     assert node_port_insert_item(cat, mut n, 1u8, stack_new(h_seed, 10u32, 0u32), false, 64u32, false) == 10u32
     assert node_port_insert_item(cat, mut n, 0u8, stack_new(h_seed, 5u32, 0u32), false, 64u32, false) == 0u32
     assert node_port_insert_item(cat, mut n, 2u8, stack_new(h_lava, 1u32, 0u32), true, 1u32, false) == 1u32
-    assert node_step_fuel(mut n, 1u64, 20i32, 80000i32, 20000i32, h_bucket)
+    assert node_step_fuel(mut n, machine_rates(BE_REPROCESSOR, 0u8), 20000i32, stack_new(h_bucket, 1u32, 0u32))
     assert n.slots[1u64].item_hash == h_bucket && n.slots[1u64].count == 1u32
     assert n.energy == 40i32 && n.fuel_left == 399960i32
     // Energy insert respects capacity and simulate flag.
@@ -416,7 +416,7 @@ test "spawner display entity cycles every 2 seconds and fuel remainder preserves
     let h_fuel: u64 = content.id_hash("othermod", "super_cell")
     let h_rem: u64 = content.id_hash("othermod", "empty_cell")
     n.slots[1u64] = stack_new(h_fuel, 1u32, 3u32)
-    assert node_step_fuel_meta(mut n, 1u64, 20i32, 80000i32, 200_000_000i32, h_rem, 9u32)
+    assert node_step_fuel(mut n, machine_rates(BE_FURNACE, 0u8), 200_000_000i32, stack_new(h_rem, 1u32, 9u32))
     assert n.slots[1u64].item_hash == h_rem && n.slots[1u64].meta_id == 9u32
     assert n.fuel_item_value == 1_000_000_000i32
 }

@@ -320,7 +320,7 @@ pub fn apply_node_click(
             while i < sc && rem > 0u32 {
                 // Prefer fuel slot for fuel items on powered machines!
                 let try_slot: u64 = if be_is_powered(n.kind) && src_is_fuel {
-                    let (_, _, fs) = node_machine_base(n.kind)
+                    let fs = machine_fuel_slot(n.kind)
                     if i == 0u64 { fs } else if i == fs { 0u64 } else { i }
                 } else { i }
                 if node_can_insert_gui(cat, n, try_slot, cur.item_hash, src_is_fuel) {
