@@ -83,16 +83,32 @@ priv struct HkResolvedMeta {
     pub bytes: Vec<u8>
 }
 
-// Resolves canonical `MCP1` bytes for every valid `meta_id` in `seen`, backfilling from blobs
-// written earlier in this same session during `HOOK_SHUTDOWN` (after `hostQueryHandler` clears),
-// and deduplicates byte-identical patches into `same` (preferring live, lower `meta_id`s).
-priv fn hk_collect_metas_for_ids(
-    mut st: MaLiveState,
-    seen: Set<u32>,
-    is_shutdown: bool,
-    mut bf_loaded: bool,
-    mut bf_world: Vec<MaMetaEntry>,
-    mut bf_pending: Vec<MaMetaEntry>,
+@derive(Copy, Eq)
+pub enum SaveMode {
+    WorldSave
+    Shutdown
+    RefundOnly
+}
+
+// Backfill can only use blobs written during this session. Both codecs must
+// see the same snapshot if the first write replaces one of those blobs.
+priv struct SavePass {
+    mode: SaveMode
+    loaded: bool
+    world: Vec<MaMetaEntry>
+    pending: Vec<MaMetaEntry>
+}
+
+priv fn SavePass.load_backfill(mut pass: SavePass, st: MaLiveState) needs { marrow.Save } {
+    if pass.loaded { return }
+    pass.loaded = true
+    if st.saved_world_this_session && hk_load_world_blob() is .Ok(.Some(ws)) { pass.world = ws.metas }
+    if st.saved_pending_this_session && hk_load_pending_drops_blob() is .Ok(.Some(ps)) { pass.pending = ps.metas }
+}
+
+// Prefer live component bytes and then lower IDs when deduplicating patches.
+priv fn collect_save_metas(
+    mut st: MaLiveState, seen: Set<u32>, mut pass: SavePass,
 ) -> (Vec<MaMetaEntry>, Map<u32, u32>, bool) needs { marrow.WorldRead, marrow.Save } {
     if seen.is_empty() {
         return (Vec.new<MaMetaEntry>(), Map.new<u32, u32>(), false)
@@ -118,7 +134,7 @@ priv fn hk_collect_metas_for_ids(
             } else {
                 missing.push(mid)
             }
-        } else if is_shutdown {
+        } else if pass.mode != .WorldSave {
             // Prefer server-hook-cached bytes on shutdown: `hostQueryHandler` is already cleared
             // and `HOOK_SHUTDOWN` is not a server hook (so local reads redact loot seeds).
             if MaMetaCache.clone_bytes(st.meta_cache, mid) is .Some(raw) {
@@ -141,26 +157,14 @@ priv fn hk_collect_metas_for_ids(
 
     let had_missing: bool = false
     if !missing.is_empty() {
-        if is_shutdown && (st.saved_world_this_session || st.saved_pending_this_session) {
-            if !bf_loaded {
-                bf_loaded = true
-                if st.saved_world_this_session {
-                    if hk_load_world_blob() is .Ok(.Some(ws)) {
-                        bf_world = ws.metas
-                    }
-                }
-                if st.saved_pending_this_session {
-                    if hk_load_pending_drops_blob() is .Ok(.Some(ps)) {
-                        bf_pending = ps.metas
-                    }
-                }
-            }
+        if pass.mode != .WorldSave && (st.saved_world_this_session || st.saved_pending_this_session) {
+            pass.load_backfill(st)
             let mi: u64 = 0u64
             while mi < missing.len() {
                 let mid: u32 = missing[mi]
-                let found: Option<Vec<u8>> = match hk_find_meta_bytes(bf_world.view_of(), mid) {
+                let found: Option<Vec<u8>> = match hk_find_meta_bytes(pass.world.view_of(), mid) {
                     .Some(b) => .Some(move b),
-                    .None => hk_find_meta_bytes(bf_pending.view_of(), mid),
+                    .None => hk_find_meta_bytes(pass.pending.view_of(), mid),
                 }
                 if found is .Some(b) {
                     let _: bool = MaMetaCache.put(mut st.meta_cache, mid, b.view_of())
@@ -362,20 +366,25 @@ priv fn hk_restore_all_metas(
     (move w_remap, move p_remap)
 }
 
-priv fn hk_save_world(mut st: MaLiveState, is_shutdown: bool, write_world: bool) needs { marrow.WorldRead, marrow.Save } {
-    if st.load_failed { return }
-    let none: Map<u32, u32> = Map.new<u32, u32>()
-    let bf_loaded: bool = false
-    let bf_world: Vec<MaMetaEntry> = Vec.new<MaMetaEntry>()
-    let bf_pending: Vec<MaMetaEntry> = Vec.new<MaMetaEntry>()
+/// Only a dirty world needs rewriting at shutdown. Closing the last menus
+/// can produce pending drops after the host has stopped answering queries.
+pub fn save_on_shutdown(mut st: MaLiveState) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let was_dirty = st.dirty
+    close_all_menus(mut st)
+    if !st.dirty { return }
+    let mode: SaveMode = if was_dirty || !hk_blob_may_exist(MA_SAVE_KEY_WORLD) { .Shutdown } else { .RefundOnly }
+    save_if_dirty(mut st, mode)
+}
 
-    let ok_w: bool = if write_world {
+pub fn save_if_dirty(mut st: MaLiveState, mode: SaveMode) needs { marrow.WorldRead, marrow.Save } {
+    if !st.dirty || st.load_failed { return }
+    let none = Map.new<u32, u32>()
+    let pass = SavePass { mode, loaded: false, world: Vec.new<MaMetaEntry>(), pending: Vec.new<MaMetaEntry>() }
+    let ok_w: bool = if mode != .RefundOnly {
         let w_seen: Set<u32> = Set.new<u32>()
         let _: bool = world_remap_meta_ids(mut st.world, none, mut w_seen)
-        let (w_metas, w_same, w_missing) = hk_collect_metas_for_ids(
-            mut st, w_seen, is_shutdown, mut bf_loaded, mut bf_world, mut bf_pending,
-        )
-        if is_shutdown && w_missing && hk_blob_may_exist(MA_SAVE_KEY_WORLD) {
+        let (w_metas, w_same, w_missing) = collect_save_metas(mut st, w_seen, mut pass)
+        if mode != .WorldSave && w_missing && hk_blob_may_exist(MA_SAVE_KEY_WORLD) {
             // Do not overwrite a clean saved world blob with stripped meta_ids after host teardown.
             false
         } else {
@@ -400,10 +409,8 @@ priv fn hk_save_world(mut st: MaLiveState, is_shutdown: bool, write_world: bool)
     let ok_p: bool = if !st.pending_drops.is_empty() || st.had_pending_drops_blob {
         let p_seen: Set<u32> = Set.new<u32>()
         let _: bool = pending_drops_remap_meta_ids(mut st.pending_drops, none, mut p_seen)
-        let (p_metas, p_same, p_missing) = hk_collect_metas_for_ids(
-            mut st, p_seen, is_shutdown, mut bf_loaded, mut bf_world, mut bf_pending,
-        )
-        if is_shutdown && p_missing && hk_blob_may_exist(MA_SAVE_KEY_PENDING_DROPS) {
+        let (p_metas, p_same, p_missing) = collect_save_metas(mut st, p_seen, mut pass)
+        if mode != .WorldSave && p_missing && hk_blob_may_exist(MA_SAVE_KEY_PENDING_DROPS) {
             false
         } else {
             if !p_same.is_empty() {
@@ -430,4 +437,50 @@ priv fn hk_save_world(mut st: MaLiveState, is_shutdown: bool, write_world: bool)
     if ok_w && ok_p {
         st.dirty = false
     }
+}
+
+/// Decode both blobs and remap their process-local component handles before
+/// permitting another save. A missing blob is empty; a corrupt blob locks writes.
+pub fn restore_world(mut st: MaLiveState) needs { marrow.WorldWrite, marrow.Save } {
+    hk_reset_loaded_world_state(mut st)
+    st.load_failed = true
+    let .Ok(p_opt) = hk_load_pending_drops_blob() else { return }
+    let .Ok(w_opt) = hk_load_world_blob() else { return }
+
+    let (drops, p_metas): (Vec<PendingDrop>, Vec<MaMetaEntry>) = match move p_opt {
+        .Some(ps) => (ps.drops, ps.metas),
+        .None => (Vec.new<PendingDrop>(), Vec.new<MaMetaEntry>()),
+    }
+    let (w, w_metas): (MaWorld, Vec<MaMetaEntry>) = match move w_opt {
+        .Some(ws) => (ws.world, ws.metas),
+        .None => (MaWorld.new(), Vec.new<MaMetaEntry>()),
+    }
+
+    let none: Map<u32, u32> = Map.new<u32, u32>()
+    let w_seen: Set<u32> = Set.new<u32>()
+    let p_seen: Set<u32> = Set.new<u32>()
+    let _: bool = world_remap_meta_ids(mut w, none, mut w_seen)
+    let _: bool = pending_drops_remap_meta_ids(mut drops, none, mut p_seen)
+
+    let cache: MaMetaCache = MaMetaCache.new()
+    let unmirrored: Set<u32> = Set.new<u32>()
+    let (w_remap, p_remap) = hk_restore_all_metas(
+        mut cache, mut unmirrored, w_metas.view_of(), p_metas.view_of(), w_seen, p_seen,
+    )
+    if !w_remap.is_empty() {
+        let again: Set<u32> = Set.new<u32>()
+        let _: bool = world_remap_meta_ids(mut w, w_remap, mut again)
+    }
+    if !p_remap.is_empty() {
+        let again: Set<u32> = Set.new<u32>()
+        let _: bool = pending_drops_remap_meta_ids(mut drops, p_remap, mut again)
+    }
+
+    st.had_pending_drops_blob = !drops.is_empty()
+    st.pending_drops = move drops
+    st.world = move w
+    st.meta_cache = move cache
+    st.unmirrored_meta = move unmirrored
+    st.load_failed = false
+    st.dirty = false
 }

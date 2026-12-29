@@ -206,14 +206,7 @@ pub fn on_shutdown() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, m
     let .Ready { lease } = marrow.state_try_claim<MaStateAnchor>() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-    let world_was_dirty: bool = sl[0u64].dirty
-    close_all_menus(mut sl[0u64])
-    if sl[0u64].dirty {
-        // Closing an open screen can only enqueue `carried` into `pending_drops`; avoid rewriting
-        // an already-clean world blob after `hostQueryHandler` teardown when only drops changed.
-        let write_world: bool = world_was_dirty || !hk_blob_may_exist(MA_SAVE_KEY_WORLD)
-        hk_save_world(mut sl[0u64], true, write_world)
-    }
+    save_on_shutdown(mut sl[0u64])
     hk_clear_ui(mut sl[0u64])
 }
 
@@ -246,58 +239,8 @@ pub fn on_world_load() needs { marrow.Core, marrow.WorldWrite, marrow.Data, marr
     sl[0u64].creative_tab_dirty = true
     sl[0u64].creative_tab_next_tick = 0u64
 
-    hk_reset_loaded_world_state(mut sl[0u64])
-    let .Ok(p_opt) = hk_load_pending_drops_blob() else {
-        sl[0u64].load_failed = true
-        return
-    }
-    let .Ok(w_opt) = hk_load_world_blob() else {
-        sl[0u64].load_failed = true
-        return
-    }
-
-    let (drops, p_metas): (Vec<PendingDrop>, Vec<MaMetaEntry>) = match move p_opt {
-        .Some(ps) => (ps.drops, ps.metas),
-        .None => (Vec.new<PendingDrop>(), Vec.new<MaMetaEntry>()),
-    }
-    let (w, w_metas): (MaWorld, Vec<MaMetaEntry>) = match move w_opt {
-        .Some(ws) => (ws.world, ws.metas),
-        .None => (MaWorld.new(), Vec.new<MaMetaEntry>()),
-    }
-
-    let none: Map<u32, u32> = Map.new<u32, u32>()
-    let w_seen: Set<u32> = Set.new<u32>()
-    let p_seen: Set<u32> = Set.new<u32>()
-    let _: bool = world_remap_meta_ids(mut w, none, mut w_seen)
-    let _: bool = pending_drops_remap_meta_ids(mut drops, none, mut p_seen)
-
-    let cache: MaMetaCache = MaMetaCache.new()
-    let unmirrored: Set<u32> = Set.new<u32>()
-    let (w_remap, p_remap) = hk_restore_all_metas(
-        mut cache, mut unmirrored, w_metas.view_of(), p_metas.view_of(), w_seen, p_seen,
-    )
-    if !w_remap.is_empty() {
-        let again: Set<u32> = Set.new<u32>()
-        let _: bool = world_remap_meta_ids(mut w, w_remap, mut again)
-    }
-    if !p_remap.is_empty() {
-        let again: Set<u32> = Set.new<u32>()
-        let _: bool = pending_drops_remap_meta_ids(mut drops, p_remap, mut again)
-    }
-
-    sl[0u64].had_pending_drops_blob = !drops.is_empty()
-    sl[0u64].pending_drops = move drops
-    sl[0u64].world = move w
-    sl[0u64].meta_cache = move cache
-    sl[0u64].unmirrored_meta = move unmirrored
-    sl[0u64].load_failed = false
-    sl[0u64].dirty = false
-    let i: u64 = 0u64
-    while i < sl[0u64].world.nodes.len() {
-        let nd: MaNode = sl[0u64].world.nodes[i]
-        hk_register_ports(nd.pos, nd.kind)
-        i += 1u64
-    }
+    restore_world(mut sl[0u64])
+    if !sl[0u64].load_failed { register_world_ports(sl[0u64].world) }
 }
 
 /// World save hook (`HOOK_WORLD_SAVE`).
@@ -305,7 +248,7 @@ pub fn on_world_save() needs { marrow.Core, marrow.WorldRead, marrow.Save } {
     let .Some(lease) = hk_claim() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-    if sl[0u64].dirty { hk_save_world(mut sl[0u64], false, true) }
+    save_if_dirty(mut sl[0u64], .WorldSave)
 }
 
 /// Player join hook (`HOOK_PLAYER_JOIN`): syncs config.

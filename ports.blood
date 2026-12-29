@@ -206,3 +206,12 @@ pub fn on_port_io() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, ma
         let _: bool = marrow.WorldWrite.port_io_reply(moved.to_i64(), empty_slots)
     }
 }
+
+pub fn register_world_ports(world: MaWorld) needs { marrow.WorldWrite } {
+    let i = 0u64
+    while i < world.nodes.len() {
+        let node = world.nodes[i]
+        hk_register_ports(node.pos, node.kind)
+        i += 1u64
+    }
+}
