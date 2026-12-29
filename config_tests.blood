@@ -13,6 +13,8 @@ test "upstream config limits round-trip through commands, saves and the wire" {
         assert config_load() == cfg
         let bytes: [u8; 24] = [0u8; 24]
         assert config_encode(cfg, mut bytes)
+        // Captured from 361dc9f: changing both halves of a codec must not hide format drift.
+        assert std.hash.xxh64(bytes, 0u64) == 12375314198033719529u64
         assert config_decode(bytes) == .Some(cfg)
         wire.put_u32_le(mut bytes, 8u64, 2147483648u32)
         assert config_decode(bytes).is_none()

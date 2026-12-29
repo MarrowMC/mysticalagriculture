@@ -764,6 +764,35 @@ test "concurrent furnace sessions isolate cursors, refund once and support recon
     }
 }
 
+test "client action bytes bind both click and close to the sender's current session" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let .Some(lease) = hk_claim() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let st = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let serial = 0x01020304u32
+        st[0u64].menus.push(ServerMenu.new(7u32, SCREEN_FURNACE, pos_key(0i32, 1i32, 64i32, 0i32), serial))
+        let click = MaC2s.Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }
+        let bytes: [u8; 13] = [0u8; 13]
+        assert encode_menu_action(serial, click, mut bytes[0u64..12u64]) == 0u64
+        assert encode_menu_action(serial, click, mut bytes) == 13u64
+        let expected: [u8; 13] = [1u8, 63u8, 15u8, 200u8, 0u8, 0u8, 0u8, 5u8, 0u8, 4u8, 3u8, 2u8, 1u8]
+        assert std.bytes.eq(bytes, expected)
+        assert decode_client_action(st[0u64], 7u32, bytes) == .Some(click)
+        assert decode_client_action(st[0u64], 8u32, bytes).is_none()
+        assert decode_client_action(st[0u64], 7u32, bytes[0u64..9u64]).is_none()
+        let close: [u8; 5] = [2u8, 4u8, 3u8, 2u8, 1u8]
+        assert encode_menu_action(serial, .Close, mut bytes) == 5u64
+        assert std.bytes.eq(bytes[0u64..5u64], close)
+        assert decode_client_action(st[0u64], 7u32, close) == .Some(.Close)
+        st[0u64].menus[0u64].serial += 1u32
+        assert decode_client_action(st[0u64], 7u32, expected).is_none()
+        assert decode_client_action(st[0u64], 7u32, close).is_none()
+    }
+}
+
 test "remote menus re-intern component patches and reject partial state" {
     let server = marrow.sim_new()
     defer marrow.sim_close(move server)
@@ -782,6 +811,8 @@ test "remote menus re-intern component patches and reject partial state" {
         m.carried = stack_new(ma_hash("supremium_watering_can"), 1u32, meta)
         encode_menu(m)
     }
+    // Captured from 361dc9f: changing both halves of a codec must not hide format drift.
+    assert std.hash.xxh64(bytes.view_of(), 0u64) == 11924317666296606861u64
     provide { marrow.SimHost(client) } {
         on_init()
         let _ = write_watering_can(0u32, true, false)
