@@ -716,7 +716,7 @@ priv fn hk_has_redstone(pos: PosKey) -> bool needs { marrow.WorldRead } {
 
 
 
-priv fn hk_tick_powered(mut st: MaLiveState, ni: u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+priv fn hk_tick_powered(mut st: MaLiveState, ni: u64, mut batch: ProcessingTick) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
     let n: MaNode = st.world.nodes[ni]
     let (_, _, fuel_slot) = node_machine_base(n.kind)
     let (op_t, fu, cap) = node_machine_stats(st.cat, n)
@@ -729,7 +729,7 @@ priv fn hk_tick_powered(mut st: MaLiveState, ni: u64) needs { marrow.WorldRead, 
     n.active = false
 
     if n.kind == BE_FURNACE || n.kind == BE_REPROCESSOR || n.kind == BE_ORE_INFUSER {
-        if process_items(st.cat, st.rb, mut n, op_t, fu) { changed = true }
+        if process_items(mut batch, st.cat, st.rb, mut n, op_t, fu) { changed = true }
     } else if n.kind == BE_SOUL_EXTRACTOR {
         let inp: MaStack = n.slots[0u64]
         let jar: MaStack = n.slots[2u64]
@@ -1717,6 +1717,7 @@ pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     }
 
     // 3. Tick all loaded block entities + sync comparator signals.
+    let batch = ProcessingTick.new()
     let i: u64 = 0u64
     while i < sl[0u64].world.nodes.len() {
         let nd: MaNode = sl[0u64].world.nodes[i]
@@ -1729,7 +1730,7 @@ pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
             if nd.kind == BE_INFUSION_ALTAR || nd.kind == BE_AWAKENING_ALTAR {
                 tick_altar(mut sl[0u64], i)
             } else if be_is_powered(nd.kind) {
-                hk_tick_powered(mut sl[0u64], i)
+                hk_tick_powered(mut sl[0u64], i, mut batch)
             }
             let after: MaNode = sl[0u64].world.nodes[i]
             let cl: u8 = node_comparator_level(sl[0u64].cat, after)

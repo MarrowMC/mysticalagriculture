@@ -46,28 +46,28 @@ test "furnace and reprocessor keep progress on non-matching input; empty input c
         let n = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_FURNACE, 2u8)
         n.slots[0u64] = stack_new(input, 1u32, 0u32)
         n.energy = 100i32
-        assert process_items(cat, book, mut n, 200i32, 20i32)
-        assert process_items(cat, book, mut n, 200i32, 20i32)
+        assert process_items(mut ProcessingTick.new(), cat, book, mut n, 200i32, 20i32)
+        assert process_items(mut ProcessingTick.new(), cat, book, mut n, 200i32, 20i32)
         assert n.progress == 2i32 && n.energy == 60i32
         n.slots[0u64] = stack_new(mc_hash("apple"), 1u32, 0u32)
-        assert !process_items(cat, book, mut n, 200i32, 20i32)
+        assert !process_items(mut ProcessingTick.new(), cat, book, mut n, 200i32, 20i32)
         assert n.progress == 2i32 && n.energy == 60i32
         // Negative: a non-smeltable input with insufficient energy also leaves progress.
         let low: MaNode = n
         low.energy = 10i32
-        assert !process_items(cat, book, mut low, 200i32, 20i32)
+        assert !process_items(mut ProcessingTick.new(), cat, book, mut low, 200i32, 20i32)
         assert low.progress == 2i32 && low.energy == 10i32
         n.slots[0u64] = stack_new(input, 1u32, 0u32)
-        assert process_items(cat, book, mut n, 200i32, 20i32)
+        assert process_items(mut ProcessingTick.new(), cat, book, mut n, 200i32, 20i32)
         assert n.progress == 0i32 && stack_is_empty(n.slots[0u64]) && n.slots[2u64].item_hash == output
         // Empty input clears progress when energy is sufficient; it keeps progress otherwise.
         n.progress = 5i32
         n.energy = 100i32
-        assert process_items(cat, book, mut n, 200i32, 20i32)
+        assert process_items(mut ProcessingTick.new(), cat, book, mut n, 200i32, 20i32)
         assert n.progress == 0i32
         n.progress = 5i32
         n.energy = 10i32
-        assert !process_items(cat, book, mut n, 200i32, 20i32)
+        assert !process_items(mut ProcessingTick.new(), cat, book, mut n, 200i32, 20i32)
         assert n.progress == 5i32
 
         // Seed Reprocessor matches the furnace: non-empty invalid input keeps progress.
@@ -75,10 +75,10 @@ test "furnace and reprocessor keep progress on non-matching input; empty input c
         r.slots[0u64] = stack_new(mc_hash("apple"), 1u32, 0u32)
         r.progress = 4i32
         r.energy = 100i32
-        assert !process_items(cat, book, mut r, 200i32, 20i32)
+        assert !process_items(mut ProcessingTick.new(), cat, book, mut r, 200i32, 20i32)
         assert r.progress == 4i32 && r.energy == 100i32
         r.slots[0u64] = stack_empty()
-        assert process_items(cat, book, mut r, 200i32, 20i32)
+        assert process_items(mut ProcessingTick.new(), cat, book, mut r, 200i32, 20i32)
         assert r.progress == 0i32
 
         // Ore Infuser resets progress when the recipe is missing, but only with enough energy.
@@ -86,11 +86,11 @@ test "furnace and reprocessor keep progress on non-matching input; empty input c
         o.slots[0u64] = stack_new(ma_hash("iron_essence"), 1u32, 0u32)
         o.progress = 7i32
         o.energy = 100i32
-        assert process_items(cat, book, mut o, 200i32, 20i32)
+        assert process_items(mut ProcessingTick.new(), cat, book, mut o, 200i32, 20i32)
         assert o.progress == 0i32 && o.energy == 100i32
         o.progress = 7i32
         o.energy = 10i32
-        assert !process_items(cat, book, mut o, 200i32, 20i32)
+        assert !process_items(mut ProcessingTick.new(), cat, book, mut o, 200i32, 20i32)
         assert o.progress == 7i32 && o.energy == 10i32
     }
 }
@@ -111,14 +111,126 @@ test "furnace uses live recipe duration and never spends energy against blocked 
         n.slots[2u64] = stack_new(output, 63u32, 0u32)
         n.energy = 60i32
         assert processing_time(cat, n) == 3i32
-        assert !process_items(cat, book, mut n, 200i32, 20i32)
+        assert !process_items(mut ProcessingTick.new(), cat, book, mut n, 200i32, 20i32)
         assert n.energy == 60i32 && n.progress == 0i32
         n.slots[2u64] = stack_new(output, 62u32, 0u32)
-        assert process_items(cat, book, mut n, 200i32, 20i32)
-        assert process_items(cat, book, mut n, 200i32, 20i32)
+        assert process_items(mut ProcessingTick.new(), cat, book, mut n, 200i32, 20i32)
+        assert process_items(mut ProcessingTick.new(), cat, book, mut n, 200i32, 20i32)
         assert n.slots[2u64].count == 62u32 && n.progress == 2i32
-        assert process_items(cat, book, mut n, 200i32, 20i32)
+        assert process_items(mut ProcessingTick.new(), cat, book, mut n, 200i32, 20i32)
         assert n.slots[0u64].count == 1u32 && n.slots[2u64].count == 64u32
         assert n.energy == 0i32 && n.progress == 0i32
+    }
+}
+
+// SimHost lets the test change host replies between calls. Real datapack
+// reloads happen between server ticks, never halfway through a machine pass.
+priv fn pt_recipe(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, input: u64, output: MaStack, time: u32) {
+    marrow.sim_add_cooking_recipe(sim, marrow.COOKING_SMELTING, input, marrow.CookingMatch {
+        result: stack_to_handle(output), experience: 0.0f32, cooking_time: time,
+    })
+}
+
+priv fn pt_limit(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, item: u64, meta: u32, limit: u32) {
+    let details = marrow.sim_item_details_new(limit, 0u32, 0u32, 0u64, 0u32, "", "", [], [], "", "", [])
+    marrow.sim_set_item_details_for(sim, item, meta, move details)
+}
+
+test "a machine pass shares the recipe, not the upgrade, inventory or next tick" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let book = build_recipe_book(cat.crops.view_of())
+    let raw = mc_hash("raw_iron")
+    let iron = stack_new(mc_hash("iron_ingot"), 1u32, 0u32)
+    pt_recipe(sim, raw, iron, 4u32)
+    provide { marrow.SimHost(sim) } {
+        let batch = ProcessingTick.new()
+        let n = MaNode.new(pos_key(0i32, 1i32, 64i32, 1i32), BE_FURNACE, 2u8)
+        n.slots[0u64] = stack_new(raw, 2u32, 0u32)
+        n.energy = 100i32
+        assert process_items(mut batch, cat, book, mut n, 200i32, 20i32)
+        assert n.progress == 1i32 && stack_is_empty(n.slots[2u64])
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+            st.entity_combat.cooking_recipes.clear()
+        })
+        let other = MaNode.new(pos_key(0i32, 2i32, 64i32, 1i32), BE_FURNACE, 2u8)
+        other.slots[0u64] = stack_new(raw, 1u32, 0u32)
+        other.energy = 100i32
+        other.upgrade = stack_new(cat.upgrades[3u64], 1u32, 0u32)
+        assert process_items(mut batch, cat, book, mut other, 200i32, 20i32)
+        assert other.slots[2u64] == iron && stack_is_empty(other.slots[0u64])
+        assert n.progress == 1i32 && n.slots[0u64].count == 2u32
+        let different = n
+        different.pos.dim = -1i32
+        assert !process_items(mut batch, cat, book, mut different, 200i32, 20i32)
+        different.pos.dim = 0i32
+        different.slots[0u64].meta_id = 8u32
+        assert !process_items(mut batch, cat, book, mut different, 200i32, 20i32)
+        assert !process_items(mut ProcessingTick.new(), cat, book, mut n, 200i32, 20i32)
+        assert n.progress == 1i32 && n.energy == 80i32
+    }
+}
+
+test "output limits follow the full component identity and refresh on the next tick" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let book = build_recipe_book(cat.crops.view_of())
+    let raw = mc_hash("raw_iron")
+    let alt = mc_hash("raw_gold")
+    let out = mc_hash("iron_ingot")
+    pt_recipe(sim, raw, stack_new(out, 1u32, 1u32), 1u32)
+    pt_recipe(sim, alt, stack_new(out, 1u32, 2u32), 1u32)
+    pt_limit(sim, out, 1u32, 3u32)
+    pt_limit(sim, out, 2u32, 1u32)
+    provide { marrow.SimHost(sim) } {
+        let batch = ProcessingTick.new()
+        let n = MaNode.new(pos_key(0i32, 1i32, 64i32, 1i32), BE_FURNACE, 2u8)
+        n.slots[0u64] = stack_new(raw, 4u32, 0u32)
+        n.energy = 100i32
+        assert process_items(mut batch, cat, book, mut n, 200i32, 20i32)
+        assert n.slots[2u64] == stack_new(out, 1u32, 1u32)
+        pt_limit(sim, out, 1u32, 1u32)
+        let other = n
+        assert process_items(mut batch, cat, book, mut other, 200i32, 20i32)
+        assert other.slots[2u64] == stack_new(out, 2u32, 1u32)
+        assert !process_items(mut ProcessingTick.new(), cat, book, mut n, 200i32, 20i32)
+        n.slots[0u64] = stack_new(alt, 1u32, 0u32)
+        n.slots[2u64] = stack_new(out, 1u32, 2u32)
+        assert !process_items(mut batch, cat, book, mut n, 200i32, 20i32)
+        assert n.slots[0u64].count == 1u32 && n.energy == 80i32
+    }
+}
+
+test "colliding machine lookups and unavailable host data cannot reuse another result" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let book = build_recipe_book(cat.crops.view_of())
+    // SimHost accepts arbitrary identifiers. Both pairs alias one cache slot.
+    let first = 0x101u64
+    let second = 0x201u64
+    let ingot = 0x102u64
+    let dust = 0x202u64
+    let batch = ProcessingTick.new()
+    provide { marrow.SimHost(sim) } {
+        let n = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_FURNACE, 2u8)
+        n.energy = 100i32
+        n.slots[0u64] = stack_new(first, 3u32, 0u32)
+        assert !process_items(mut batch, cat, book, mut n, 200i32, 20i32)
+        pt_recipe(sim, first, stack_new(ingot, 1u32, 0u32), 1u32)
+        pt_recipe(sim, second, stack_new(dust, 1u32, 0u32), 1u32)
+        pt_limit(sim, ingot, 0u32, 0u32)
+        assert process_items(mut batch, cat, book, mut n, 200i32, 20i32)
+        assert n.slots[2u64] == stack_new(ingot, 1u32, 0u32)
+        pt_limit(sim, ingot, 0u32, 1u32)
+        assert !process_items(mut batch, cat, book, mut n, 200i32, 20i32)
+        n.slots[0u64] = stack_new(second, 1u32, 0u32)
+        n.slots[2u64] = stack_new(dust, 1u32, 0u32)
+        pt_limit(sim, dust, 0u32, 2u32)
+        assert process_items(mut batch, cat, book, mut n, 200i32, 20i32)
+        assert n.slots[2u64] == stack_new(dust, 2u32, 0u32)
+        assert stack_is_empty(n.slots[0u64]) && n.energy == 60i32
     }
 }

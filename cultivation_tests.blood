@@ -92,11 +92,11 @@ test "crop availability, reprocessing and ore material resolution are independen
         n.energy = 20i32
         n.slots[0u64] = stack_new(ma_hash("tin_essence"), 4u32, 0u32)
         n.slots[1u64] = stack_new(mc_hash("stone"), 1u32, 0u32)
-        assert !process_items(cat, rb, mut n, 1i32, 20i32)
+        assert !process_items(mut ProcessingTick.new(), cat, rb, mut n, 1i32, 20i32)
         assert n.energy == 20i32 && n.slots[0u64].count == 4u32
         let ore = content.id_hash("example", "tin_ore")
         marrow.sim_add_named_tag(sim, marrow.TAG_KIND_ITEM, "c:ores/tin", [ore])
-        assert process_items(cat, rb, mut n, 1i32, 20i32)
+        assert process_items(mut ProcessingTick.new(), cat, rb, mut n, 1i32, 20i32)
         assert n.slots[3u64].item_hash == ore && n.slots[3u64].count == 1u32
         assert stack_is_empty(n.slots[0u64]) && stack_is_empty(n.slots[1u64])
     }

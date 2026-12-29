@@ -83,14 +83,17 @@ pub fn give_or_drop_player(cat: MaCatalog, player_id: u32, s: MaStack) -> u32 ne
     0u32
 }
 
-/// Queries live max stack size for `(item_hash, meta_id)`, falling back to `cat_max_stack_default`.
+/// Resolve a stack limit without treating a missing host reply as a known limit.
+pub fn known_stack_limit(cat: MaCatalog, item_hash: u64, meta_id: u32) -> Option<u32> needs { marrow.WorldRead } {
+    if item_hash == 0u64 { return .None }
+    if cat_is_unstackable(cat, item_hash) { return .Some(1u32) }
+    let .Some(d) = marrow.WorldRead.item_details_for(item_hash, meta_id) else { return .None }
+    if d.max_stack >= 1u32 && d.max_stack <= 99u32 { .Some(d.max_stack) } else { .None }
+}
+
+/// Unknown items use the vanilla default without caching it.
 pub fn item_max_stack_live(cat: MaCatalog, item_hash: u64, meta_id: u32) -> u32 needs { marrow.WorldRead } {
-    if item_hash == 0u64 { return 64u32 }
-    if cat_is_unstackable(cat, item_hash) { return 1u32 }
-    match marrow.WorldRead.item_details_for(item_hash, meta_id) {
-        .Some(d) => if d.max_stack >= 1u32 && d.max_stack <= 99u32 { d.max_stack } else { 64u32 },
-        .None => 64u32,
-    }
+    known_stack_limit(cat, item_hash, meta_id) ?? 64u32
 }
 
 /// Hashes the block identifier before the optional state properties.

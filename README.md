@@ -32,7 +32,7 @@ marrow fuse --compile . -o mysticalagriculture.clot --mc 26.4.1 --sdk <marrow-sd
 marrow fuzz --clot mysticalagriculture.clot --dll <marrow.dll> --seed 0x6D6172726F77 --runs 200 --steps 100 --fault-rate 0.05 --timeout-sec 300 --out-dir <fuzz-dir> --json
 ```
 
-Marrow `0.3.22` on Linux ARM64: 143 native tests (including 17 historical regression cases), 103,000 fuzz steps and 1,555 live single-player checks across four scenarios, including a relaunch. A separate two-client dedicated-server run exercised concurrent menus, shared inventory, disconnect refunds, reconnects and pedestal rendering. See [the verification notes](PARITY.md#verification-and-open-comparisons) for scope and remaining differences.
+Marrow `0.3.22` on Linux ARM64: 146 native tests (including 17 historical regression cases), 103,000 fuzz steps and 1,555 live single-player checks across four scenarios, including a relaunch. A separate two-client dedicated-server run exercised concurrent menus, shared inventory, disconnect refunds, reconnects and pedestal rendering. See [the verification notes](PARITY.md#verification-and-open-comparisons) for scope and remaining differences.
 
 ## License & Credits
 
