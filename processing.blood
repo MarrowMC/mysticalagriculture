@@ -104,10 +104,11 @@ priv struct LimitEntry {
 pub struct ProcessingTick {
     smelting: [Option<SmeltingEntry>; 8]
     limits: [Option<LimitEntry>; 8]
+    save_notified: bool
 }
 
 pub fn ProcessingTick.new() -> ProcessingTick {
-    ProcessingTick { smelting: [.None; 8], limits: [.None; 8] }
+    ProcessingTick { smelting: [.None; 8], limits: [.None; 8], save_notified: false }
 }
 
 // Hash collisions replace one entry; only full identities can hit. A missing

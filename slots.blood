@@ -29,6 +29,21 @@ pub fn node_slot_limit(kind: u8, slot: u64, item_max: u32) -> u32 {
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn accepts_tinkering_item(cat: MaCatalog, node: MaNode, slot: u64, item: u64) -> bool {
+    if slot == 0u64 { return cat_find_tinkerable(cat, item).is_some() }
+    if slot >= 3u64 {
+        let elements = [cat.h_air_ess, cat.h_earth_ess, cat.h_water_ess, cat.h_fire_ess]
+        return slot < 7u64 && item == elements[slot - 3u64]
+    }
+    let .Some(gear) = cat_find_tinkerable(cat, node.slots[0u64].item_hash) else { return false }
+    if slot == 2u64 && gear.slots < 2u8 { return false }
+    let .Some(augment) = cat_find_augment(cat, item) else { return false }
+    let other = if slot == 1u64 { 2u64 } else { 1u64 }
+    let installed = cat_find_augment(cat, node.slots[other].item_hash) ?? AUG_SLOT_EMPTY
+    cat_can_apply_augment(cat, gear, augment, installed)
+}
+
 /// Returns `true` when a player/GUI may insert `item_hash` into `n.slots[slot]`.
 @budget(max_heap_allocs: 0)
 pub fn node_can_insert_gui(cat: MaCatalog, n: MaNode, slot: u64, item_hash: u64, is_fuel: bool) -> bool {
@@ -39,33 +54,18 @@ pub fn node_can_insert_gui(cat: MaCatalog, n: MaNode, slot: u64, item_hash: u64,
         BE_INFUSION_ALTAR => slot == 0u64 && stack_is_empty(n.slots[1u64]),
         BE_AWAKENING_ALTAR => slot == 0u64 && stack_is_empty(n.slots[1u64]),
         BE_ESSENCE_VESSEL => cat_is_vessel_item(cat, item_hash),
-        BE_TINKERING_TABLE => {
-            if slot == 0u64 { return cat_find_tinkerable(cat, item_hash).is_some() }
-            if slot == 1u64 || slot == 2u64 {
-                let .Some(ts) = cat_find_tinkerable(cat, n.slots[0u64].item_hash) else { return false }
-                if slot == 2u64 && ts.slots < 2u8 { return false }
-                let .Some(ai) = cat_find_augment(cat, item_hash) else { return false }
-                let other_slot: u64 = if slot == 1u64 { 2u64 } else { 1u64 }
-                let other_ai: u8 = cat_find_augment(cat, n.slots[other_slot].item_hash) ?? AUG_SLOT_EMPTY
-                return cat_can_apply_augment(cat, ts, ai, other_ai)
-            }
-            if slot == 3u64 { return item_hash == cat.h_air_ess }
-            if slot == 4u64 { return item_hash == cat.h_earth_ess }
-            if slot == 5u64 { return item_hash == cat.h_water_ess }
-            if slot == 6u64 { return item_hash == cat.h_fire_ess }
-            false
-        },
+        BE_TINKERING_TABLE => accepts_tinkering_item(cat, n, slot, item_hash),
         BE_ENCHANTER => slot < 3u64,
-        BE_FURNACE => if slot == 0u64 { true } else if slot == 1u64 { is_fuel } else { false },
-        BE_REPROCESSOR => if slot == 0u64 { true } else if slot == 1u64 { is_fuel } else { false },
+        BE_FURNACE => slot == 0u64 || (slot == 1u64 && is_fuel),
+        BE_REPROCESSOR => slot == 0u64 || (slot == 1u64 && is_fuel),
         BE_SOUL_EXTRACTOR => {
             if slot == 0u64 { true }
             else if slot == 1u64 { is_fuel }
             else { item_hash == cat.h_soul_jar }
         },
         BE_HARVESTER => slot == 0u64 && is_fuel,
-        BE_SPAWNER => if slot == 0u64 { true } else { is_fuel },
-        BE_ORE_INFUSER => if slot < 2u64 { true } else if slot == 2u64 { is_fuel } else { false },
+        BE_SPAWNER => slot == 0u64 || is_fuel,
+        BE_ORE_INFUSER => slot < 2u64 || (slot == 2u64 && is_fuel),
         _ => false,
     }
 }

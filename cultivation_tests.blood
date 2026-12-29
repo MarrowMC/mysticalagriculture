@@ -269,3 +269,27 @@ test "unmirrored host watering needs permission, filled metadata and ten ticks b
         assert use_can(sim, 37u32, item, meta)
     }
 }
+
+test "every crop maps back to its catalog entry and reprocesses into two matching essence" {
+    let cat = MaCatalog.new()
+    let rb = build_recipe_book(cat.crops.view_of())
+    let i = 0u64
+    while i < cat.crops.len() {
+        let seed = cat.crops[i].seed_hash
+        let essence = cat.crops[i].essence_hash
+        assert cat_find_crop_by_seed(cat, seed) == .Some(i)
+        assert cat_find_crop_by_essence(cat, essence) == .Some(i)
+        assert cat_find_crop_by_block(cat, cat.crops[i].crop_hash) == .Some(i)
+        cat.crops[i].enabled = true
+        let .Some(recipe) = match_reprocessor(cat, rb, seed) else { assert false; return }
+        assert recipe.input_hash == seed
+        assert recipe.result_hash == essence
+        assert recipe.result_count == 2u32
+        cat.crops[i].enabled = false
+        assert match_reprocessor(cat, rb, seed).is_none()
+        i += 1u64
+    }
+    assert match_reprocessor(cat, rb, mc_hash("wheat_seeds")).is_none()
+    assert cat_find_crop_by_seed(cat, cat.crops[0u64].crop_hash).is_none()
+    assert cat_find_crop_by_block(cat, cat.crops[0u64].seed_hash).is_none()
+}

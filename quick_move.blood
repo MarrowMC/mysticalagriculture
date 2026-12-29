@@ -1,15 +1,5 @@
 namespace mysticalagriculture
 
-// ---- Powered-machine container quick-move (upstream `quickMoveStack`) ----
-
-priv fn qm_noop() -> ClickOutcome {
-    ClickOutcome { changed: false, dropped: stack_empty(), tink_slot_changed: 0u8 }
-}
-
-priv fn qm_changed() -> ClickOutcome {
-    ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: 0u8 }
-}
-
 /// Upstream container quick-move routing for one of the six FE-powered machines when the
 /// source is a player inventory slot (`VSLOT_PLAYER_BASE..VSLOT_PLAYER_BASE + 36`).
 pub fn apply_machine_quick_move(
@@ -20,16 +10,16 @@ pub fn apply_machine_quick_move(
     vslot: i32,
     ctx: ClickContext,
 ) -> ClickOutcome needs { marrow.WorldRead, marrow.Data } {
-    if vslot < VSLOT_PLAYER_BASE || vslot >= VSLOT_PLAYER_BASE + 36i32 { return qm_noop() }
+    if vslot < VSLOT_PLAYER_BASE || vslot >= VSLOT_PLAYER_BASE + 36i32 { return unchanged_click() }
     let pi: u64 = (vslot - VSLOT_PLAYER_BASE).to_u64()
     let cur: MaStack = pinv[pi]
-    if stack_is_empty(cur) { return qm_noop() }
-    if !be_is_powered(n.kind) { return qm_noop() }
+    if stack_is_empty(cur) { return unchanged_click() }
+    if !be_is_powered(n.kind) { return unchanged_click() }
     if cat_upgrade_tier(cat, cur.item_hash) > 0u8 {
-        if !stack_is_empty(n.upgrade) { return qm_noop() }
+        if !stack_is_empty(n.upgrade) { return unchanged_click() }
         n.upgrade = stack_new(cur.item_hash, 1u32, cur.meta_id)
         pinv[pi] = stack_new(cur.item_hash, cur.count - 1u32, cur.meta_id)
-        return qm_changed()
+        return completed_move()
     }
 
     // Commit to one destination. A full input never spills into the fuel
@@ -49,7 +39,7 @@ pub fn apply_machine_quick_move(
     } else {
         insert_stacks(mut pinv[9u64..36u64], cur, limit)
     }
-    if left == cur { return qm_noop() }
+    if left == cur { return unchanged_click() }
     pinv[pi] = left
-    qm_changed()
+    completed_move()
 }

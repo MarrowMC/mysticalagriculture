@@ -1,14 +1,14 @@
 namespace mysticalagriculture
 
-priv fn st_menu_serial(pid: u32) -> u32 needs { marrow.Core } {
-    let .Some(lease) = hk_claim() else { return 0u32 }
+priv fn test_menu_serial(pid: u32) -> u32 needs { marrow.Core } {
+    let .Some(lease) = claim_live_state() else { return 0u32 }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     let .Some(i) = menu_index(sl[0u64].menus.view_of(), pid) else { return 0u32 }
     sl[0u64].menus[i].serial
 }
 
-priv fn st_menu_packet(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, channel: u64) -> Vec<u8> {
+priv fn test_menu_packet(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, channel: u64) -> Vec<u8> {
     std.sync.Shared.with_mutex<marrow.SimState, Vec<u8>>(sim, |mut host: marrow.SimState| -> Vec<u8> {
         let i = host.sent.len()
         while i > 0u64 {
@@ -24,20 +24,25 @@ priv fn st_menu_packet(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pi
     })
 }
 
-priv fn st_click_furnace(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, channel: u64, pid: u32, slot: i32, action: u8) needs {
+priv fn queue_menu_click(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, channel: u64, pid: u32, screen: u16, slot: i32, action: u8) needs { marrow.Core } {
+    let bytes: [u8; 16] = [0u8; 16]
+    let size = encode_menu_action(test_menu_serial(pid), .Click { screen_id: screen, vslot: slot, act: action, arg: 0u8 }, mut bytes)
+    assert size > 0u64
+    marrow.sim_push_packet(sim, channel, pid, bytes[0u64..size])
+}
+
+priv fn click_test_furnace(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, channel: u64, pid: u32, slot: i32, action: u8) needs {
     marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Net, marrow.Save
 } {
-    let bytes: [u8; 16] = [0u8; 16]
-    let size = encode_menu_action(st_menu_serial(pid), .Click { screen_id: SCREEN_FURNACE, vslot: slot, act: action, arg: 0u8 }, mut bytes)
-    marrow.sim_push_packet(sim, channel, pid, bytes[0u64..size])
+    queue_menu_click(sim, channel, pid, SCREEN_FURNACE, slot, action)
     on_net_c2s()
 }
 
 test "concurrent furnace sessions isolate cursors, refund once and support reconnect" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
-    st_setup_player(sim, 2u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 2u32, marrow.GAME_MODE_SURVIVAL)
     marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
     let cat = MaCatalog.new()
     let furnace = ma_hash("furnace")
@@ -50,19 +55,19 @@ test "concurrent furnace sessions isolate cursors, refund once and support recon
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-        st_place(sim, 1i32, 64i32, 0i32, furnace)
-        st_place(sim, 2i32, 64i32, 0i32, furnace)
+        place_test_block(sim, 1i32, 64i32, 0i32, furnace)
+        place_test_block(sim, 2i32, 64i32, 0i32, furnace)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(iron))
         assert marrow.WorldWrite.set_player_slot(2u32, 0u16, stack_to_handle(gold))
-        st_interact(sim, 1u32, 1i32, 64i32, 0i32, furnace, false)
-        st_interact(sim, 2u32, 2i32, 64i32, 0i32, furnace, false)
-        st_click_furnace(sim, cat.chan_c2s, 1u32, VSLOT_PLAYER_BASE, ACT_QUICK_MOVE)
-        st_click_furnace(sim, cat.chan_c2s, 2u32, VSLOT_PLAYER_BASE, ACT_PICKUP_ALL)
+        interact_with_test_block(sim, 1u32, 1i32, 64i32, 0i32, furnace, false)
+        interact_with_test_block(sim, 2u32, 2i32, 64i32, 0i32, furnace, false)
+        click_test_furnace(sim, cat.chan_c2s, 1u32, VSLOT_PLAYER_BASE, ACT_QUICK_MOVE)
+        click_test_furnace(sim, cat.chan_c2s, 2u32, VSLOT_PLAYER_BASE, ACT_PICKUP_ALL)
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(2u32, 0u16))
         on_server_tick()
-        let p1 = st_menu_packet(sim, 1u32, cat.chan_s2c)
-        let p2 = st_menu_packet(sim, 2u32, cat.chan_s2c)
+        let p1 = test_menu_packet(sim, 1u32, cat.chan_s2c)
+        let p2 = test_menu_packet(sim, 2u32, cat.chan_s2c)
         let .Some(one) = decode_menu(p1.view_of()) else { assert false; return }
         let .Some(two) = decode_menu(p2.view_of()) else { assert false; return }
         assert one.node.pos.x == 1i32 && one.node.slots[0u64] == iron && stack_is_empty(one.carried)
@@ -74,23 +79,23 @@ test "concurrent furnace sessions isolate cursors, refund once and support recon
         on_player_leave()
         assert stack_from_handle(marrow.WorldRead.player_slot_get(2u32, 0u16)) == gold
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(2u32, 1u16))
-        st_click_furnace(sim, cat.chan_c2s, 2u32, VSLOT_PLAYER_BASE, ACT_PICKUP_ALL)
+        click_test_furnace(sim, cat.chan_c2s, 2u32, VSLOT_PLAYER_BASE, ACT_PICKUP_ALL)
         assert stack_from_handle(marrow.WorldRead.player_slot_get(2u32, 0u16)) == gold
         on_player_join()
-        st_interact(sim, 2u32, 1i32, 64i32, 0i32, furnace, false)
+        interact_with_test_block(sim, 2u32, 1i32, 64i32, 0i32, furnace, false)
         on_server_tick()
-        let shared = st_menu_packet(sim, 2u32, cat.chan_s2c)
+        let shared = test_menu_packet(sim, 2u32, cat.chan_s2c)
         let .Some(reopened) = decode_menu(shared.view_of()) else { assert false; return }
         assert reopened.serial != two.serial && reopened.node.slots[0u64] == iron
         let stale: [u8; 16] = [0u8; 16]
         let len = encode_menu_action(two.serial, .Close, mut stale)
         marrow.sim_push_packet(sim, cat.chan_c2s, 2u32, stale[0u64..len])
         on_net_c2s()
-        assert st_menu_serial(2u32) == reopened.serial
+        assert test_menu_serial(2u32) == reopened.serial
         assert stack_is_empty(reopened.carried) && reopened.pinv[0u64] == gold
-        st_click_furnace(sim, cat.chan_c2s, 1u32, 0i32, ACT_PICKUP_ALL)
+        click_test_furnace(sim, cat.chan_c2s, 1u32, 0i32, ACT_PICKUP_ALL)
         on_server_tick()
-        let update = st_menu_packet(sim, 2u32, cat.chan_s2c)
+        let update = test_menu_packet(sim, 2u32, cat.chan_s2c)
         let .Some(second) = decode_menu(update.view_of()) else { assert false; return }
         assert stack_is_empty(second.node.slots[0u64]) && stack_is_empty(second.carried)
         marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, false)
@@ -105,7 +110,7 @@ test "client action bytes bind both click and close to the sender's current sess
     defer marrow.sim_close(move sim)
     provide { marrow.SimHost(sim) } {
         on_init()
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         defer marrow.state_release<MaStateAnchor>(move lease)
         let st = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         let serial = 0x01020304u32
@@ -156,7 +161,7 @@ test "remote menus re-intern component patches and reject partial state" {
         assert decode_menu(bytes.view_of()[0u64..short]).is_none()
         marrow.sim_push_packet(client, cat.chan_s2c, 0u32, bytes.view_of())
         on_net_s2c()
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         defer marrow.state_release<MaStateAnchor>(move lease)
         let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         let m = sl[0u64].client_menu
@@ -170,8 +175,8 @@ test "remote menus re-intern component patches and reject partial state" {
 test "simhost_spoofed_c2s_wrong_player_and_escape_refund" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
-    st_setup_player(sim, 2u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 2u32, marrow.GAME_MODE_SURVIVAL)
     marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
     let cat: MaCatalog = MaCatalog.new()
     let h_fn: u64 = ma_hash("furnace")
@@ -179,27 +184,27 @@ test "simhost_spoofed_c2s_wrong_player_and_escape_refund" {
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-        st_place(sim, 1i32, 64i32, 0i32, h_fn)
+        place_test_block(sim, 1i32, 64i32, 0i32, h_fn)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(mc_hash("raw_iron"), 16u32, 0u32)))
-        st_interact(sim, 1u32, 1i32, 64i32, 0i32, h_fn, false)
+        interact_with_test_block(sim, 1u32, 1i32, 64i32, 0i32, h_fn, false)
 
         // Spoofed player 2 click, sender 0, wrong screen ID, and garbage bytes must all be ignored.
         let buf: [u8; 16] = [0u8; 16]
-        let n1: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
+        let n1: u64 = encode_menu_action(test_menu_serial(1u32), .Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 2u32, buf[0u64..n1])
         marrow.sim_push_packet(sim, cat.chan_c2s, 0u32, buf[0u64..n1])
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, [0xDEu8, 0xADu8, 0xBEu8])
-        let n_bad: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_HARVESTER, vslot: 200i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
+        let n_bad: u64 = encode_menu_action(test_menu_serial(1u32), .Click { screen_id: SCREEN_HARVESTER, vslot: 200i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n_bad])
         on_net_c2s()
         assert stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16)).count == 16u32
 
         // Valid pickup into cursor, then Close -> exact 16 refunded!
-        let n_ok: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
+        let n_ok: u64 = encode_menu_action(test_menu_serial(1u32), .Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n_ok])
         on_net_c2s()
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
-        let n_cl: u64 = encode_menu_action(st_menu_serial(1u32), .Close, mut buf)
+        let n_cl: u64 = encode_menu_action(test_menu_serial(1u32), .Close, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n_cl])
         on_net_c2s()
         let ref_s: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
@@ -210,7 +215,7 @@ test "simhost_spoofed_c2s_wrong_player_and_escape_refund" {
 test "simhost_enchanter_live_check_and_item_broken_refund" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
     let cat: MaCatalog = MaCatalog.new()
     let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
     let h_blade: u64 = content.id_hash("othermod", "plasma_blade")
@@ -253,7 +258,7 @@ test "simhost_enchanter_live_check_and_item_broken_refund" {
 test "remote menu waits forty ticks for native tracking and refunds its cursor once on timeout" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
     marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
     let cat = MaCatalog.new()
     let furnace = ma_hash("furnace")
@@ -261,19 +266,19 @@ test "remote menu waits forty ticks for native tracking and refunds its cursor o
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-        st_place(sim, 1i32, 64i32, 0i32, furnace)
+        place_test_block(sim, 1i32, 64i32, 0i32, furnace)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack))
-        st_interact(sim, 1u32, 1i32, 64i32, 0i32, furnace, false)
-        let serial = st_menu_serial(1u32)
+        interact_with_test_block(sim, 1u32, 1i32, 64i32, 0i32, furnace, false)
+        let serial = test_menu_serial(1u32)
         assert serial != 0u32
-        st_click_furnace(sim, cat.chan_c2s, 1u32, VSLOT_PLAYER_BASE, ACT_PICKUP_ALL)
+        click_test_furnace(sim, cat.chan_c2s, 1u32, VSLOT_PLAYER_BASE, ACT_PICKUP_ALL)
         assert marrow.sim_set_player_open_menu(sim, 1u32, .None)
         let i = 0u32
         while i < 40u32 { on_server_tick(); i += 1u32 }
-        assert st_menu_serial(1u32) == serial
+        assert test_menu_serial(1u32) == serial
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
         on_server_tick()
-        assert st_menu_serial(1u32) == 0u32
+        assert test_menu_serial(1u32) == 0u32
         on_server_tick()
         assert stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16)) == stack
     }
@@ -284,7 +289,7 @@ test "only a different serial can reopen a closing client menu" {
     defer marrow.sim_close(move sim)
     provide { marrow.SimHost(sim) } {
         on_init()
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         defer marrow.state_release<MaStateAnchor>(move lease)
         let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         let m = MenuView.empty()
@@ -303,12 +308,12 @@ test "only a different serial can reopen a closing client menu" {
 test "enchanter preview with reversed ingredients charges only a successful take" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
     marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         defer marrow.state_release<MaStateAnchor>(move lease)
         let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         let pos = pos_key(0i32, 1i32, 64i32, 0i32)
@@ -325,10 +330,10 @@ test "enchanter preview with reversed ingredients charges only a successful take
         menu.carried = occupied
         sl[0u64].menus.push(menu)
         let click = MaC2s.Click { screen_id: SCREEN_ENCHANTER, vslot: VSLOT_ENCH_OUT, act: ACT_PICKUP_ALL, arg: 0u8 }
-        hk_handle_c2s(mut sl[0u64], 1u32, click)
+        handle_client_action(mut sl[0u64], 1u32, click)
         assert sl[0u64].world.nodes[0u64] == n && sl[0u64].menus[0u64].carried == occupied
         sl[0u64].menus[0u64].carried = stack_empty()
-        hk_handle_c2s(mut sl[0u64], 1u32, click)
+        handle_client_action(mut sl[0u64], 1u32, click)
         let after = sl[0u64].world.nodes[0u64]
         assert after.slots[0u64].count == 2u32 && after.slots[1u64].count == 1u32
         assert stack_is_empty(after.slots[2u64]) && stack_is_empty(sl[0u64].menus[0u64].preview)

@@ -1,7 +1,7 @@
 namespace mysticalagriculture
 
 priv fn at_node(x: i32, y: i32, z: i32) -> MaNode needs { marrow.Core } {
-    let .Some(lease) = hk_claim() else { return MaNode.new(pos_key(0i32, 0i32, 0i32, 0i32), 0u8, 2u8) }
+    let .Some(lease) = claim_live_state() else { return MaNode.new(pos_key(0i32, 0i32, 0i32, 0i32), 0u8, 2u8) }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     let .Some(i) = world_find_node(sl[0u64].world, pos_key(0i32, x, y, z)) else {
@@ -95,7 +95,7 @@ priv fn at_build_awakening(mut st: MaLiveState, ax: i32, ay: i32, az: i32) -> u6
 test "infusion altar unloaded pedestal chunk aborts without loss and restarts cleanly" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
     marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
     marrow.sim_set_chunk_loaded(sim, 0i32, 1i32, 0i32, true)
     let milk = mc_hash("milk_bucket")
@@ -114,21 +114,21 @@ test "infusion altar unloaded pedestal chunk aborts without loss and restarts cl
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-        st_place(sim, 14i32, 64i32, 5i32, altar)
+        place_test_block(sim, 14i32, 64i32, 5i32, altar)
         let i: u64 = 0u64
         while i < 8u64 {
             let (dx, dz) = INFUSION_OFFSETS[i]
-            st_place(sim, 14i32 + dx, 64i32, 5i32 + dz, ped)
+            place_test_block(sim, 14i32 + dx, 64i32, 5i32 + dz, ped)
             let item: u64 = if i % 2u64 == 0u64 { milk } else { imperium }
             assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(item, 1u32, 0u32)))
-            st_interact(sim, 1u32, 14i32 + dx, 64i32, 5i32 + dz, ped, false)
+            interact_with_test_block(sim, 1u32, 14i32 + dx, 64i32, 5i32 + dz, ped, false)
             assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
             i += 1u64
         }
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(blank, 1u32, 0u32)))
-        st_interact(sim, 1u32, 14i32, 64i32, 5i32, altar, false)
+        interact_with_test_block(sim, 1u32, 14i32, 64i32, 5i32, altar, false)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(wand, 1u32, 0u32)))
-        st_interact(sim, 1u32, 14i32, 64i32, 5i32, altar, false)
+        interact_with_test_block(sim, 1u32, 14i32, 64i32, 5i32, altar, false)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
 
         let t: u32 = 0u32
@@ -160,7 +160,7 @@ test "infusion altar unloaded pedestal chunk aborts without loss and restarts cl
 
         // Re-activating while the chunk stays unloaded cannot advance or consume.
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(wand, 1u32, 0u32)))
-        st_interact(sim, 1u32, 14i32, 64i32, 5i32, altar, false)
+        interact_with_test_block(sim, 1u32, 14i32, 64i32, 5i32, altar, false)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
         let w: u32 = 0u32
         while w < 120u32 {
@@ -190,14 +190,14 @@ test "infusion altar unloaded pedestal chunk aborts without loss and restarts cl
         at_slot(14i32, 64i32, 5i32, 1u64, 0u64, 0u32)
 
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(wand, 1u32, 0u32)))
-        st_interact(sim, 1u32, 14i32, 64i32, 5i32, altar, false)
+        interact_with_test_block(sim, 1u32, 14i32, 64i32, 5i32, altar, false)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
         let c: u32 = 0u32
         while c < 100u32 {
             on_server_tick()
             c += 1u32
         }
-        st_interact(sim, 1u32, 14i32, 64i32, 5i32, altar, false)
+        interact_with_test_block(sim, 1u32, 14i32, 64i32, 5i32, altar, false)
         let got: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
         assert got.item_hash == out && got.count == 1u32
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
@@ -208,7 +208,7 @@ test "infusion altar unloaded pedestal chunk aborts without loss and restarts cl
         i = 0u64
         while i < 8u64 {
             let (dx, dz) = INFUSION_OFFSETS[i]
-            st_interact(sim, 1u32, 14i32 + dx, 64i32, 5i32 + dz, ped, false)
+            interact_with_test_block(sim, 1u32, 14i32 + dx, 64i32, 5i32 + dz, ped, false)
             let got_p: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
             if i % 2u64 == 0u64 {
                 assert got_p.item_hash == bucket && got_p.count == 1u32
@@ -224,7 +224,7 @@ test "infusion altar unloaded pedestal chunk aborts without loss and restarts cl
 test "awakening altar unloaded vessel chunk aborts without loss and restarts cleanly" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
     marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
     marrow.sim_set_chunk_loaded(sim, 0i32, 1i32, 0i32, true)
     let h_aa = ma_hash("awakening_altar")
@@ -238,25 +238,25 @@ test "awakening altar unloaded vessel chunk aborts without loss and restarts cle
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-        st_place(sim, 14i32, 64i32, 5i32, h_aa)
+        place_test_block(sim, 14i32, 64i32, 5i32, h_aa)
         let j: u64 = 0u64
         while j < 4u64 {
             let (px, pz) = AWAKENING_PED_OFFSETS[j]
-            st_place(sim, 14i32 + px, 64i32, 5i32 + pz, h_ap)
+            place_test_block(sim, 14i32 + px, 64i32, 5i32 + pz, h_ap)
             assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(dust, 1u32, 0u32)))
-            st_interact(sim, 1u32, 14i32 + px, 64i32, 5i32 + pz, h_ap, false)
+            interact_with_test_block(sim, 1u32, 14i32 + px, 64i32, 5i32 + pz, h_ap, false)
             assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
             let (vx, vz) = AWAKENING_VESSEL_OFFSETS[j]
-            st_place(sim, 14i32 + vx, 64i32, 5i32 + vz, h_ev)
+            place_test_block(sim, 14i32 + vx, 64i32, 5i32 + vz, h_ev)
             assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(ess4[j], 40u32, 0u32)))
-            st_interact(sim, 1u32, 14i32 + vx, 64i32, 5i32 + vz, h_ev, false)
+            interact_with_test_block(sim, 1u32, 14i32 + vx, 64i32, 5i32 + vz, h_ev, false)
             assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
             j += 1u64
         }
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(center, 1u32, 0u32)))
-        st_interact(sim, 1u32, 14i32, 64i32, 5i32, h_aa, false)
+        interact_with_test_block(sim, 1u32, 14i32, 64i32, 5i32, h_aa, false)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(wand, 1u32, 0u32)))
-        st_interact(sim, 1u32, 14i32, 64i32, 5i32, h_aa, false)
+        interact_with_test_block(sim, 1u32, 14i32, 64i32, 5i32, h_aa, false)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
 
         let t: u32 = 0u32
@@ -288,7 +288,7 @@ test "awakening altar unloaded vessel chunk aborts without loss and restarts cle
 
         // Activating while the chunk stays unloaded does not consume or progress.
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(wand, 1u32, 0u32)))
-        st_interact(sim, 1u32, 14i32, 64i32, 5i32, h_aa, false)
+        interact_with_test_block(sim, 1u32, 14i32, 64i32, 5i32, h_aa, false)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
         let w: u32 = 0u32
         while w < 120u32 {
@@ -318,14 +318,14 @@ test "awakening altar unloaded vessel chunk aborts without loss and restarts cle
         at_slot(14i32, 64i32, 5i32, 1u64, 0u64, 0u32)
 
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(wand, 1u32, 0u32)))
-        st_interact(sim, 1u32, 14i32, 64i32, 5i32, h_aa, false)
+        interact_with_test_block(sim, 1u32, 14i32, 64i32, 5i32, h_aa, false)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
         let c: u32 = 0u32
         while c < 100u32 {
             on_server_tick()
             c += 1u32
         }
-        st_interact(sim, 1u32, 14i32, 64i32, 5i32, h_aa, false)
+        interact_with_test_block(sim, 1u32, 14i32, 64i32, 5i32, h_aa, false)
         let got: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
         assert got.item_hash == out && got.count == 1u32
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
@@ -336,10 +336,10 @@ test "awakening altar unloaded vessel chunk aborts without loss and restarts cle
         j = 0u64
         while j < 4u64 {
             let (px, pz) = AWAKENING_PED_OFFSETS[j]
-            st_interact(sim, 1u32, 14i32 + px, 64i32, 5i32 + pz, h_ap, false)
+            interact_with_test_block(sim, 1u32, 14i32 + px, 64i32, 5i32 + pz, h_ap, false)
             assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
             let (vx, vz) = AWAKENING_VESSEL_OFFSETS[j]
-            st_interact(sim, 1u32, 14i32 + vx, 64i32, 5i32 + vz, h_ev, false)
+            interact_with_test_block(sim, 1u32, 14i32 + vx, 64i32, 5i32 + vz, h_ev, false)
             let rem_v: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
             assert rem_v.item_hash == ess4[j] && rem_v.count == 30u32
             assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
@@ -351,11 +351,11 @@ test "awakening altar unloaded vessel chunk aborts without loss and restarts cle
 test "every unloaded altar participant blocks craft while altar chunk unload preserves progress" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         defer marrow.state_release<MaStateAnchor>(move lease)
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         let ess4: [u64; 4] = [ma_hash("air_essence"), ma_hash("earth_essence"), ma_hash("water_essence"), ma_hash("fire_essence")]

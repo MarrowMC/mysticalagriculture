@@ -8,23 +8,19 @@ namespace mysticalagriculture
 @budget(max_heap_allocs: 0)
 pub fn node_side_insert_allowed(cat: MaCatalog, n: MaNode, face: u8, slot: u64, item_hash: u64, is_fuel: bool) -> bool {
     if face > 5u8 { return false }
-    match n.kind {
-        BE_FURNACE => if face == 1u8 { slot == 0u64 } else if face == 0u8 { false } else { slot == 1u64 && is_fuel },
-        BE_REPROCESSOR => if face == 1u8 { slot == 0u64 } else if face == 0u8 { false } else { slot == 1u64 && is_fuel },
-        BE_SOUL_EXTRACTOR => {
-            if face == 1u8 { slot == 0u64 && item_hash != cat.h_soul_jar }
-            else if face == 0u8 { false }
-            else { (slot == 1u64 && is_fuel) || (slot == 2u64 && item_hash == cat.h_soul_jar) }
-        },
-        BE_SPAWNER => if face == 1u8 { slot == 0u64 } else if face == 0u8 { false } else { slot == 1u64 && is_fuel },
-        // `INPUT_SLOTS[1]` accepts from UP, `INPUT_SLOTS[0]` and the fuel slot accept from `NORTH`.
-        BE_ORE_INFUSER => if face == 1u8 { slot == 1u64 } else if face == 0u8 { false } else if is_fuel { slot == 2u64 } else { slot == 0u64 },
-        // The Harvester exposes its raw inventory with no direction gating.
-        BE_HARVESTER => slot == 0u64 && is_fuel,
-        BE_ENCHANTER => false,
-        BE_TINKERING_TABLE => false,
-        _ => node_can_insert_gui(cat, n, slot, item_hash, is_fuel),
+    if n.kind == BE_HARVESTER { return slot == 0u64 && is_fuel }
+    if n.kind == BE_ENCHANTER || n.kind == BE_TINKERING_TABLE { return false }
+    if !be_is_powered(n.kind) { return node_can_insert_gui(cat, n, slot, item_hash, is_fuel) }
+    if face == 0u8 { return false }
+    if face == 1u8 {
+        if n.kind == BE_ORE_INFUSER { return slot == 1u64 }
+        if n.kind == BE_SOUL_EXTRACTOR && item_hash == cat.h_soul_jar { return false }
+        return slot == 0u64
     }
+    // Horizontal faces share the same inputs as NORTH in the upstream wrapper.
+    if n.kind == BE_SOUL_EXTRACTOR && slot == 2u64 { return item_hash == cat.h_soul_jar }
+    if n.kind == BE_ORE_INFUSER && !is_fuel { return slot == 0u64 }
+    is_fuel && slot == machine_fuel_slot(n.kind)
 }
 
 /// Sided `PortBus` item insertion (UP=1 -> input, sides 2..5 -> fuel/input, DOWN=0 -> output-only).
@@ -93,7 +89,7 @@ pub fn node_port_extract_item(mut n: MaNode, face: u8, want_hash: u64, want_meta
     taken
 }
 
-priv fn hk_register_ports(pos: PosKey, kind: u8) needs { marrow.WorldWrite } {
+priv fn register_node_ports(pos: PosKey, kind: u8) needs { marrow.WorldWrite } {
     if kind == BE_NONE || kind == BE_TINKERING_TABLE { return }
     let f: u8 = 0u8
     while f < 6u8 {
@@ -109,7 +105,7 @@ priv fn hk_register_ports(pos: PosKey, kind: u8) needs { marrow.WorldWrite } {
     }
 }
 
-priv fn hk_unregister_ports(pos: PosKey, kind: u8) needs { marrow.WorldWrite } {
+priv fn unregister_node_ports(pos: PosKey, kind: u8) needs { marrow.WorldWrite } {
     let f: u8 = 0u8
     while f < 6u8 {
         let _: bool = marrow.WorldWrite.port_unregister(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ITEM)
@@ -124,7 +120,7 @@ priv fn hk_unregister_ports(pos: PosKey, kind: u8) needs { marrow.WorldWrite } {
 pub fn on_port_io() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
     let .Some(req) = marrow.WorldWrite.port_io_request() else { return }
     if req.domain != marrow.PORT_DOMAIN_ITEM && req.domain != marrow.PORT_DOMAIN_ENERGY { return }
-    let .Some(lease) = hk_claim() else { return }
+    let .Some(lease) = claim_live_state() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     let pos: PosKey = pos_key(req.dim, req.x, req.y, req.z)
@@ -193,7 +189,7 @@ pub fn on_port_io() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, ma
         }
         let _: bool = marrow.WorldWrite.port_io_reply(moved.to_i64(), empty_slots)
     } else if req.op == marrow.PORT_IO_OP_EXTRACT {
-        if hk_node_has_unmirrored(sl[0u64], n) {
+        if node_has_unmirrored_meta(sl[0u64], n) {
             let _: bool = marrow.WorldWrite.port_io_reply(0i64, empty_slots)
             return
         }
@@ -211,7 +207,7 @@ pub fn register_world_ports(world: MaWorld) needs { marrow.WorldWrite } {
     let i = 0u64
     while i < world.nodes.len() {
         let node = world.nodes[i]
-        hk_register_ports(node.pos, node.kind)
+        register_node_ports(node.pos, node.kind)
         i += 1u64
     }
 }

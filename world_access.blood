@@ -157,7 +157,7 @@ pub fn hk_player_alive_creative(pid: u32) -> (bool, bool) needs { marrow.WorldRe
     }
 }
 
-priv fn hk_hand_slot(pid: u32, flags: u32, hand: u8) -> Option<u16> needs { marrow.WorldRead } {
+priv fn event_hand_slot(pid: u32, flags: u32, hand: u8) -> Option<u16> needs { marrow.WorldRead } {
     if (flags & EV_OFFHAND) != 0u32 || hand == 1u8 { return .Some(SLOT_OFFHAND) }
     let sel: u32 = marrow.WorldRead.player_selected_slot(pid.to_u64())
     if sel > 8u32 { .None } else { .Some(sel.to_u16()) }
@@ -165,4 +165,8 @@ priv fn hk_hand_slot(pid: u32, flags: u32, hand: u8) -> Option<u16> needs { marr
 
 pub fn event_block_hash(ev: marrow.EventContext) -> u64 needs { marrow.WorldRead } {
     if ev.block_hash != 0u64 { ev.block_hash } else { state_block_hash(ev.block_state_id) }
+}
+
+priv fn block_center(pos: PosKey) -> marrow.Vec3d {
+    marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }
 }

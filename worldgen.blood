@@ -212,7 +212,7 @@ priv fn wg_soulstone_vein(c: WgStateCache, bps: u32, ev: marrow.FeaturePlaceEven
 /// interleaved position and vein draws within a single feature callback.
 pub fn on_feature_place(ev: marrow.FeaturePlaceEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     if ev.feature_hash != ma_hash("soulstone") { return }
-    let .Some(lease) = hk_claim() else { return }
+    let .Some(lease) = claim_live_state() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     if !sl[0u64].cfg.generate_soulstone { return }

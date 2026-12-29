@@ -1,6 +1,6 @@
 namespace mysticalagriculture
 
-priv fn hk_sync_tinkering_after_click(cat: MaCatalog, mut n: MaNode, tflag: u8) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+priv fn sync_tinkering_after_click(cat: MaCatalog, mut n: MaNode, tflag: u8) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
     if n.kind != BE_TINKERING_TABLE || tflag == 0u8 { return true }
     if tflag == 1u8 {
         // Slot 0 (tinkerable) changed: mirror its equipped augments into display slots 1 & 2.
@@ -42,7 +42,7 @@ pub fn handle_menu_click(mut st: MaLiveState, pid: u32, screen: u16, click: Menu
     let (_, creative) = hk_player_alive_creative(pid)
     if !st.unmirrored_meta.is_empty() {
         retry_component_mirror(mut st)
-        if hk_node_has_unmirrored(st, st.world.nodes[ni]) || hk_meta_is_unmirrored(st, st.menus[mi].carried.meta_id) { return }
+        if node_has_unmirrored_meta(st, st.world.nodes[ni]) || meta_is_unmirrored(st, st.menus[mi].carried.meta_id) { return }
     }
     let menu = st.menus[mi]
     menu_sync_inventory(mut menu, st.server_tick, false)
@@ -94,7 +94,7 @@ priv fn transact_click(mut st: MaLiveState, mut menu: ServerMenu, ni: u64, click
             apply_node_click(st.cat, mut node, mut menu.pinv, mut cursor, click, ctx)
         }
         if !outcome.changed { return }
-        if !hk_sync_tinkering_after_click(st.cat, mut node, outcome.tink_slot_changed) {
+        if !sync_tinkering_after_click(st.cat, mut node, outcome.tink_slot_changed) {
             menu.pinv = before
             return
         }
@@ -109,11 +109,11 @@ priv fn transact_click(mut st: MaLiveState, mut menu: ServerMenu, ni: u64, click
     if !stack_is_empty(cursor) { hk_cache_meta(mut st, cursor.meta_id) }
     st.dirty = true
     marrow.Save.mark_dirty()
-    if !stack_is_empty(dropped) { hk_drop_or_queue(mut st, menu.pos, dropped) }
+    if !stack_is_empty(dropped) { drop_or_queue(mut st, menu.pos, dropped) }
     if node.kind == BE_ENCHANTER { menu_refresh_preview(st, mut menu, node) }
     if enchanting {
         let pos = menu.pos
-        let center = marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }
+        let center = block_center(pos)
         marrow.WorldWrite.play_sound(mc_hash("block.enchantment_table.use"), 0u64, pos.dim, center, 1.0f32, 1.0f32, 0u16)
     }
 }

@@ -74,7 +74,7 @@ pub fn inferium_drop_candidate(cat: MaCatalog, entity: u64) -> bool {
 pub fn on_loot_modify() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
     let .Some(info) = marrow.WorldWrite.loot_info() else { return }
     if info.block_hash == 0u64 { return }
-    let .Some(lease) = hk_claim() else { return }
+    let .Some(lease) = claim_live_state() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     let .Some(ci) = cat_find_crop_by_block(sl[0u64].cat, info.block_hash) else { return }
@@ -82,14 +82,14 @@ pub fn on_loot_modify() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     let bx: i32 = std.f64.floor(info.origin_x).to_i32()
     let by: i32 = std.f64.floor(info.origin_y).to_i32()
     let bz: i32 = std.f64.floor(info.origin_z).to_i32()
-    let below_h: u64 = state_block_hash(marrow.WorldRead.get_block(info.dim, bx, by - 1i32, bz))
-    let ft: u8 = cat_farmland_tier(sl[0u64].cat, below_h)
-    let is_inf: bool = sl[0u64].cat.crops[ci].id == "inferium"
-    let (ec, sc, fc) = roll_crop_drops(is_inf, sl[0u64].cat.crops[ci].tier_val, ft, sl[0u64].cfg, rng_u32(mut sl[0u64].rng, 10000u32), rng_u32(mut sl[0u64].rng, 10000u32), rng_u32(mut sl[0u64].rng, 10000u32))
-    // Base loot table already gives 1 essence + 1 seed at age=7; add the bonus amounts only!
-    if ec > 1u32 { let _: bool = marrow.loot_add(sl[0u64].cat.crops[ci].essence_hash, ec - 1u32, 0u32) }
-    if sc > 1u32 { let _: bool = marrow.loot_add(sl[0u64].cat.crops[ci].seed_hash, sc - 1u32, 0u32) }
-    if fc > 0u32 { let _: bool = marrow.loot_add(sl[0u64].cat.h_fert_essence, fc, 0u32) }
+    let drops = replanted_crop_drops(mut sl[0u64], pos_key(info.dim, bx, by, bz), ci)
+    // The base loot table already supplies one essence and the planting seed.
+    if drops[0u64].count > 1u32 { let _ = marrow.loot_add(drops[0u64].item_hash, drops[0u64].count - 1u32, 0u32) }
+    let i = 1u64
+    while i < drops.len() {
+        if !stack_is_empty(drops[i]) { let _ = marrow.loot_add(drops[i].item_hash, drops[i].count, 0u32) }
+        i += 1u64
+    }
 }
 
 /// Living death hook (`HOOK_LIVING_DEATH`): `MobDropHandler` (inferium, Wither/Dragon essence +
@@ -97,7 +97,7 @@ pub fn on_loot_modify() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
 pub fn on_living_death() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
     let .Some(ev) = marrow.WorldRead.living_death_event() else { return }
     if ev.kind != marrow.LIVING_DEATH_EV_DEATH { return }
-    let .Some(lease) = hk_claim() else { return }
+    let .Some(lease) = claim_live_state() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
 
@@ -121,71 +121,67 @@ pub fn on_living_death() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrit
     let held: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(aid, sel.to_u16()))
     if stack_is_empty(held) { return }
 
-    // 1. Soulium Dagger siphoning into Soul Jars (prefer already-started matching jars first!).
-    let dk: u8 = cat_dagger_kind(sl[0u64].cat, held.item_hash)
-    if dk != 255u8 {
-        if cat_find_soul_for_entity(sl[0u64].cat, ev.entity_type_hash) is .Some(sidx) {
-            let passive: bool = sl[0u64].cat.souls[sidx.to_u64()].passive
-            let req: u32 = sl[0u64].cat.souls[sidx.to_u64()].req_milli
-            let base_milli: u32 = match dk {
-                0u8 => 1000u32,
-                1u8 => if passive { 1500u32 } else { 1000u32 },
-                2u8 => if !passive { 1500u32 } else { 1000u32 },
-                _ => 0u32,
-            }
-            let level = enchantment_level(aid, sel.to_u16(), sl[0u64].cat.h_ench_siphoner)
-            // Creative siphons without a limit. For other daggers apply 10% per level.
-            let rem: u32 = if dk == 3u8 { 4294967295u32 } else { base_milli * (10u32 + std.num.min(level, 255u32)) / 10u32 }
-            // Pass 0: partial matching jars; Pass 1: empty jars.
-            let pass: u8 = 0u8
-            while pass < 2u8 && rem > 0u32 {
-                let s: u16 = 0u16
-                while s < 36u16 && rem > 0u32 {
-                    let js: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(aid, s))
-                    if js.item_hash == sl[0u64].cat.h_soul_jar && js.count == 1u32 {
-                        let jd: SoulJarData = read_soul_jar(sl[0u64].cat, js.meta_id)
-                        let eligible: bool = if pass == 0u8 { jd.soul_idx == sidx && jd.milli < req } else { jd.soul_idx == SOUL_NONE }
-                        if eligible {
-                            let left = soul_jar_add(mut jd, sidx, req, rem)
-                            if left < rem {
-                                if try_write_soul_jar(sl[0u64].cat, js.meta_id, jd) is .Some(meta) {
-                                    let next = stack_to_handle(stack_new(js.item_hash, 1u32, meta))
-                                    if marrow.WorldWrite.set_player_slot(aid, s, next) { rem = left }
-                                }
-                            }
-                        }
-                    }
-                    s += 1u16
-                }
-                pass += 1u8
-            }
-        }
+    let dagger = cat_dagger_kind(sl[0u64].cat, held.item_hash)
+    if dagger != 255u8 {
+        siphon_souls(sl[0u64].cat, aid, sel.to_u16(), ev.entity_type_hash, dagger)
     }
+    if mob_drops { drop_boss_rewards(mut sl[0u64], ev, aid, sel.to_u16(), held) }
+}
 
-    // 2. Wither & Ender Dragon essence + Mystical Enlightenment Cognizant Dust drops.
-    if mob_drops {
-        if cat_find_tinkerable(sl[0u64].cat, held.item_hash) is .Some(ts) {
-            let is_wither: bool = ev.entity_type_hash == sl[0u64].cat.h_ent_wither
-            let is_dragon: bool = ev.entity_type_hash == sl[0u64].cat.h_ent_dragon
-            if is_wither || is_dragon {
-                if is_wither && sl[0u64].cfg.wither_drops_essence {
-                    let c: u32 = rng_range(mut sl[0u64].rng, 1i32, 3i32).to_u32()
-                    let _: bool = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, stack_to_handle(stack_new(tier_essence_hash(ts.tier), c, 0u32)), 10i32)
-                }
-                if is_dragon && sl[0u64].cfg.dragon_drops_essence {
-                    let c: u32 = rng_range(mut sl[0u64].rng, 2i32, 4i32).to_u32()
-                    let _: bool = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, stack_to_handle(stack_new(tier_essence_hash(ts.tier), c, 0u32)), 10i32)
-                }
-                let enl = enchantment_level(aid, sel.to_u16(), sl[0u64].cat.h_ench_enlightenment)
-                if enl > 0u32 {
-                    if is_wither && sl[0u64].cfg.wither_drops_cognizant {
-                        let _: bool = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, stack_to_handle(stack_new(sl[0u64].cat.h_cognizant, 4u32 + (enl - 1u32), 0u32)), 10i32)
-                    }
-                    if is_dragon && sl[0u64].cfg.dragon_drops_cognizant {
-                        let _: bool = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, stack_to_handle(stack_new(sl[0u64].cat.h_cognizant, 4u32 + enl * 2u32, 0u32)), 10i32)
-                    }
-                }
-            }
-        }
+priv fn siphon_souls(cat: MaCatalog, player: u32, weapon: u16, entity: u64, dagger: u8) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(soul) = cat_find_soul_for_entity(cat, entity) else { return }
+    let passive = cat.souls[soul.to_u64()].passive
+    let capacity = cat.souls[soul.to_u64()].req_milli
+    let base = match dagger {
+        0u8 => 1000u32,
+        1u8 => if passive { 1500u32 } else { 1000u32 },
+        2u8 => if passive { 1000u32 } else { 1500u32 },
+        _ => 0u32,
+    }
+    let level = enchantment_level(player, weapon, cat.h_ench_siphoner)
+    let amount = if dagger == 3u8 { 4294967295u32 } else { base * (10u32 + std.num.min(level, 255u32)) / 10u32 }
+    // Finish matching jars before opening a new one, regardless of inventory order.
+    let left = fill_soul_jars(cat, player, soul, capacity, amount, soul)
+    if left > 0u32 { let _ = fill_soul_jars(cat, player, soul, capacity, left, SOUL_NONE) }
+}
+
+priv fn fill_soul_jars(cat: MaCatalog, player: u32, soul: u8, capacity: u32, amount: u32, existing: u8) -> u32 needs { marrow.WorldRead, marrow.WorldWrite } {
+    let remaining = amount
+    let slot = 0u16
+    while slot < 36u16 && remaining > 0u32 {
+        let index = slot
+        slot += 1u16
+        let stack = stack_from_handle(marrow.WorldRead.player_slot_get(player, index))
+        if stack.item_hash != cat.h_soul_jar || stack.count != 1u32 { continue }
+        let jar = read_soul_jar(cat, stack.meta_id)
+        if jar.soul_idx != existing || (existing != SOUL_NONE && jar.milli >= capacity) { continue }
+        let left = soul_jar_add(mut jar, soul, capacity, remaining)
+        if left >= remaining { continue }
+        let .Some(meta) = try_write_soul_jar(cat, stack.meta_id, jar) else { continue }
+        let next = stack_to_handle(stack_new(stack.item_hash, 1u32, meta))
+        if marrow.WorldWrite.set_player_slot(player, index, next) { remaining = left }
+    }
+    remaining
+}
+
+priv fn drop_boss_rewards(mut st: MaLiveState, ev: marrow.LivingDeathEvent, player: u32, slot: u16, held: MaStack) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(gear) = cat_find_tinkerable(st.cat, held.item_hash) else { return }
+    let wither = ev.entity_type_hash == st.cat.h_ent_wither
+    let dragon = ev.entity_type_hash == st.cat.h_ent_dragon
+    if !wither && !dragon { return }
+    let velocity = marrow.Vec3d { x: 0.0, y: 0.1, z: 0.0 }
+    let essence = if wither { st.cfg.wither_drops_essence } else { st.cfg.dragon_drops_essence }
+    if essence {
+        let minimum = if wither { 1i32 } else { 2i32 }
+        let count = rng_range(mut st.rng, minimum, minimum + 2i32).to_u32()
+        let drop = stack_new(tier_essence_hash(gear.tier), count, 0u32)
+        let _ = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, velocity, stack_to_handle(drop), 10i32)
+    }
+    let level = enchantment_level(player, slot, st.cat.h_ench_enlightenment)
+    let dust = if wither { st.cfg.wither_drops_cognizant } else { st.cfg.dragon_drops_cognizant }
+    if level > 0u32 && dust {
+        let count = if wither { 4u32 + (level - 1u32) } else { 4u32 + level * 2u32 }
+        let drop = stack_new(st.cat.h_cognizant, count, 0u32)
+        let _ = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, velocity, stack_to_handle(drop), 10i32)
     }
 }

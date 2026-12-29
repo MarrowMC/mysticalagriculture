@@ -15,10 +15,10 @@
 ## Verification and open comparisons
 
 - The spawner matches Cucumber 9.0.7: `randInt(0, 49)` includes both endpoints. Index 49 gives offset (−3, +4), one column beyond the square, on 1 in 50 draws.
-- `marrow test`: 154/154 passed (including the 17 historical cases), no cached verdicts, skips or refusals. Blood lint and strict wiring passed; Marrow reported 10 English-name warnings for nine essence models and the unused guidebook model. All 593 item definitions have English names.
+- `marrow test`: 161/161 passed (including the 17 historical cases), no cached verdicts, skips or refusals. Blood lint and strict wiring passed; Marrow reported 10 English-name warnings for nine essence models and the unused guidebook model. All 593 item definitions have English names.
 - Release fuse and three fault profiles: 200 × 100 steps at 5%, 200 × 100 at 25%, 630 × 100 at 25%. No traps or violations; the last profile reaches 210/210 blocks. These checks do not compare two game clients.
-- Refactored build (`aeff094`) SHA-256: `bb0f2e1279db465ec4d12e6f799be90e33978f13310b74a9b0ee2a4802281b86`. The four strict Minecraft 26.4.1 scenarios passed with the runtime required: working slice 510/510 including relaunch, ultrawide 87/87, full scenario 874/874 and world generation 84/84. These are 1,555 checks, not an exhaustive equivalence proof.
-- Compatibility: `save_codec_tests.blood`, `menu_tests.blood` and `config_tests.blood` pin the byte fingerprints from `361dc9f` for both MAS1 and MAPD versions, the component-bearing menu and config, plus literal click and close packets. The refactored server loaded a pre-refactor world and served both the old (`361dc9f`) and new clients simultaneously. Both saw the same three iron; the old client disconnected with five gold on its cursor and rejoined with exactly five. After retrieval the server reported the original inventories. This is a local offline-profile test, not public-server authentication testing.
+- Optimized build SHA-256: `c2a9ddc806903cab3bc75b34bf0863c9345eb16ade47fc9728ccfd1f67e0baef`. The four strict Minecraft 26.4.1 scenarios passed with the runtime required: working slice 510/510 including relaunch, ultrawide 87/87, full scenario 874/874 and world generation 84/84. These are 1,555 checks, not an exhaustive equivalence proof. A concurrent first run missed the furnace GUI and failed five waits and three inventory checks. The unchanged build and scenario passed in isolation with both ingots and the bucket visible. The cause of the intermittent miss is unconfirmed.
+- Compatibility: `save_codec_tests.blood`, `menu_tests.blood` and `config_tests.blood` pin the byte fingerprints from `361dc9f` for both MAS1 and MAPD versions, the component-bearing menu and config, plus literal click and close packets. The optimized server loaded a pre-refactor world and served both the old (`361dc9f`) and new clients simultaneously. Both saw the same three iron; the old client disconnected with five gold on its cursor and rejoined with exactly five. After retrieval the server reported the original inventories. This is a local offline-profile test, not public-server authentication testing.
 - Parity checkpoint dedicated loopback retest: English and Traditional Chinese clients saw the same 3 iron in one furnace while only the second held 5 gold. After disconnecting and rejoining, that player had exactly 5 gold; the first retrieved the 3 iron. Server inventory queries confirmed the totals, and both clients reported one active mod and zero traps.
 - Previous archive (`6586b266…`), dedicated loopback retest after restart: English and German clients opened the same furnace. Both saw the three iron A inserted; only B saw five gold on the cursor. B disconnected while carrying it, then rejoined with exactly five gold and could still see the three iron. After A retrieved the iron, server queries confirmed both original inventories. Both clients reported one active mod and zero traps.
 - Earlier dedicated smoke test (archive `0cb95be4…`): a private loopback server and two separate 960×540 clients. Both opened different furnaces. A shift-clicked 3 raw iron while B held 5 raw gold on the cursor. B disconnected, rejoined with exactly 5 gold, and saw A's 3 iron in the shared furnace. A retrieved the iron; B inserted gold and both screens showed 5. B retrieved the gold. A placed and removed iron on a pedestal in view of B. Server inventory queries ended at 3 iron and 5 gold; both clients reported one active mod and zero traps. This was a local offline-profile test, not an authenticated public-server or latency test. Both clients and the server were stopped.
@@ -47,6 +47,19 @@ Same two-player workload and CPU affinity as above. Two runs per version, 200 sa
 
 The structural changes alone did not improve the section median. The final build checks fixed unstackable item membership through a set rather than scanning the tool catalog for every occupied comparator slot. The final section p95 is effectively unchanged from baseline. Timings vary with workload and host scheduling.
 
+### Consecutive tick measurements versus `ee022ac`
+
+Same pinned two-player farm as above, now recording **every tick** from 61 through 660. Two fresh runs per build, 600 ticks each. Temporary probes paired two samples per log entry to stay under Marrow’s log limit. All 1,200 corresponding samples matched on player count, active machines, accelerators and aggregate output. Each run ended at 2,484 output items. The extra two ticks explain the difference from the earlier 2,478.
+
+| Node loop through display sync | Median | p95 | p99 | Maximum (p100) | Over 1 ms |
+|---|---:|---:|---:|---:|---:|
+| Before | 386 µs | 946 µs | 1,039 µs | 2,064 µs | 36/1,200 |
+| After | 292 µs | 359 µs | 467 µs | 1,502 µs | 3/1,200 |
+
+Marrow coalesces save requests by mod. The first changed machine now notifies it on the same 20-tick cadence instead of making 512 identical calls. The node walk reuses the last confirmed loaded chunk only for that walk. Growth still reads every neighbor but reuses successful soil properties for consecutive identical block states. Crop identifiers index the catalog; recipe availability remains live.
+
+These are nearest-rank timings of the measured section, not whole-server tick times. The maximum is sensitive to scheduling: individual before runs peaked at 1,270/2,064 µs and after runs at 1,172/1,502 µs. The final build still had one furnace-loop spike of 1,370 µs. No timing probes ship in the release.
+
 ## World generation comparison
 
 - On seed `0x6D6172726F77`, compare saved Nether blocks by **coordinate and material** (Soulstone or Soulium Ore). Reference: NeoForge 26.1.2.71, MA 9.0.12 and Cucumber 9.0.7. The reference client crashed in OpenAL on exit after confirming all dimensions were saved. Comparisons use the persisted region files, not a clean Java exit. The port targets Minecraft 26.4.1, not a byte-identical world save.
@@ -67,7 +80,7 @@ The files share the `mysticalagriculture` namespace. Start with the owner of a d
 | Change | Start here | Invariant to verify |
 |---|---|---|
 | Tick or session lifecycle | `hooks.blood`, `world.blood` | Recover components and pending drops, validate actions, tick loaded nodes and accelerators, then synchronize viewers. |
-| Fuel, processing or automation | `machine_rules.blood`, `machines.blood`, `processing.blood`, `ports.blood` | Refuel before work; keep recipe lookups tick-local. Harvest and spawn rules live in `harvester.blood` and `spawner.blood`. |
+| Fuel, processing or automation | `machine_rules.blood`, `machines.blood`, `processing.blood`, `ports.blood` | Refuel before work. Keep host replies and the save notification local to a single `ProcessingTick`. Reprocessor recipes follow catalog order, not alphabetical order. Harvest and spawn rules live in `harvester.blood` and `spawner.blood`. |
 | Container interaction | `menus.blood`, `menu_clicks.blood`, `inventory.blood`, `quick_move.blood` | Stage the cursor and node until slot writes succeed. `slots.blood` owns capacity and merging. Enchanter preview and collection must use the same plan. |
 | Saves and recovery | `persistence.blood`, `save_codec.blood`, `metadata.blood`, `drops.blood` | A corrupt blob blocks writes. Shutdown backfill uses only this session's saved component tables. |
 | Transport and display | `network.blood`, `client_actions.blood`, `menu_wire.blood`, `display_sync.blood` | The transport supplies the player. A session serial guards actions. Only public display slots go to other viewers. |

@@ -32,7 +32,7 @@ priv const ST_VESSEL_CONTENTS_PNG: [u8; 408] = [
     0x49u8, 0x45u8, 0x4eu8, 0x44u8, 0xaeu8, 0x42u8, 0x60u8, 0x82u8,
 ]
 
-priv fn st_set_asset(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, path: str, data: [u8]) {
+priv fn set_test_asset(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, path: str, data: [u8]) {
     let h: u64 = std.hash.xxh64(path, 0u64)
     let _ = std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
         let copy: Vec<u8> = Vec.with_capacity<u8>(data.len())
@@ -45,14 +45,14 @@ priv fn st_set_asset(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, path
     })
 }
 
-priv fn st_remove_asset(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, path: str) {
+priv fn remove_test_asset(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, path: str) {
     let h: u64 = std.hash.xxh64(path, 0u64)
     let _ = std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
         let _ = st.assets.remove(h)
     })
 }
 
-priv fn st_approx_f32(a: f32, b: f32) -> bool {
+priv fn approx_equal_f32(a: f32, b: f32) -> bool {
     let d: f32 = if a >= b { a - b } else { b - a }
     d < 0.00001f32
 }
@@ -71,7 +71,7 @@ priv layer StForbidReadAssets: marrow.Assets needs { marrow.Assets } {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn st_render_warm_zero_alloc(
+priv fn assert_warm_render_without_allocations(
     mut rc: MaRenderCache,
     cat: MaCatalog,
     rb: MaRecipeBook,
@@ -87,7 +87,7 @@ test "simhost_render_essence_vessel_uploads_bundled_png_and_caches" {
 
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_set_asset(sim, ESSENCE_VESSEL_CONTENTS_PATH, ST_VESSEL_CONTENTS_PNG)
+    set_test_asset(sim, ESSENCE_VESSEL_CONTENTS_PATH, ST_VESSEL_CONTENTS_PNG)
 
     let cat: MaCatalog = MaCatalog.new()
     let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
@@ -191,9 +191,9 @@ test "simhost_render_essence_vessel_uploads_bundled_png_and_caches" {
                 while j < 4u64 && dok {
                     let inst: marrow.MeshInstance = ss.mesh_draws[0u64].instances[j]
                     if inst.rgba_le != marrow.pack_rgba_le(want_rgba[j])
-                        || !st_approx_f32(inst.rel_pos_sx[3u64], 0.6f32)
-                        || !st_approx_f32(inst.scale_yz[1u64], 0.6f32)
-                        || !st_approx_f32(inst.scale_yz[0u64], want_h[j])
+                        || !approx_equal_f32(inst.rel_pos_sx[3u64], 0.6f32)
+                        || !approx_equal_f32(inst.scale_yz[1u64], 0.6f32)
+                        || !approx_equal_f32(inst.scale_yz[0u64], want_h[j])
                         || inst.uv_rect[0u64] != 0u16
                         || inst.uv_rect[1u64] != 0u16
                         || inst.uv_rect[2u64] != 65535u16
@@ -212,7 +212,7 @@ test "simhost_render_essence_vessel_uploads_bundled_png_and_caches" {
     assert draw_ok
 
     // Removing the asset after frame 1 proves frame 2 reuses cached handles without re-reading or re-uploading.
-    st_remove_asset(sim, ESSENCE_VESSEL_CONTENTS_PATH)
+    remove_test_asset(sim, ESSENCE_VESSEL_CONTENTS_PATH)
     marrow.sim_advance_frame(sim)
     provide { marrow.SimHost(sim) } {
         provide { StForbidReadAssets } {
@@ -220,7 +220,7 @@ test "simhost_render_essence_vessel_uploads_bundled_png_and_caches" {
         }
         // Frame 3: warm render path performs zero heap allocations (excluding SimHost draw-recording copy).
         provide { StZeroAllocDrawGpu, StForbidReadAssets } {
-            st_render_warm_zero_alloc(mut rc, cat, rb, w, 3_000_000_000u64)
+            assert_warm_render_without_allocations(mut rc, cat, rb, w, 3_000_000_000u64)
         }
     }
     assert rc.vessel_tex == tid
@@ -256,7 +256,7 @@ test "simhost_render_essence_vessel_grows_buffer_for_hd_png" {
     }
     let png: Vec<u8> = image.encode_png_rgba8(64u32, 64u32, px.view_of(), false)
     assert png.len() > VESSEL_PNG_INIT_BYTES
-    st_set_asset(sim, ESSENCE_VESSEL_CONTENTS_PATH, png.view_of())
+    set_test_asset(sim, ESSENCE_VESSEL_CONTENTS_PATH, png.view_of())
 
     let cat: MaCatalog = MaCatalog.new()
     let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
@@ -283,18 +283,18 @@ test "simhost_render_essence_vessel_grows_buffer_for_hd_png" {
     assert ok
 }
 
-priv fn st_assert_vessel_rejected(cat: MaCatalog, rb: MaRecipeBook, w: MaWorld, payload: Option<[u8]>) {
+priv fn assert_vessel_rejected(cat: MaCatalog, rb: MaRecipeBook, w: MaWorld, payload: Option<[u8]>) {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
     if payload is .Some(bytes) {
-        st_set_asset(sim, ESSENCE_VESSEL_CONTENTS_PATH, bytes)
+        set_test_asset(sim, ESSENCE_VESSEL_CONTENTS_PATH, bytes)
     }
     let rc: MaRenderCache = MaRenderCache.new()
     provide { marrow.SimHost(sim) } {
         render_world_nodes(mut rc, cat, rb, w, 1_000_000_000u64)
         // Subsequent frames must not retry reading/decoding or allocate.
         provide { StForbidReadAssets } {
-            st_render_warm_zero_alloc(mut rc, cat, rb, w, 2_000_000_000u64)
+            assert_warm_render_without_allocations(mut rc, cat, rb, w, 2_000_000_000u64)
         }
     }
     assert rc.vessel_attempted
@@ -321,29 +321,29 @@ test "simhost_render_essence_vessel_fails_closed_without_noise_fallback" {
     w.nodes[vi].slots[0u64] = stack_new(cat.h_fire_ess, 25u32, 0u32)
 
     // Absent asset (empty SimHost): no 4x4 noise fallback uploaded.
-    st_assert_vessel_rejected(cat, rb, w, .None)
+    assert_vessel_rejected(cat, rb, w, .None)
 
     // Truncated and bad-signature payloads.
     let short: [u8; 12] = [0x89u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8, 0u8, 0u8, 0u8, 13u8]
-    st_assert_vessel_rejected(cat, rb, w, .Some(short))
+    assert_vessel_rejected(cat, rb, w, .Some(short))
 
     let bad_crc: [u8; 408] = ST_VESSEL_CONTENTS_PNG
     bad_crc[100u64] = bad_crc[100u64] ^ 0xFFu8
-    st_assert_vessel_rejected(cat, rb, w, .Some(bad_crc))
+    assert_vessel_rejected(cat, rb, w, .Some(bad_crc))
 
     let bad_sig: [u8; 408] = ST_VESSEL_CONTENTS_PNG
     bad_sig[0u64] = 0x00u8
-    st_assert_vessel_rejected(cat, rb, w, .Some(bad_sig))
+    assert_vessel_rejected(cat, rb, w, .Some(bad_sig))
 
     // Valid PNGs exceeding VESSEL_PNG_MAX_DIM on either axis (rejected before inflating IDAT).
     let over_dim: u32 = VESSEL_PNG_MAX_DIM + 1u32
     let strip_px: Vec<u8> = Vec.filled<u8>(over_dim.to_u64() * 4u64, 200u8)
     let wide_png: Vec<u8> = image.encode_png_rgba8(over_dim, 1u32, strip_px.view_of(), false)
-    st_assert_vessel_rejected(cat, rb, w, .Some(wide_png.view_of()))
+    assert_vessel_rejected(cat, rb, w, .Some(wide_png.view_of()))
     let tall_png: Vec<u8> = image.encode_png_rgba8(1u32, over_dim, strip_px.view_of(), false)
-    st_assert_vessel_rejected(cat, rb, w, .Some(tall_png.view_of()))
+    assert_vessel_rejected(cat, rb, w, .Some(tall_png.view_of()))
 
     // Oversized compressed payload (> VESSEL_PNG_MAX_BYTES).
     let huge: Vec<u8> = Vec.filled<u8>(VESSEL_PNG_MAX_BYTES + 1u64, 0u8)
-    st_assert_vessel_rejected(cat, rb, w, .Some(huge.view_of()))
+    assert_vessel_rejected(cat, rb, w, .Some(huge.view_of()))
 }

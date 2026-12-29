@@ -107,3 +107,28 @@ test "crop drop math for inferium and resource crops" {
     let (ve, vs, vf) = roll_crop_drops(false, 3u8, 0u8, cfg, 0u32, 0u32, 9999u32)
     assert ve == 1u32 && vs == 1u32 && vf == 0u32
 }
+
+test "growth uses the current soil state of each neighbor, including mixed rows" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 801u32, "minecraft:farmland[moisture=7]", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, 802u32, "minecraft:farmland[moisture=0]", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, 803u32, "mysticalagriculture:diamond_crop[age=0]", false, 0u32, 0.5f32, [])
+    provide { marrow.SimHost(sim) } {
+        let pos = pos_key(0i32, 2i32, 64i32, 2i32)
+        let crop = ma_hash("diamond_crop")
+        let i = 0i32
+        while i < 9i32 {
+            marrow.WorldWrite.set_block(0i32, 1i32 + i % 3i32, 63i32, 1i32 + i / 3i32, 801u32)
+            i += 1i32
+        }
+        assert growth_denominator_at(pos, crop) == 3u32
+        marrow.WorldWrite.set_block(0i32, 2i32, 63i32, 2i32, 802u32)
+        assert growth_denominator_at(pos, crop) == 4u32
+        marrow.WorldWrite.set_block(0i32, 1i32, 63i32, 1i32, 803u32)
+        assert growth_denominator_at(pos, crop) == 7u32
+        marrow.WorldWrite.set_block(0i32, 1i32, 63i32, 1i32, 802u32)
+        assert growth_denominator_at(pos, crop) == 4u32
+    }
+}

@@ -190,7 +190,7 @@ pub fn tick_altar(mut st: MaLiveState, ni: u64) needs { marrow.WorldRead, marrow
             while i < 8u64 {
                 if craft.nodes[i] >= 0i64 {
                     let src = st.world.nodes[craft.nodes[i].to_u64()]
-                    hk_spawn_item_stream(n.pos.dim, src.pos, n.pos, src.slots[0u64].item_hash, n.progress)
+                    spawn_altar_item_stream(n.pos.dim, src.pos, n.pos, src.slots[0u64].item_hash, n.progress)
                 }
                 i += 1u64
             }
@@ -199,7 +199,7 @@ pub fn tick_altar(mut st: MaLiveState, ni: u64) needs { marrow.WorldRead, marrow
     st.world.nodes[ni] = n
 }
 
-priv fn hk_spawn_item_stream(dim: i32, from: PosKey, to: PosKey, item_hash: u64, progress: i32) needs { marrow.WorldWrite } {
+priv fn spawn_altar_item_stream(dim: i32, from: PosKey, to: PosKey, item_hash: u64, progress: i32) needs { marrow.WorldWrite } {
     if item_hash == 0u64 { return }
     let fx: f64 = from.x.to_f64() + 0.5
     let fy: f64 = from.y.to_f64() + 1.25

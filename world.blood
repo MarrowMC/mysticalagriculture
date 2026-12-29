@@ -164,17 +164,31 @@ pub fn world_remove_accel(mut w: MaWorld, pos: PosKey) {
     }
 }
 
+// The host drains chunk mirror updates before ServerTick. Reuse only a
+// confirmed column during this walk; retry misses and start cold next tick.
+priv fn loaded_column(mut last: Option<(i32, i32, i32)>, pos: PosKey) -> bool needs { marrow.WorldRead } {
+    let cx = pos.x >> 4i32
+    let cz = pos.z >> 4i32
+    if last is .Some((dim, x, z)) {
+        if dim == pos.dim && x == cx && z == cz { return true }
+    }
+    if !marrow.WorldRead.is_loaded(pos.dim, cx, cz) { return false }
+    last = .Some((pos.dim, cx, cz))
+    true
+}
+
 /// Altar recipes depend on multiple nodes. A pending component anywhere
 /// can affect them; a single machine only needs its own stacks to be ready.
 pub fn tick_loaded_nodes(mut st: MaLiveState) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
     let batch = ProcessingTick.new()
+    let loaded: Option<(i32, i32, i32)> = .None
     let i = 0u64
     while i < st.world.nodes.len() {
         let node = st.world.nodes[i]
         let pos = node.pos
         let altar = node.kind == BE_INFUSION_ALTAR || node.kind == BE_AWAKENING_ALTAR
-        let ready = if altar { st.unmirrored_meta.is_empty() } else { !hk_node_has_unmirrored(st, node) }
-        if ready && marrow.WorldRead.is_loaded(pos.dim, pos.x >> 4i32, pos.z >> 4i32) {
+        let ready = if altar { st.unmirrored_meta.is_empty() } else { !node_has_unmirrored_meta(st, node) }
+        if ready && loaded_column(mut loaded, pos) {
             if altar { tick_altar(mut st, i) }
             else if be_is_powered(node.kind) { tick_machine(mut st, i, mut batch) }
             let after = st.world.nodes[i]

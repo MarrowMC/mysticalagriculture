@@ -82,7 +82,7 @@ test "inferium excludes armor stands but drops from a pig at 100 percent" {
 test "simhost_soulium_dagger_siphon" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
     let cat: MaCatalog = MaCatalog.new()
 
     provide { marrow.SimHost(sim) } {

@@ -87,7 +87,7 @@ pub fn stack_to_item_view(s: MaStack) -> marrow.ItemView {
 pub fn drop_stack_at(pos: PosKey, s: MaStack) -> u32 needs { marrow.WorldWrite } {
     if stack_is_empty(s) { return 0u32 }
     let rem: u32 = s.count
-    let wp: marrow.Vec3d = marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }
+    let wp: marrow.Vec3d = block_center(pos)
     let vel: marrow.Vec3d = marrow.Vec3d { x: 0.0, y: 0.1, z: 0.0 }
     while rem > 0u32 {
         let chunk: u32 = if rem > 64u32 { 64u32 } else { rem }

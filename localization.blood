@@ -48,6 +48,7 @@ priv fn ma_lang_arg_styled(arg: str) -> bool {
 /// components). When `color` is non-empty it is emitted after each styled substituted
 /// argument that is followed by more template text, restoring the line color.
 pub fn ma_lang_format(template: str, color: str, a: str, b: str) -> str {
+    if !template.contains("%s") { return template.clone() }
     let tb: [u8] = template
     let n: u64 = tb.len()
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + a.len() + b.len() + 16u64)
@@ -127,63 +128,45 @@ pub fn ma_node_title(kind: u8) -> str needs { marrow.Assets } {
     }
 }
 
-/// Translation key (`config.mysticalagriculture.<option>`) for config screen row `idx`, or `""`.
+// Row order matches the settings screen. Keep keys beside their English fallback.
+@budget(max_heap_allocs: 0)
+priv fn config_option(idx: u8) -> (str, str) {
+    match idx {
+        0u8 => ("config.mysticalagriculture.inferiumDropChance", "Inferium Drop"),
+        1u8 => ("config.mysticalagriculture.infusionCrystalUses", "Crystal Uses"),
+        2u8 => ("config.mysticalagriculture.growthAcceleratorCooldown", "Accelerator Cooldown"),
+        3u8 => ("config.mysticalagriculture.fertilizedEssenceChance", "Fertilized Essence"),
+        4u8 => ("config.mysticalagriculture.secondarySeedDrops", "Secondary Seed Drops"),
+        5u8 => ("config.mysticalagriculture.requiresEffectiveFarmland", "Require Effective Farmland"),
+        6u8 => ("config.mysticalagriculture.witherDropsEssence", "Wither Drops Essence"),
+        7u8 => ("config.mysticalagriculture.witherDropsCognizant", "Wither Drops Cognizant"),
+        8u8 => ("config.mysticalagriculture.dragonDropsEssence", "Dragon Drops Essence"),
+        9u8 => ("config.mysticalagriculture.dragonDropsCognizant", "Dragon Drops Cognizant"),
+        10u8 => ("config.mysticalagriculture.essenceFarmlandConversion", "Essence Farmland Convert"),
+        11u8 => ("config.mysticalagriculture.seedCraftingRecipes", "Seed Crafting Recipes"),
+        12u8 => ("config.mysticalagriculture.unbreakableSupremiumArmor", "Unbreakable Supremium Armor"),
+        13u8 => ("config.mysticalagriculture.fakePlayerWatering", "Fake Player Watering"),
+        14u8 => ("config.mysticalagriculture.awakenedSupremiumSetBonus", "Awakened Set Bonus"),
+        15u8 => ("config.mysticalagriculture.generateProsperityOre", "Generate Prosperity Ore"),
+        16u8 => ("config.mysticalagriculture.generateInferiumOre", "Generate Inferium Ore"),
+        17u8 => ("config.mysticalagriculture.generateSoulstone", "Generate Soulstone"),
+        18u8 => ("config.mysticalagriculture.souliumOreChance", "Soulium Ore Chance"),
+        _ => ("", ""),
+    }
+}
+
 @budget(max_heap_allocs: 0)
 pub fn ma_config_option_key(idx: u8) -> str {
-    match idx {
-        0u8 => "config.mysticalagriculture.inferiumDropChance",
-        1u8 => "config.mysticalagriculture.infusionCrystalUses",
-        2u8 => "config.mysticalagriculture.growthAcceleratorCooldown",
-        3u8 => "config.mysticalagriculture.fertilizedEssenceChance",
-        4u8 => "config.mysticalagriculture.secondarySeedDrops",
-        5u8 => "config.mysticalagriculture.requiresEffectiveFarmland",
-        6u8 => "config.mysticalagriculture.witherDropsEssence",
-        7u8 => "config.mysticalagriculture.witherDropsCognizant",
-        8u8 => "config.mysticalagriculture.dragonDropsEssence",
-        9u8 => "config.mysticalagriculture.dragonDropsCognizant",
-        10u8 => "config.mysticalagriculture.essenceFarmlandConversion",
-        11u8 => "config.mysticalagriculture.seedCraftingRecipes",
-        12u8 => "config.mysticalagriculture.unbreakableSupremiumArmor",
-        13u8 => "config.mysticalagriculture.fakePlayerWatering",
-        14u8 => "config.mysticalagriculture.awakenedSupremiumSetBonus",
-        15u8 => "config.mysticalagriculture.generateProsperityOre",
-        16u8 => "config.mysticalagriculture.generateInferiumOre",
-        17u8 => "config.mysticalagriculture.generateSoulstone",
-        18u8 => "config.mysticalagriculture.souliumOreChance",
-        _ => "",
-    }
+    config_option(idx).0
 }
 
-/// English source label for config screen row `idx`, or `""` when out of range.
 @budget(max_heap_allocs: 0)
 pub fn ma_config_option_default(idx: u8) -> str {
-    match idx {
-        0u8 => "Inferium Drop",
-        1u8 => "Crystal Uses",
-        2u8 => "Accelerator Cooldown",
-        3u8 => "Fertilized Essence",
-        4u8 => "Secondary Seed Drops",
-        5u8 => "Require Effective Farmland",
-        6u8 => "Wither Drops Essence",
-        7u8 => "Wither Drops Cognizant",
-        8u8 => "Dragon Drops Essence",
-        9u8 => "Dragon Drops Cognizant",
-        10u8 => "Essence Farmland Convert",
-        11u8 => "Seed Crafting Recipes",
-        12u8 => "Unbreakable Supremium Armor",
-        13u8 => "Fake Player Watering",
-        14u8 => "Awakened Set Bonus",
-        15u8 => "Generate Prosperity Ore",
-        16u8 => "Generate Inferium Ore",
-        17u8 => "Generate Soulstone",
-        18u8 => "Soulium Ore Chance",
-        _ => "",
-    }
+    config_option(idx).1
 }
 
-/// Localized config screen row label for `idx` with the English source fallback.
 pub fn ma_config_option_label(idx: u8) -> str needs { marrow.Assets } {
-    let k: str = ma_config_option_key(idx)
-    if k.len() == 0u64 { return "" }
-    ma_lang("", k, ma_config_option_default(idx))
+    let (key, fallback) = config_option(idx)
+    if key.is_empty() { return "" }
+    ma_lang("", key, fallback)
 }

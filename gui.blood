@@ -363,7 +363,7 @@ pub fn render_config_screen(mut ui_st: ConfigScreenUi, scroll_delta: f32) -> Con
     let well_r: marrow.Rect = marrow.rect(lx + 8.0f32, ty + 22.0f32, pw - 28.0f32, ph - 54.0f32)
     let inner: marrow.Rect = kit_vanilla.mc_list_well_sdk(th, "ma_cfg_well", well_r)
     let row_h: f32 = 20.0f32
-    let content_h: f32 = 19.0f32 * row_h
+    let content_h: f32 = MA_CONFIG_OPTION_COUNT.to_f32() * row_h
     let max_scroll: f32 = if content_h > inner.h { content_h - inner.h } else { 0.0f32 }
     if std.f32.is_finite(scroll_delta) && scroll_delta != 0.0f32 {
         ui_st.scroll_y = ui_st.scroll_y - scroll_delta * 16.0f32

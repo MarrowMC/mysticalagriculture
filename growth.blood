@@ -107,6 +107,45 @@ pub fn crop_can_grow(cat: MaCatalog, cfg: MaConfig, crop_idx: u64, pos: PosKey) 
     crop_effective_farmland(c.tier_val, ft)
 }
 
+// Keep reading each position. Only the immutable properties of a repeated
+// block state can be reused; a missing host reply must be retried.
+priv fn growth_denominator_at(pos: PosKey, crop_hash: u64) -> u32 needs { marrow.WorldRead } {
+    let y = pos.y - 1i32
+    let below = marrow.WorldRead.get_block(pos.dim, pos.x, y, pos.z)
+    let center = crop_soil_value(state_int_prop(below, "moisture"))
+    let previous = 0u32
+    let contribution = 0u8
+    let matches = false
+    let adjacent = 0u32
+    let east_west = false
+    let north_south = false
+    let diagonal = false
+    let dz = -1i32
+    while dz <= 1i32 {
+        let dx = -1i32
+        while dx <= 1i32 {
+            if dx != 0i32 || dz != 0i32 {
+                let state = marrow.WorldRead.get_block(pos.dim, pos.x + dx, y, pos.z + dz)
+                if state != previous || state == 0u32 {
+                    contribution = crop_soil_value(state_int_prop(state, "moisture"))
+                    let hash = state_block_hash(state)
+                    matches = hash == crop_hash
+                    previous = if contribution > 0u8 && hash != 0u64 { state } else { 0u32 }
+                }
+                adjacent += contribution.to_u32()
+                if matches {
+                    if dx == 0i32 { north_south = true }
+                    else if dz == 0i32 { east_west = true }
+                    else { diagonal = true }
+                }
+            }
+            dx += 1i32
+        }
+        dz += 1i32
+    }
+    crop_growth_denom(center, adjacent, east_west, north_south, diagonal)
+}
+
 /// Performs one `randomTick` growth attempt on a Mystical Agriculture crop (returns `true` if grown).
 pub fn try_random_tick_ma_crop(
     cat: MaCatalog,
@@ -122,29 +161,7 @@ pub fn try_random_tick_ma_crop(
     let (bl, sl) = marrow.WorldRead.light_at(pos.dim, pos.x, pos.y, pos.z)
     let light: u8 = if bl > sl { bl } else { sl }
     if light < 9u8 { return false }
-    let below_sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y - 1i32, pos.z)
-    let center_soil: u8 = crop_soil_value(state_int_prop(below_sid, "moisture"))
-    let crop_h: u64 = cat.crops[crop_idx].crop_hash
-    let adj_sum: u32 = 0u32
-    let same_ew: bool = false
-    let same_ns: bool = false
-    let same_diag: bool = false
-    let ndz: i32 = -1i32
-    while ndz <= 1i32 {
-        let ndx: i32 = -1i32
-        while ndx <= 1i32 {
-            if ndx != 0i32 || ndz != 0i32 {
-                let nsid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x + ndx, pos.y - 1i32, pos.z + ndz)
-                adj_sum += crop_soil_value(state_int_prop(nsid, "moisture")).to_u32()
-                if state_block_hash(nsid) == crop_h {
-                    if ndx == 0i32 { same_ns = true } else if ndz == 0i32 { same_ew = true } else { same_diag = true }
-                }
-            }
-            ndx += 1i32
-        }
-        ndz += 1i32
-    }
-    let denom: u32 = crop_growth_denom(center_soil, adj_sum, same_ew, same_ns, same_diag)
+    let denom = growth_denominator_at(pos, cat.crops[crop_idx].crop_hash)
     if rng_u32(mut rng, denom) == 0u32 {
         return set_crop_age(cat, crop_idx, pos, age + 1i32)
     }
@@ -248,7 +265,7 @@ pub fn apply_ma_fertilizer(
 /// Extended `.BlockEvent` hook: crop `randomTick`, vanilla-bonemeal veto on MA crops, farmland hydration.
 pub fn on_block_event() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
     let .Some(ev) = marrow.WorldWrite.block_event() else { return }
-    let .Some(lease) = hk_claim() else { return }
+    let .Some(lease) = claim_live_state() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     let pos: PosKey = pos_key(ev.dim, ev.x, ev.y, ev.z)
@@ -286,7 +303,7 @@ pub fn on_block_event() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
 /// Extended `.Dispense` hook: dispenses `FertilizedEssence` and `MysticalFertilizer` onto crops.
 pub fn on_dispense(ev: marrow.DispenseEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
     if ev.is_dropper || ev.count == 0u32 { return }
-    let .Some(lease) = hk_claim() else { return }
+    let .Some(lease) = claim_live_state() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     if ev.item_hash != sl[0u64].cat.h_fert_essence && ev.item_hash != sl[0u64].cat.h_myst_fert { return }
@@ -301,4 +318,15 @@ pub fn on_dispense(ev: marrow.DispenseEvent) needs { marrow.Core, marrow.WorldRe
     } else {
         let _: bool = marrow.WorldWrite.dispense_set_result(ev.item_hash, ev.meta_id, ev.count)
     }
+}
+
+// Both scythes and harvesters replant in place, so only surplus seeds drop.
+priv fn replanted_crop_drops(mut st: MaLiveState, pos: PosKey, crop: u64) -> [MaStack; 3] needs { marrow.WorldRead } {
+    let soil = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y - 1i32, pos.z)
+    let farmland = cat_farmland_tier(st.cat, state_block_hash(soil))
+    let spec: view CropSpec = st.cat.crops[crop]
+    let (essence, seeds, fertilizer) = roll_crop_drops(spec.id == "inferium", spec.tier_val, farmland, st.cfg,
+        rng_u32(mut st.rng, 10000u32), rng_u32(mut st.rng, 10000u32), rng_u32(mut st.rng, 10000u32))
+    [stack_new(spec.essence_hash, essence, 0u32), stack_new(spec.seed_hash, seeds - 1u32, 0u32),
+        stack_new(st.cat.h_fert_essence, fertilizer, 0u32)]
 }

@@ -1,6 +1,6 @@
 namespace mysticalagriculture
 
-priv fn st_copy_save_blobs(
+priv fn copy_test_save_blobs(
     src: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
     dst: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
 ) {
@@ -29,7 +29,7 @@ priv fn st_copy_save_blobs(
     })
 }
 
-priv fn st_get_save_blob(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, key: u64) -> Option<Vec<u8>> {
+priv fn read_test_save_blob(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, key: u64) -> Option<Vec<u8>> {
     std.sync.Shared.with_mutex<marrow.SimState, Option<Vec<u8>>>(
         sim,
         |mut ss: marrow.SimState| -> Option<Vec<u8>> {
@@ -41,13 +41,13 @@ priv fn st_get_save_blob(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, 
     )
 }
 
-priv fn st_put_save_blob(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, key: u64, data: [u8]) {
+priv fn write_test_save_blob(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, key: u64, data: [u8]) {
     let _ = std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut ss: marrow.SimState| {
         ss.save_blobs.insert(key, clone_bytes_vec(data))
     })
 }
 
-priv fn st_clear_host_components(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+priv fn clear_test_host_components(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
     let _ = std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut ss: marrow.SimState| {
         ss.interned_components = Map.new<u32, Vec<u8>>()
         ss.interned_component_bytes = 0u64
@@ -55,7 +55,7 @@ priv fn st_clear_host_components(sim: std.sync.Shared<std.sync.Mutex<marrow.SimS
     })
 }
 
-priv fn st_assert_meta_bytes(meta_id: u32, want: [u8]) needs { marrow.WorldRead } {
+priv fn assert_component_bytes(meta_id: u32, want: [u8]) needs { marrow.WorldRead } {
     assert meta_id_is_valid(meta_id)
     let .Some(got) = hk_read_host_mcp1(meta_id) else {
         assert false
@@ -100,7 +100,7 @@ test "simhost_rejoin_pedestals_preserve_components_on_swap_and_reuse" {
     // Session 1: put pickaxe A (id 1) and pickaxe B (id 2) on two infusion pedestals, save.
     let sim1 = marrow.sim_new()
     defer marrow.sim_close(move sim1)
-    st_setup_player(sim1, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim1, 1u32, marrow.GAME_MODE_SURVIVAL)
     let id_a1: u32 = 0u32
     let id_b1: u32 = 0u32
     provide { marrow.SimHost(sim1) } {
@@ -110,14 +110,14 @@ test "simhost_rejoin_pedestals_preserve_components_on_swap_and_reuse" {
         id_b1 = marrow.WorldWrite.component_merge(0u32, patch_b.view_of())
         assert id_a1 == 1u32 && id_b1 == 2u32
 
-        st_place(sim1, 1i32, 64i32, 0i32, h_ped)
-        st_place(sim1, 2i32, 64i32, 0i32, h_ped)
+        place_test_block(sim1, 1i32, 64i32, 0i32, h_ped)
+        place_test_block(sim1, 2i32, 64i32, 0i32, h_ped)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_pick, 1u32, id_a1)))
-        st_interact(sim1, 1u32, 1i32, 64i32, 0i32, h_ped, false)
+        interact_with_test_block(sim1, 1u32, 1i32, 64i32, 0i32, h_ped, false)
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
 
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_pick, 1u32, id_b1)))
-        st_interact(sim1, 1u32, 2i32, 64i32, 0i32, h_ped, false)
+        interact_with_test_block(sim1, 1u32, 2i32, 64i32, 0i32, h_ped, false)
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
 
         on_world_save()
@@ -126,8 +126,8 @@ test "simhost_rejoin_pedestals_preserve_components_on_swap_and_reuse" {
     // Session 2: exact 1 <-> 2 swap before on_world_load (patch_b gets 1, patch_a gets 2).
     let sim2 = marrow.sim_new()
     defer marrow.sim_close(move sim2)
-    st_setup_player(sim2, 1u32, marrow.GAME_MODE_SURVIVAL)
-    st_copy_save_blobs(sim1, sim2)
+    add_test_player(sim2, 1u32, marrow.GAME_MODE_SURVIVAL)
+    copy_test_save_blobs(sim1, sim2)
     provide { marrow.SimHost(sim2) } {
         let b2: u32 = marrow.WorldWrite.component_merge(0u32, patch_b.view_of())
         let a2: u32 = marrow.WorldWrite.component_merge(0u32, patch_a.view_of())
@@ -135,29 +135,29 @@ test "simhost_rejoin_pedestals_preserve_components_on_swap_and_reuse" {
         on_init()
         on_world_load()
 
-        st_interact(sim2, 1u32, 1i32, 64i32, 0i32, h_ped, false)
+        interact_with_test_block(sim2, 1u32, 1i32, 64i32, 0i32, h_ped, false)
         let got1: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
         assert got1.item_hash == h_pick && got1.count == 1u32 && got1.meta_id == a2
-        st_assert_meta_bytes(got1.meta_id, patch_a.view_of())
+        assert_component_bytes(got1.meta_id, patch_a.view_of())
 
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
-        st_interact(sim2, 1u32, 2i32, 64i32, 0i32, h_ped, false)
+        interact_with_test_block(sim2, 1u32, 2i32, 64i32, 0i32, h_ped, false)
         let got2: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
         assert got2.item_hash == h_pick && got2.count == 1u32 && got2.meta_id == b2
-        st_assert_meta_bytes(got2.meta_id, patch_b.view_of())
+        assert_component_bytes(got2.meta_id, patch_b.view_of())
 
         // Both pedestals are now empty (no duplication).
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
-        st_interact(sim2, 1u32, 1i32, 64i32, 0i32, h_ped, false)
-        st_interact(sim2, 1u32, 2i32, 64i32, 0i32, h_ped, false)
+        interact_with_test_block(sim2, 1u32, 1i32, 64i32, 0i32, h_ped, false)
+        interact_with_test_block(sim2, 1u32, 2i32, 64i32, 0i32, h_ped, false)
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
     }
 
     // Session 3: issue #4 decoy items claim IDs 1 (sword damage 7) and 2 (shovel damage 8) before load.
     let sim3 = marrow.sim_new()
     defer marrow.sim_close(move sim3)
-    st_setup_player(sim3, 1u32, marrow.GAME_MODE_SURVIVAL)
-    st_copy_save_blobs(sim1, sim3)
+    add_test_player(sim3, 1u32, marrow.GAME_MODE_SURVIVAL)
+    copy_test_save_blobs(sim1, sim3)
     provide { marrow.SimHost(sim3) } {
         let d1: u32 = marrow.WorldWrite.component_merge(0u32, decoy_sword.view_of())
         let d2: u32 = marrow.WorldWrite.component_merge(0u32, decoy_shovel.view_of())
@@ -165,33 +165,33 @@ test "simhost_rejoin_pedestals_preserve_components_on_swap_and_reuse" {
         on_init()
         on_world_load()
 
-        st_interact(sim3, 1u32, 1i32, 64i32, 0i32, h_ped, false)
+        interact_with_test_block(sim3, 1u32, 1i32, 64i32, 0i32, h_ped, false)
         let got1: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
         assert got1.meta_id != d1 && got1.meta_id != d2
-        st_assert_meta_bytes(got1.meta_id, patch_a.view_of())
+        assert_component_bytes(got1.meta_id, patch_a.view_of())
 
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
-        st_interact(sim3, 1u32, 2i32, 64i32, 0i32, h_ped, false)
+        interact_with_test_block(sim3, 1u32, 2i32, 64i32, 0i32, h_ped, false)
         let got2: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
         assert got2.meta_id != d1 && got2.meta_id != d2
-        st_assert_meta_bytes(got2.meta_id, patch_b.view_of())
+        assert_component_bytes(got2.meta_id, patch_b.view_of())
     }
 
     // Session 4: same-process rejoin where on_world_load runs BEFORE decoy items are handed out.
-    st_clear_host_components(sim1)
+    clear_test_host_components(sim1)
     provide { marrow.SimHost(sim1) } {
         on_world_load()
         let d1: u32 = marrow.WorldWrite.component_merge(0u32, decoy_sword.view_of())
         let d2: u32 = marrow.WorldWrite.component_merge(0u32, decoy_shovel.view_of())
-        st_interact(sim1, 1u32, 1i32, 64i32, 0i32, h_ped, false)
+        interact_with_test_block(sim1, 1u32, 1i32, 64i32, 0i32, h_ped, false)
         let got1: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
         assert got1.meta_id != d1 && got1.meta_id != d2
-        st_assert_meta_bytes(got1.meta_id, patch_a.view_of())
+        assert_component_bytes(got1.meta_id, patch_a.view_of())
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
-        st_interact(sim1, 1u32, 2i32, 64i32, 0i32, h_ped, false)
+        interact_with_test_block(sim1, 1u32, 2i32, 64i32, 0i32, h_ped, false)
         let got2: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
         assert got2.meta_id != d1 && got2.meta_id != d2
-        st_assert_meta_bytes(got2.meta_id, patch_b.view_of())
+        assert_component_bytes(got2.meta_id, patch_b.view_of())
     }
 }
 
@@ -212,7 +212,7 @@ test "simhost_rejoin_all_13_block_entities_upgrades_pending_drops_and_dedup" {
     provide { marrow.SimHost(sim1) } {
         on_init()
         on_world_load()
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
 
         // Populate all 13 BE kinds, every inventory slot, and all 6 powered-machine upgrade slots.
@@ -276,16 +276,16 @@ test "simhost_rejoin_all_13_block_entities_upgrades_pending_drops_and_dedup" {
     }
 
     // Verify MAS1 v2 deduplicated dup_jvm and dup_blood into 1 entry (54 + 1 = 55 total).
-    let .Some(wraw) = st_get_save_blob(sim1, MA_SAVE_KEY_WORLD) else { assert false; return }
+    let .Some(wraw) = read_test_save_blob(sim1, MA_SAVE_KEY_WORLD) else { assert false; return }
     let .Some(wdec) = world_decode_with_meta(wraw.view_of()) else { assert false; return }
     assert wdec.version == SAVE_VERSION && wdec.metas.len() == 55u64
-    let .Some(praw) = st_get_save_blob(sim1, MA_SAVE_KEY_PENDING_DROPS) else { assert false; return }
+    let .Some(praw) = read_test_save_blob(sim1, MA_SAVE_KEY_PENDING_DROPS) else { assert false; return }
     assert praw.len() > MAX_PENDING_DROPS_V1_BYTES
 
     // Rejoin in fresh sim2 after filling IDs 1..=80 with unrelated decoy patches.
     let sim2 = marrow.sim_new()
     defer marrow.sim_close(move sim2)
-    st_copy_save_blobs(sim1, sim2)
+    copy_test_save_blobs(sim1, sim2)
     provide { marrow.SimHost(sim2) } {
         let di: i32 = 1i32
         while di <= 80i32 {
@@ -296,7 +296,7 @@ test "simhost_rejoin_all_13_block_entities_upgrades_pending_drops_and_dedup" {
         on_init()
         on_world_load()
 
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         assert !sl[0u64].load_failed && sl[0u64].unmirrored_meta.is_empty()
         let ei: u64 = 0u64
@@ -313,14 +313,14 @@ test "simhost_rejoin_all_13_block_entities_upgrades_pending_drops_and_dedup" {
             let s: u64 = 0u64
             while s < sc {
                 assert n.slots[s].count == 1u32
-                st_assert_meta_bytes(n.slots[s].meta_id, expected[ei].view_of())
+                assert_component_bytes(n.slots[s].meta_id, expected[ei].view_of())
                 total_items_after += n.slots[s].count
                 ei += 1u64
                 s += 1u64
             }
             if be_is_powered(kind) {
                 assert n.upgrade.item_hash == h_upg && n.upgrade.count == 1u32
-                st_assert_meta_bytes(n.upgrade.meta_id, expected[ei].view_of())
+                assert_component_bytes(n.upgrade.meta_id, expected[ei].view_of())
                 total_items_after += n.upgrade.count
                 ei += 1u64
             }
@@ -335,7 +335,7 @@ test "simhost_rejoin_all_13_block_entities_upgrades_pending_drops_and_dedup" {
         let ds0: MaStack = sl[0u64].world.nodes[d0].slots[0u64]
         let ds1: MaStack = sl[0u64].world.nodes[d1].slots[0u64]
         assert ds0.meta_id == ds1.meta_id && ds0.count == 1u32 && ds1.count == 1u32
-        st_assert_meta_bytes(ds0.meta_id, dup_patch.view_of())
+        assert_component_bytes(ds0.meta_id, dup_patch.view_of())
         total_items_after += ds0.count + ds1.count
         assert total_items_after == total_items_before
         let .Some(se_i) = world_find_node(sl[0u64].world, pos_key(0i32, BE_SOUL_EXTRACTOR.to_i32(), 64i32, 0i32)) else {
@@ -354,8 +354,8 @@ test "simhost_rejoin_all_13_block_entities_upgrades_pending_drops_and_dedup" {
         on_server_tick()
         let drops = marrow.sim_dropped_items_ex(sim2)
         assert drops.len() == 2u64
-        st_assert_meta_bytes(stack_from_handle(drops[0u64].stack).meta_id, drop_patch_a.view_of())
-        st_assert_meta_bytes(stack_from_handle(drops[1u64].stack).meta_id, heavy_patch.view_of())
+        assert_component_bytes(stack_from_handle(drops[0u64].stack).meta_id, drop_patch_a.view_of())
+        assert_component_bytes(stack_from_handle(drops[1u64].stack).meta_id, heavy_patch.view_of())
     }
 
     // Cross-blob ID collision: MAS1 v2 maps 1 -> drop_patch_a while MAPD v2 maps 1 -> dup_patch.
@@ -371,26 +371,26 @@ test "simhost_rejoin_all_13_block_entities_upgrades_pending_drops_and_dedup" {
     let cpm: Vec<MaMetaEntry> = Vec.new<MaMetaEntry>()
     cpm.push(MaMetaEntry { meta_id: 1u32, bytes: dup_patch.clone() })
     let .Some(cp_blob) = pending_drops_encode_v2(cq, cpm.view_of()) else { assert false; return }
-    st_put_save_blob(sim3, MA_SAVE_KEY_WORLD, cw_blob.view_of())
-    st_put_save_blob(sim3, MA_SAVE_KEY_PENDING_DROPS, cp_blob.view_of())
+    write_test_save_blob(sim3, MA_SAVE_KEY_WORLD, cw_blob.view_of())
+    write_test_save_blob(sim3, MA_SAVE_KEY_PENDING_DROPS, cp_blob.view_of())
     provide { marrow.SimHost(sim3) } {
         on_init()
         on_world_load()
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         let wm: u32 = sl[0u64].world.nodes[0u64].slots[0u64].meta_id
         let pm: u32 = sl[0u64].pending_drops[0u64].stack.meta_id
         marrow.state_release<MaStateAnchor>(move lease)
         assert wm != pm
-        st_assert_meta_bytes(wm, drop_patch_a.view_of())
-        st_assert_meta_bytes(pm, dup_patch.view_of())
+        assert_component_bytes(wm, drop_patch_a.view_of())
+        assert_component_bytes(pm, dup_patch.view_of())
     }
 }
 
 test "simhost_rejoin_legacy_v1_compat_and_corrupt_load_blocks_overwrite" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
     let h_dia: u64 = mc_hash("diamond")
 
     // Pre-fix MAS1 v1 + MAPD v1 load cleanly and upgrade to v2 on the next dirty save.
@@ -398,8 +398,8 @@ test "simhost_rejoin_legacy_v1_compat_and_corrupt_load_blocks_overwrite" {
     let ni: u64 = world_upsert_node(mut w1, pos_key(0i32, 1i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
     w1.nodes[ni].slots[0u64] = stack_new(h_dia, 1u32, 0u32)
     let q1: [PendingDrop; 1] = [PendingDrop { pos: pos_key(0i32, 2i32, 64i32, 0i32), stack: stack_new(h_dia, 3u32, 0u32) }]
-    st_put_save_blob(sim, MA_SAVE_KEY_WORLD, world_encode(w1).view_of())
-    st_put_save_blob(sim, MA_SAVE_KEY_PENDING_DROPS, pending_drops_encode(q1).view_of())
+    write_test_save_blob(sim, MA_SAVE_KEY_WORLD, world_encode(w1).view_of())
+    write_test_save_blob(sim, MA_SAVE_KEY_PENDING_DROPS, pending_drops_encode(q1).view_of())
 
     provide { marrow.SimHost(sim) } {
         on_init()
@@ -409,7 +409,7 @@ test "simhost_rejoin_legacy_v1_compat_and_corrupt_load_blocks_overwrite" {
         assert drops.len() == 1u64 && stack_from_handle(drops[0u64].stack).count == 3u32
         on_world_save()
     }
-    let .Some(up_w) = st_get_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
+    let .Some(up_w) = read_test_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
     let .Some(up_dec) = world_decode_with_meta(up_w.view_of()) else { assert false; return }
     assert up_dec.version == SAVE_VERSION && up_dec.world.nodes.len() == 1u64
 
@@ -419,11 +419,11 @@ test "simhost_rejoin_legacy_v1_compat_and_corrupt_load_blocks_overwrite" {
     corrupt[last] = corrupt[last] ^ 0xFFu8
     let no_m: [MaMetaEntry; 0] = []
     let .Some(good_p) = pending_drops_encode_v2(q1, no_m) else { assert false; return }
-    st_put_save_blob(sim, MA_SAVE_KEY_WORLD, corrupt.view_of())
-    st_put_save_blob(sim, MA_SAVE_KEY_PENDING_DROPS, good_p.view_of())
+    write_test_save_blob(sim, MA_SAVE_KEY_WORLD, corrupt.view_of())
+    write_test_save_blob(sim, MA_SAVE_KEY_PENDING_DROPS, good_p.view_of())
     provide { marrow.SimHost(sim) } {
         on_world_load()
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         assert sl[0u64].load_failed
         assert sl[0u64].world.nodes.is_empty() && sl[0u64].pending_drops.is_empty()
@@ -434,24 +434,24 @@ test "simhost_rejoin_legacy_v1_compat_and_corrupt_load_blocks_overwrite" {
         on_world_save()
         on_shutdown()
     }
-    let .Some(still_corrupt) = st_get_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
+    let .Some(still_corrupt) = read_test_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
     assert std.bytes.eq(still_corrupt.view_of(), corrupt.view_of())
 
     // Corrupt MAPD v2 with valid MAS1 v2: also fails closed and preserves both blobs on disk.
     let bad_p: Vec<u8> = good_p.clone()
     bad_p[bad_p.len() - 1u64] = bad_p[bad_p.len() - 1u64] ^ 1u8
-    st_put_save_blob(sim, MA_SAVE_KEY_WORLD, up_w.view_of())
-    st_put_save_blob(sim, MA_SAVE_KEY_PENDING_DROPS, bad_p.view_of())
+    write_test_save_blob(sim, MA_SAVE_KEY_WORLD, up_w.view_of())
+    write_test_save_blob(sim, MA_SAVE_KEY_PENDING_DROPS, bad_p.view_of())
     provide { marrow.SimHost(sim) } {
         on_world_load()
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         assert sl[0u64].load_failed && sl[0u64].world.nodes.is_empty()
         sl[0u64].dirty = true
         marrow.state_release<MaStateAnchor>(move lease)
         on_world_save()
     }
-    let .Some(still_bad_p) = st_get_save_blob(sim, MA_SAVE_KEY_PENDING_DROPS) else { assert false; return }
+    let .Some(still_bad_p) = read_test_save_blob(sim, MA_SAVE_KEY_PENDING_DROPS) else { assert false; return }
     assert std.bytes.eq(still_bad_p.view_of(), bad_p.view_of())
 }
 
@@ -465,32 +465,32 @@ test "simhost_shutdown_after_host_teardown_preserves_components" {
     // A: clean save followed by teardown + on_shutdown keeps blob byte-identical.
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
     let id_b: u32 = 0u32
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
         let id_a: u32 = marrow.WorldWrite.component_merge(0u32, pa.view_of())
         id_b = marrow.WorldWrite.component_merge(0u32, pb.view_of())
-        st_place(sim, 1i32, 64i32, 0i32, h_ped)
+        place_test_block(sim, 1i32, 64i32, 0i32, h_ped)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_pick, 1u32, id_a)))
-        st_interact(sim, 1u32, 1i32, 64i32, 0i32, h_ped, false)
+        interact_with_test_block(sim, 1u32, 1i32, 64i32, 0i32, h_ped, false)
         on_world_save()
     }
-    let .Some(clean_w) = st_get_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
-    st_clear_host_components(sim)
+    let .Some(clean_w) = read_test_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
+    clear_test_host_components(sim)
     provide { marrow.SimHost(sim) } {
         provide { StTeardownWorldRead } {
             on_shutdown()
         }
     }
-    let .Some(after_a) = st_get_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
+    let .Some(after_a) = read_test_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
     assert std.bytes.eq(after_a.view_of(), clean_w.view_of())
 
     // B: clean world + open screen holding cached carried item when teardown blocks slot/drop writes.
     // World blob stays untouched; MAPD v2 saves carried item with its MCP1 bytes.
     provide { marrow.SimHost(sim) } {
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         assert !sl[0u64].dirty
         assert MaMetaCache.put(mut sl[0u64].meta_cache, id_b, pb.view_of())
@@ -509,16 +509,16 @@ test "simhost_shutdown_after_host_teardown_preserves_components" {
         }
         marrow.sim_clear_faults(sim)
     }
-    let .Some(after_b_w) = st_get_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
+    let .Some(after_b_w) = read_test_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
     assert std.bytes.eq(after_b_w.view_of(), clean_w.view_of())
-    let .Some(after_b_p) = st_get_save_blob(sim, MA_SAVE_KEY_PENDING_DROPS) else { assert false; return }
+    let .Some(after_b_p) = read_test_save_blob(sim, MA_SAVE_KEY_PENDING_DROPS) else { assert false; return }
     let .Some(pdec) = pending_drops_decode_with_meta(after_b_p.view_of()) else { assert false; return }
     assert pdec.drops.len() == 1u64 && pdec.metas.len() == 1u64
     assert std.bytes.eq(pdec.metas[0u64].bytes.view_of(), pb.view_of())
 
     // C: dirty shutdown with cleared meta_cache backfills from same-session saved blob.
     provide { marrow.SimHost(sim) } {
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         MaMetaCache.clear(mut sl[0u64].meta_cache)
         let _ = world_upsert_node(mut sl[0u64].world, pos_key(0i32, 9i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
@@ -528,14 +528,14 @@ test "simhost_shutdown_after_host_teardown_preserves_components" {
             on_shutdown()
         }
     }
-    let .Some(after_c_w) = st_get_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
+    let .Some(after_c_w) = read_test_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
     let .Some(cdec) = world_decode_with_meta(after_c_w.view_of()) else { assert false; return }
     assert cdec.world.nodes.len() == 2u64 && cdec.metas.len() == 1u64
     assert std.bytes.eq(cdec.metas[0u64].bytes.view_of(), pa.view_of())
 
     // D: dirty shutdown with an uncached, never-saved meta_id after teardown refuses to clobber clean blob.
     provide { marrow.SimHost(sim) } {
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         sl[0u64].world.nodes[1u64].slots[0u64] = stack_new(h_pick, 1u32, 999u32)
         sl[0u64].dirty = true
@@ -543,45 +543,45 @@ test "simhost_shutdown_after_host_teardown_preserves_components" {
         provide { StTeardownWorldRead } {
             on_shutdown()
         }
-        let .Some(lease2) = hk_claim() else { assert false; return }
+        let .Some(lease2) = claim_live_state() else { assert false; return }
         let sl2: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease2.value.inner)
         assert sl2[0u64].dirty
         marrow.state_release<MaStateAnchor>(move lease2)
     }
-    let .Some(after_d_w) = st_get_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
+    let .Some(after_d_w) = read_test_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
     assert std.bytes.eq(after_d_w.view_of(), after_c_w.view_of())
 
     // E: unsaved pedestal insert (cached on interact) survives abrupt teardown + on_shutdown and rejoins cleanly.
     let sim_e1 = marrow.sim_new()
     defer marrow.sim_close(move sim_e1)
-    st_setup_player(sim_e1, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim_e1, 1u32, marrow.GAME_MODE_SURVIVAL)
     provide { marrow.SimHost(sim_e1) } {
         on_init()
         on_world_load()
         let id_a: u32 = marrow.WorldWrite.component_merge(0u32, pa.view_of())
-        st_place(sim_e1, 1i32, 64i32, 0i32, h_ped)
+        place_test_block(sim_e1, 1i32, 64i32, 0i32, h_ped)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_pick, 1u32, id_a)))
-        st_interact(sim_e1, 1u32, 1i32, 64i32, 0i32, h_ped, false)
+        interact_with_test_block(sim_e1, 1u32, 1i32, 64i32, 0i32, h_ped, false)
     }
-    st_clear_host_components(sim_e1)
+    clear_test_host_components(sim_e1)
     provide { marrow.SimHost(sim_e1) } {
         provide { StTeardownWorldRead } { on_shutdown() }
     }
     let sim_e2 = marrow.sim_new()
     defer marrow.sim_close(move sim_e2)
-    st_setup_player(sim_e2, 1u32, marrow.GAME_MODE_SURVIVAL)
-    st_copy_save_blobs(sim_e1, sim_e2)
+    add_test_player(sim_e2, 1u32, marrow.GAME_MODE_SURVIVAL)
+    copy_test_save_blobs(sim_e1, sim_e2)
     provide { marrow.SimHost(sim_e2) } {
         let _: u32 = marrow.WorldWrite.component_merge(0u32, decoy.view_of())
         on_init()
         on_world_load()
-        st_interact(sim_e2, 1u32, 1i32, 64i32, 0i32, h_ped, false)
+        interact_with_test_block(sim_e2, 1u32, 1i32, 64i32, 0i32, h_ped, false)
         let got: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
-        st_assert_meta_bytes(got.meta_id, pa.view_of())
+        assert_component_bytes(got.meta_id, pa.view_of())
 
         // F: fresh session has saved_world_this_session == false; must NOT backfill ID 1 from the
         // prior session's blob (where ID 1 meant pa, not this session's decoy) after teardown.
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         assert !sl[0u64].saved_world_this_session
         MaMetaCache.clear(mut sl[0u64].meta_cache)
@@ -589,16 +589,16 @@ test "simhost_shutdown_after_host_teardown_preserves_components" {
         sl[0u64].dirty = true
         marrow.state_release<MaStateAnchor>(move lease)
     }
-    let .Some(before_f) = st_get_save_blob(sim_e2, MA_SAVE_KEY_WORLD) else { assert false; return }
-    st_clear_host_components(sim_e2)
+    let .Some(before_f) = read_test_save_blob(sim_e2, MA_SAVE_KEY_WORLD) else { assert false; return }
+    clear_test_host_components(sim_e2)
     provide { marrow.SimHost(sim_e2) } {
         provide { StTeardownWorldRead } { on_shutdown() }
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         assert sl[0u64].dirty && !sl[0u64].saved_world_this_session
         marrow.state_release<MaStateAnchor>(move lease)
     }
-    let .Some(after_f) = st_get_save_blob(sim_e2, MA_SAVE_KEY_WORLD) else { assert false; return }
+    let .Some(after_f) = read_test_save_blob(sim_e2, MA_SAVE_KEY_WORLD) else { assert false; return }
     assert std.bytes.eq(after_f.view_of(), before_f.view_of())
 }
 
@@ -628,9 +628,9 @@ test "simhost_rejoin_blood_fallback_collision_and_unmirrored_retry" {
     // 1. Pass-1 Blood-range collision + SIM_FAULT_COMPONENT_INTERN -> unmirrored guard -> retry via component_intern.
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
-    st_put_save_blob(sim, MA_SAVE_KEY_WORLD, wblob.view_of())
-    st_put_save_blob(sim, MA_SAVE_KEY_PENDING_DROPS, pblob.view_of())
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    write_test_save_blob(sim, MA_SAVE_KEY_WORLD, wblob.view_of())
+    write_test_save_blob(sim, MA_SAVE_KEY_PENDING_DROPS, pblob.view_of())
     provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.component_intern(b_seed, pa.view_of())
         marrow.sim_set_faults(sim, marrow.SimFaultConfig {
@@ -642,7 +642,7 @@ test "simhost_rejoin_blood_fallback_collision_and_unmirrored_retry" {
         provide { StCollideMergeWorldWrite(ha, b_seed) } {
             on_world_load()
         }
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         let ma: u32 = sl[0u64].world.nodes[0u64].slots[0u64].meta_id
         let mb: u32 = sl[0u64].world.nodes[1u64].slots[0u64].meta_id
@@ -653,7 +653,7 @@ test "simhost_rejoin_blood_fallback_collision_and_unmirrored_retry" {
 
         // While unmirrored: interact extract, cancellable break, PortIo extract, and pending drop all fail closed.
         provide { StNoMergeWorldWrite } {
-            st_interact(sim, 1u32, 2i32, 64i32, 0i32, h_ped, false)
+            interact_with_test_block(sim, 1u32, 2i32, 64i32, 0i32, h_ped, false)
             assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
 
             let ev: marrow.EventContext = marrow.event_context_empty()
@@ -678,7 +678,7 @@ test "simhost_rejoin_blood_fallback_collision_and_unmirrored_retry" {
             assert rep.amount_or_total == 0i64
 
             // PortIo INSERT with META_ID_INVALID into an empty pedestal is rejected (not stripped to 0).
-            st_place(sim, 10i32, 64i32, 0i32, h_ped)
+            place_test_block(sim, 10i32, 64i32, 0i32, h_ped)
             req.op = marrow.PORT_IO_OP_INSERT
             req.face = 1u8
             req.x = 10i32
@@ -687,7 +687,7 @@ test "simhost_rejoin_blood_fallback_collision_and_unmirrored_retry" {
             on_port_io()
             let .Some(rep_inv) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
             assert rep_inv.amount_or_total == 0i64
-            let .Some(l_chk) = hk_claim() else { assert false; return }
+            let .Some(l_chk) = claim_live_state() else { assert false; return }
             let sl_chk: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut l_chk.value.inner)
             let .Some(ep_i) = world_find_node(sl_chk[0u64].world, pos_key(0i32, 10i32, 64i32, 0i32)) else {
                 marrow.state_release<MaStateAnchor>(move l_chk); assert false; return
@@ -703,21 +703,21 @@ test "simhost_rejoin_blood_fallback_collision_and_unmirrored_retry" {
             on_server_tick()
             let drops = marrow.sim_dropped_items_ex(sim)
             assert drops.len() == 1u64
-            st_assert_meta_bytes(stack_from_handle(drops[0u64].stack).meta_id, pb.view_of())
+            assert_component_bytes(stack_from_handle(drops[0u64].stack).meta_id, pb.view_of())
 
-            st_interact(sim, 1u32, 2i32, 64i32, 0i32, h_ped, false)
+            interact_with_test_block(sim, 1u32, 2i32, 64i32, 0i32, h_ped, false)
             let got_b: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
             assert got_b.item_hash == h_pick && got_b.count == 1u32 && got_b.meta_id == mb
-            st_assert_meta_bytes(got_b.meta_id, pb.view_of())
+            assert_component_bytes(got_b.meta_id, pb.view_of())
         }
     }
 
     // 2. Retry when component_merge returns online adopts the host's canonical JVM-range ID and removes old Blood ID.
     let sim2 = marrow.sim_new()
     defer marrow.sim_close(move sim2)
-    st_setup_player(sim2, 1u32, marrow.GAME_MODE_SURVIVAL)
-    st_put_save_blob(sim2, MA_SAVE_KEY_WORLD, wblob.view_of())
-    st_put_save_blob(sim2, MA_SAVE_KEY_PENDING_DROPS, pblob.view_of())
+    add_test_player(sim2, 1u32, marrow.GAME_MODE_SURVIVAL)
+    write_test_save_blob(sim2, MA_SAVE_KEY_WORLD, wblob.view_of())
+    write_test_save_blob(sim2, MA_SAVE_KEY_PENDING_DROPS, pblob.view_of())
     provide { marrow.SimHost(sim2) } {
         marrow.sim_set_faults(sim2, marrow.SimFaultConfig {
             mask: marrow.SIM_FAULT_COMPONENT_INTERN,
@@ -729,7 +729,7 @@ test "simhost_rejoin_blood_fallback_collision_and_unmirrored_retry" {
         marrow.sim_clear_faults(sim2)
         // Now component_merge works again on on_server_tick.
         on_server_tick()
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         assert sl[0u64].unmirrored_meta.is_empty()
         let ma: u32 = sl[0u64].world.nodes[0u64].slots[0u64].meta_id
@@ -737,8 +737,8 @@ test "simhost_rejoin_blood_fallback_collision_and_unmirrored_retry" {
         assert !meta_id_is_blood(ma) && !meta_id_is_blood(mb) && ma != mb
         assert !MaMetaCache.contains(sl[0u64].meta_cache, b_seed)
         marrow.state_release<MaStateAnchor>(move lease)
-        st_assert_meta_bytes(ma, pa.view_of())
-        st_assert_meta_bytes(mb, pb.view_of())
+        assert_component_bytes(ma, pa.view_of())
+        assert_component_bytes(mb, pb.view_of())
         let drops = marrow.sim_dropped_items_ex(sim2)
         assert drops.len() == 1u64 && stack_from_handle(drops[0u64].stack).meta_id == mb
     }

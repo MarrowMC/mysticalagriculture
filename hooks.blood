@@ -80,7 +80,7 @@ pub struct MaLiveState {
     pub default_comps_dirty: bool
     /// A server settings change needs publishing to already-connected clients.
     pub config_sync_pending: bool
-    /// Server: earliest `server_tick` to retry `hk_apply_default_components`.
+    /// Server: earliest `server_tick` to retry `apply_default_components`.
     pub default_comps_next_tick: u64
     /// Client: whether `Ui.creative_tab_set_stacks` needs (re-)populating.
     pub creative_tab_dirty: bool
@@ -127,11 +127,11 @@ priv fn new_anchor() -> MaStateAnchor {
     MaStateAnchor { inner: std.Box.new<MaLiveState>(move st) }
 }
 
-priv fn hk_claim() -> Option<marrow.StateLease<MaStateAnchor>> needs { marrow.Core } {
+priv fn claim_live_state() -> Option<marrow.StateLease<MaStateAnchor>> needs { marrow.Core } {
     marrow.state_claim<MaStateAnchor>(|| new_anchor())
 }
 
-priv fn hk_clear_ui(mut st: MaLiveState) {
+priv fn reset_session_views(mut st: MaLiveState) {
     st.menus.clear()
     st.display = MaDisplayClient.new()
     st.display_sync = MaDisplaySync.new()
@@ -146,12 +146,12 @@ priv fn hk_clear_ui(mut st: MaLiveState) {
 
 /// Mod initialization hook (`HOOK_INIT`).
 pub fn on_init() needs { marrow.Core, marrow.Save } {
-    let .Some(lease) = hk_claim() else { return }
+    let .Some(lease) = claim_live_state() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     sl[0u64].cfg = config_load()
     sl[0u64].rng = prim.SplitMix64.new(marrow.Core.rng_seed() ^ marrow.Core.monotonic_ns() ^ 0x4D41_3339u64)
-    hk_clear_ui(mut sl[0u64])
+    reset_session_views(mut sl[0u64])
 }
 
 /// Mod shutdown hook (`HOOK_SHUTDOWN`).
@@ -160,24 +160,24 @@ pub fn on_shutdown() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, m
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     save_on_shutdown(mut sl[0u64])
-    hk_clear_ui(mut sl[0u64])
+    reset_session_views(mut sl[0u64])
 }
 
 /// Config reload hook (`HOOK_CONFIG_RELOAD`).
 pub fn on_config_reload() needs { marrow.Core, marrow.Save } {
-    let .Some(lease) = hk_claim() else { return }
+    let .Some(lease) = claim_live_state() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-    hk_update_config(mut sl[0u64], config_load())
+    apply_runtime_config(mut sl[0u64], config_load())
 }
 
 /// World load hook (`HOOK_WORLD_LOAD`): loads `MAS1`/`MAPD` (v1/v2) blobs, re-interns saved `MCP1`
 /// components, remaps stored `meta_id`s, refreshes crop gating and default components, and clears UI.
 pub fn on_world_load() needs { marrow.Core, marrow.WorldWrite, marrow.Data, marrow.Save } {
-    let .Some(lease) = hk_claim() else { return }
+    let .Some(lease) = claim_live_state() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-    hk_clear_ui(mut sl[0u64])
+    reset_session_views(mut sl[0u64])
     sl[0u64].abilities.clear()
     sl[0u64].automation_ready = Map.new<u64, u64>()
     sl[0u64].wg = WgStateCache.empty()
@@ -186,7 +186,7 @@ pub fn on_world_load() needs { marrow.Core, marrow.WorldWrite, marrow.Data, marr
     sl[0u64].config_sync_pending = false
     refresh_crop_availability(mut sl[0u64].cat)
     sl[0u64].rb.conversions = load_conversions(sl[0u64].cat)
-    let applied: bool = hk_apply_default_components(sl[0u64].cfg)
+    let applied: bool = apply_default_components(sl[0u64].cfg)
     sl[0u64].default_comps_dirty = !applied
     sl[0u64].default_comps_next_tick = 0u64
     invalidate_creative_tab(mut sl[0u64])
@@ -197,7 +197,7 @@ pub fn on_world_load() needs { marrow.Core, marrow.WorldWrite, marrow.Data, marr
 
 /// World save hook (`HOOK_WORLD_SAVE`).
 pub fn on_world_save() needs { marrow.Core, marrow.WorldRead, marrow.Save } {
-    let .Some(lease) = hk_claim() else { return }
+    let .Some(lease) = claim_live_state() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     save_if_dirty(mut sl[0u64], .WorldSave)
@@ -207,17 +207,17 @@ pub fn on_world_save() needs { marrow.Core, marrow.WorldRead, marrow.Save } {
 pub fn on_player_join() needs { marrow.Core, marrow.Net } {
     let ev: marrow.EventContext = marrow.Core.event_context()
     if ev.player_id == 0u32 { return }
-    let .Some(lease) = hk_claim() else { return }
+    let .Some(lease) = claim_live_state() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     invalidate_creative_tab(mut sl[0u64])
-    let _ = hk_send_config(sl[0u64], ev.player_id)
+    let _ = send_config(sl[0u64], ev.player_id)
 }
 
 /// Player leave hook (`HOOK_PLAYER_LEAVE`): refunds open-screen cursor and drops ability cache.
 pub fn on_player_leave() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
     let ev: marrow.EventContext = marrow.Core.event_context()
-    let .Some(lease) = hk_claim() else { return }
+    let .Some(lease) = claim_live_state() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     if ev.player_id == 0u32 || ev.player_id == sl[0u64].client_pid {
@@ -242,7 +242,7 @@ pub fn on_player_leave() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrit
 
 /// Fixed-rate server tick (`HOOK_SERVER_TICK`).
 pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Net, marrow.Save } {
-    let .Some(lease) = hk_claim() else { return }
+    let .Some(lease) = claim_live_state() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     sl[0u64].has_local_server = true
@@ -252,7 +252,7 @@ pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     // Retry deferred default item components and persisted pending item drops.
     retry_default_components(mut sl[0u64])
     retry_component_mirror(mut sl[0u64])
-    hk_flush_pending_drops(mut sl[0u64])
+    flush_pending_drops(mut sl[0u64])
 
     drain_local_actions(mut sl[0u64])
 
@@ -265,8 +265,8 @@ pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     let pi: u64 = 0u64
     while pi < count {
         if pids[pi] != 0u32 {
-            if sl[0u64].config_sync_pending { let _ = hk_send_config(sl[0u64], pids[pi]) }
-            hk_tick_player_augments(mut sl[0u64], pids[pi])
+            if sl[0u64].config_sync_pending { let _ = send_config(sl[0u64], pids[pi]) }
+            tick_player_augments(mut sl[0u64], pids[pi])
         }
         pi += 1u64
     }

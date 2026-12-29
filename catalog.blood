@@ -55,6 +55,9 @@ pub struct HarvestToolSpec {
 pub struct MaCatalog {
     /// All 136 crops.
     pub crops: Vec<CropSpec>
+    crop_by_block: Map<u64, u64>
+    crop_by_seed: Map<u64, u64>
+    crop_by_essence: Map<u64, u64>
     /// All 55 augments.
     pub augments: Vec<AugmentSpec>
     /// All 23 mob soul types.
@@ -204,7 +207,17 @@ priv fn push_tier_tinkerables(mut t: Vec<TinkerableSpec>, mut ht: Vec<HarvestToo
 
 /// Builds a fresh `MaCatalog`.
 pub fn MaCatalog.new() -> MaCatalog {
-    let crops: Vec<CropSpec> = build_crop_specs()
+    let crops = build_crop_specs()
+    let crop_by_block = Map.new<u64, u64>()
+    let crop_by_seed = Map.new<u64, u64>()
+    let crop_by_essence = Map.new<u64, u64>()
+    let crop = 0u64
+    while crop < crops.len() {
+        crop_by_block.insert(crops[crop].crop_hash, crop)
+        crop_by_seed.insert(crops[crop].seed_hash, crop)
+        crop_by_essence.insert(crops[crop].essence_hash, crop)
+        crop += 1u64
+    }
     let augments: Vec<AugmentSpec> = build_augment_specs()
     let souls: Vec<SoulTypeSpec> = build_soul_type_specs()
     let soul_entities: Vec<SoulEntityMap> = build_soul_entity_map()
@@ -276,7 +289,8 @@ pub fn MaCatalog.new() -> MaCatalog {
 
 
     MaCatalog {
-        crops, augments, souls, soul_entities, tinkerables, watering_cans, harvest_tools,
+        crops, crop_by_block, crop_by_seed, crop_by_essence,
+        augments, souls, soul_entities, tinkerables, watering_cans, harvest_tools,
         farmlands: [
             ma_hash("inferium_farmland"), ma_hash("prudentium_farmland"),
             ma_hash("tertium_farmland"), ma_hash("imperium_farmland"),
@@ -369,81 +383,56 @@ pub fn cat_be_kind(cat: MaCatalog, bh: u64) -> u8 {
     BE_NONE
 }
 
-/// Returns farmland tier `1..=6` for a block hash, or `0` if not infused farmland.
 @budget(max_heap_allocs: 0)
-pub fn cat_farmland_tier(cat: MaCatalog, bh: u64) -> u8 {
-    let i: u64 = 0u64
-    while i < 6u64 {
-        if cat.farmlands[i] == bh { return (i + 1u64).to_u8() }
+priv fn catalog_tier(hashes: [u64; 6], item: u64) -> u8 {
+    let i = 0u64
+    while i < hashes.len() {
+        if hashes[i] == item { return (i + 1u64).to_u8() }
         i += 1u64
     }
     0u8
+}
+
+/// Returns farmland tier `1..=6` for a block hash, or `0` if not infused farmland.
+@budget(max_heap_allocs: 0)
+pub fn cat_farmland_tier(cat: MaCatalog, bh: u64) -> u8 {
+    catalog_tier(cat.farmlands, bh)
 }
 
 /// Returns growth accelerator tier `1..=6` (range = `tier * 9`), or `0`.
 @budget(max_heap_allocs: 0)
 pub fn cat_accelerator_tier(cat: MaCatalog, bh: u64) -> u8 {
-    let i: u64 = 0u64
-    while i < 6u64 {
-        if cat.accelerators[i] == bh { return (i + 1u64).to_u8() }
-        i += 1u64
-    }
-    0u8
+    catalog_tier(cat.accelerators, bh)
 }
 
 /// Returns machine upgrade tier `1..=6` for an item hash, or `0`.
 @budget(max_heap_allocs: 0)
 pub fn cat_upgrade_tier(cat: MaCatalog, ih: u64) -> u8 {
-    let i: u64 = 0u64
-    while i < 6u64 {
-        if cat.upgrades[i] == ih { return (i + 1u64).to_u8() }
-        i += 1u64
-    }
-    0u8
+    catalog_tier(cat.upgrades, ih)
 }
 
 /// Returns essence tier `1..=6` for an item hash, or `0`.
 @budget(max_heap_allocs: 0)
 pub fn cat_essence_tier(cat: MaCatalog, ih: u64) -> u8 {
-    let i: u64 = 0u64
-    while i < 6u64 {
-        if cat.tier_essences[i] == ih { return (i + 1u64).to_u8() }
-        i += 1u64
-    }
-    0u8
+    catalog_tier(cat.tier_essences, ih)
 }
 
 /// Returns crop index `0..136` matching `crop_hash`, or `.None`.
 @budget(max_heap_allocs: 0)
 pub fn cat_find_crop_by_block(cat: MaCatalog, bh: u64) -> Option<u64> {
-    let i: u64 = 0u64
-    while i < cat.crops.len() {
-        if cat.crops[i].crop_hash == bh { return .Some(i) }
-        i += 1u64
-    }
-    .None
+    cat.crop_by_block.lookup(bh)
 }
 
 /// Returns crop index `0..136` matching `seed_hash`, or `.None`.
 @budget(max_heap_allocs: 0)
 pub fn cat_find_crop_by_seed(cat: MaCatalog, ih: u64) -> Option<u64> {
-    let i: u64 = 0u64
-    while i < cat.crops.len() {
-        if cat.crops[i].seed_hash == ih { return .Some(i) }
-        i += 1u64
-    }
-    .None
+    cat.crop_by_seed.lookup(ih)
 }
 
 /// Returns crop index `0..136` matching `essence_hash`, or `.None`.
 @budget(max_heap_allocs: 0)
 pub fn cat_find_crop_by_essence(cat: MaCatalog, ih: u64) -> Option<u64> {
-    let i: u64 = 0u64
-    while i < cat.crops.len() {
-        if cat.crops[i].essence_hash == ih { return .Some(i) }
-        i += 1u64
-    }
-    .None
+    cat.crop_by_essence.lookup(ih)
 }
 
 /// Returns augment index `0..55` matching `item_hash`, or `.None`.

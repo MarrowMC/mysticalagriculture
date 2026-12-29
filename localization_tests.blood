@@ -101,6 +101,7 @@ test "lang format substitutes up to two percent-s placeholders and restores line
     // Missing arguments leave the remaining placeholder literal; a blank argument is substituted.
     assert ma_lang_format("%s %s %s", "", "x", "y") == "x y %s"
     assert ma_lang_format("%s and %s", "", "x", "") == "x and "
+    assert ma_lang_format("%s | %s", "", "", "") == " | "
     // Lone percent signs are not placeholders ("%s" only).
     assert ma_lang_format("83% time", "", "x", "y") == "83% time"
     // Styled arguments restore the line color before trailing template text.
@@ -233,5 +234,18 @@ test "tooltip lines localize through existing keys and preserve English fallback
         // Negative: key present only in en_us/source fallback stays English.
         let l11: Vec<str> = build_tooltip_lines(cat, cfg, cat.h_fert_essence, 0u32, false)
         assert l11.len() == 1u64 && l11[0u64] == "§710% Drop Chance"
+    }
+}
+
+test "awakened gear displays tier five without reducing accelerator range" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let cfg = MaConfig.default()
+    provide { marrow.SimHost(sim) } {
+        let upgrade = build_tooltip_lines(cat, cfg, cat.upgrades[5u64], 0u32, false)
+        let accelerator = build_tooltip_lines(cat, cfg, cat.accelerators[5u64], 0u32, false)
+        assert upgrade[0u64] == "§7Tier: §c5"
+        assert accelerator[1u64] == "§7Range: §c54§7 Blocks"
     }
 }

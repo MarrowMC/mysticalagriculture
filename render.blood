@@ -371,6 +371,35 @@ pub fn populate_creative_tab_soul_jars(cat: MaCatalog, enabled_mask: u32) -> boo
     marrow.Ui.creative_tab_set_stacks(ma_hash(MA_TAB_PATH), 0u64, 0u32, 0u32, stacks.view_of())
 }
 
+priv fn push_altar_ghosts(mut rc: MaRenderCache, pos: PosKey, kind: u8) needs { marrow.WorldRead } {
+    let i = 0u64
+    if kind == BE_INFUSION_ALTAR {
+        if rc.ghost_inf_ped_sid == 0u32 {
+            rc.ghost_inf_ped_sid = marrow.WorldRead.block_state_id("mysticalagriculture:infusion_pedestal") ?? 0u32
+        }
+        if rc.ghost_inf_ped_sid == 0u32 { return }
+        while i < INFUSION_OFFSETS.len() {
+            let (dx, dz) = INFUSION_OFFSETS[i]
+            push_ghost_if_air(mut rc.ghosts, pos.dim, pos.x + dx, pos.y, pos.z + dz, rc.ghost_inf_ped_sid)
+            i += 1u64
+        }
+        return
+    }
+    if rc.ghost_awk_ped_sid == 0u32 {
+        rc.ghost_awk_ped_sid = marrow.WorldRead.block_state_id("mysticalagriculture:awakening_pedestal") ?? 0u32
+    }
+    if rc.ghost_vessel_sid == 0u32 {
+        rc.ghost_vessel_sid = marrow.WorldRead.block_state_id("mysticalagriculture:essence_vessel") ?? 0u32
+    }
+    while i < AWAKENING_PED_OFFSETS.len() {
+        let (px, pz) = AWAKENING_PED_OFFSETS[i]
+        push_ghost_if_air(mut rc.ghosts, pos.dim, pos.x + px, pos.y, pos.z + pz, rc.ghost_awk_ped_sid)
+        let (vx, vz) = AWAKENING_VESSEL_OFFSETS[i]
+        push_ghost_if_air(mut rc.ghosts, pos.dim, pos.x + vx, pos.y, pos.z + vz, rc.ghost_vessel_sid)
+        i += 1u64
+    }
+}
+
 /// Renders all visible Mystical Agriculture 3D block-entity items, altar ghosts, vessel fills, and spawner mobs.
 pub fn render_world_nodes(
     mut rc: MaRenderCache,
@@ -409,37 +438,7 @@ pub fn render_world_nodes(
                         n.pos.x.to_f64() + 0.5, n.pos.y.to_f64() + 1.1, n.pos.z.to_f64() + 0.5,
                         is_block_scale(s.item_hash), bob, spin_q,
                     )
-                    if n.kind == BE_INFUSION_ALTAR {
-                        if rc.ghost_inf_ped_sid == 0u32 {
-                            rc.ghost_inf_ped_sid = marrow.WorldRead.block_state_id("mysticalagriculture:infusion_pedestal") ?? 0u32
-                        }
-                        let gsid: u32 = rc.ghost_inf_ped_sid
-                        if gsid != 0u32 {
-                            let k: u64 = 0u64
-                            while k < 8u64 {
-                                let (ox, oz) = INFUSION_OFFSETS[k]
-                                push_ghost_if_air(mut rc.ghosts, n.pos.dim, n.pos.x + ox, n.pos.y, n.pos.z + oz, gsid)
-                                k += 1u64
-                            }
-                        }
-                    } else {
-                        if rc.ghost_awk_ped_sid == 0u32 {
-                            rc.ghost_awk_ped_sid = marrow.WorldRead.block_state_id("mysticalagriculture:awakening_pedestal") ?? 0u32
-                        }
-                        if rc.ghost_vessel_sid == 0u32 {
-                            rc.ghost_vessel_sid = marrow.WorldRead.block_state_id("mysticalagriculture:essence_vessel") ?? 0u32
-                        }
-                        let psid: u32 = rc.ghost_awk_ped_sid
-                        let vsid: u32 = rc.ghost_vessel_sid
-                        let k: u64 = 0u64
-                        while k < 4u64 {
-                            let (px, pz) = AWAKENING_PED_OFFSETS[k]
-                            push_ghost_if_air(mut rc.ghosts, n.pos.dim, n.pos.x + px, n.pos.y, n.pos.z + pz, psid)
-                            let (vx, vz) = AWAKENING_VESSEL_OFFSETS[k]
-                            push_ghost_if_air(mut rc.ghosts, n.pos.dim, n.pos.x + vx, n.pos.y, n.pos.z + vz, vsid)
-                            k += 1u64
-                        }
-                    }
+                    push_altar_ghosts(mut rc, n.pos, n.kind)
                 } else if n.kind == BE_INFUSION_PEDESTAL || n.kind == BE_AWAKENING_PEDESTAL {
                     let s: MaStack = n.slots[0u64]
                     push_floating_item(

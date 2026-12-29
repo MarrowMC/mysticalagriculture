@@ -1,6 +1,6 @@
 namespace mysticalagriculture
 
-priv fn st_setup_player(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, mode: u8) {
+priv fn add_test_player(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, mode: u8) {
     let _eid = marrow.sim_add_player(sim, pid, 0i32, marrow.Vec3d { x: 0.5, y: 64.0, z: 0.5 })
     let vit: marrow.PlayerVitals = marrow.player_vitals_empty()
     vit.health = 20.0f32
@@ -9,7 +9,7 @@ priv fn st_setup_player(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, p
     marrow.sim_set_player_vitals(sim, pid, .Some(vit))
 }
 
-priv fn st_place(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, x: i32, y: i32, z: i32, bh: u64) needs {
+priv fn place_test_block(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, x: i32, y: i32, z: i32, bh: u64) needs {
     marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save
 } {
     let ev: marrow.EventContext = marrow.event_context_empty()
@@ -23,7 +23,7 @@ priv fn st_place(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, x: i32, 
     on_block_place()
 }
 
-priv fn st_interact(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, x: i32, y: i32, z: i32, bh: u64, sneak: bool) needs {
+priv fn interact_with_test_block(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, x: i32, y: i32, z: i32, bh: u64, sneak: bool) needs {
     marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save
 } {
     let ev: marrow.EventContext = marrow.event_context_empty()

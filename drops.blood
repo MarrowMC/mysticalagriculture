@@ -1,8 +1,8 @@
 namespace mysticalagriculture
 
-priv fn hk_drop_or_queue(mut st: MaLiveState, pos: PosKey, s: MaStack) needs { marrow.WorldRead, marrow.WorldWrite } {
+priv fn drop_or_queue(mut st: MaLiveState, pos: PosKey, s: MaStack) needs { marrow.WorldRead, marrow.WorldWrite } {
     if stack_is_empty(s) || s.meta_id == META_ID_INVALID { return }
-    if hk_meta_is_unmirrored(st, s.meta_id) {
+    if meta_is_unmirrored(st, s.meta_id) {
         pending_drops_push(mut st.pending_drops, pos, s)
         st.dirty = true
         return
@@ -17,8 +17,8 @@ priv fn hk_drop_or_queue(mut st: MaLiveState, pos: PosKey, s: MaStack) needs { m
 
 pub fn hk_give_or_queue(mut st: MaLiveState, pid: u32, fallback_pos: PosKey, s: MaStack) needs { marrow.WorldRead, marrow.WorldWrite } {
     if stack_is_empty(s) || s.meta_id == META_ID_INVALID { return }
-    if pid == 0u32 || hk_meta_is_unmirrored(st, s.meta_id) {
-        hk_drop_or_queue(mut st, fallback_pos, s)
+    if pid == 0u32 || meta_is_unmirrored(st, s.meta_id) {
+        drop_or_queue(mut st, fallback_pos, s)
         return
     }
     let rem: u32 = give_or_drop_player(st.cat, pid, s)
@@ -36,13 +36,13 @@ pub fn hk_give_or_queue(mut st: MaLiveState, pid: u32, fallback_pos: PosKey, s: 
     }
 }
 
-priv fn hk_flush_pending_drops(mut st: MaLiveState) needs { marrow.WorldWrite, marrow.Save } {
+priv fn flush_pending_drops(mut st: MaLiveState) needs { marrow.WorldWrite, marrow.Save } {
     if st.pending_drops.is_empty() { return }
     let done: u64 = 0u64
     let changed: bool = false
     while done < st.pending_drops.len() {
         let d: PendingDrop = st.pending_drops[done]
-        if hk_meta_is_unmirrored(st, d.stack.meta_id) {
+        if meta_is_unmirrored(st, d.stack.meta_id) {
             break
         }
         let rem: u32 = drop_stack_at(d.pos, d.stack)
@@ -72,15 +72,15 @@ priv fn hk_flush_pending_drops(mut st: MaLiveState) needs { marrow.WorldWrite, m
     }
 }
 
-priv fn hk_drop_node_contents_queued(mut st: MaLiveState, pos: PosKey, n: MaNode) needs { marrow.WorldRead, marrow.WorldWrite } {
+priv fn drop_node_contents(mut st: MaLiveState, pos: PosKey, n: MaNode) needs { marrow.WorldRead, marrow.WorldWrite } {
     let sc: u64 = be_slot_count(n.kind)
     let i: u64 = 0u64
     while i < sc {
         // Tinkering Table slots 1 & 2 mirror augments already stored inside slot 0's meta_id.
         if !(n.kind == BE_TINKERING_TABLE && (i == 1u64 || i == 2u64)) {
-            hk_drop_or_queue(mut st, pos, n.slots[i])
+            drop_or_queue(mut st, pos, n.slots[i])
         }
         i += 1u64
     }
-    hk_drop_or_queue(mut st, pos, n.upgrade)
+    drop_or_queue(mut st, pos, n.upgrade)
 }

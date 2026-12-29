@@ -1,17 +1,17 @@
 namespace mysticalagriculture
 
-priv fn hk_probe_blob(key: u64) -> i64 needs { marrow.Save } {
+priv fn probe_save_blob(key: u64) -> i64 needs { marrow.Save } {
     let probe: [u8; 0] = []
     marrow.Save.load_blob(key, mut probe)
 }
 
-priv fn hk_blob_may_exist(key: u64) -> bool needs { marrow.Save } {
-    let rc: i64 = hk_probe_blob(key)
+priv fn save_blob_may_exist(key: u64) -> bool needs { marrow.Save } {
+    let rc: i64 = probe_save_blob(key)
     rc > 0i64 || rc <= -2i64
 }
 
-priv fn hk_load_world_blob() -> Result<Option<MaWorldSave>, ()> needs { marrow.Save } {
-    let len_rc: i64 = hk_probe_blob(MA_SAVE_KEY_WORLD)
+priv fn load_world_blob() -> Result<Option<MaWorldSave>, ()> needs { marrow.Save } {
+    let len_rc: i64 = probe_save_blob(MA_SAVE_KEY_WORLD)
     if len_rc == -1i64 { return .Ok(.None) }
     if len_rc < 16i64 || len_rc.to_u64() > MAX_SAVE_BYTES { return .Err(()) }
     let buf: Vec<u8> = Vec.filled<u8>(len_rc.to_u64(), 0u8)
@@ -23,8 +23,8 @@ priv fn hk_load_world_blob() -> Result<Option<MaWorldSave>, ()> needs { marrow.S
     }
 }
 
-priv fn hk_load_pending_drops_blob() -> Result<Option<MaPendingDropsSave>, ()> needs { marrow.Save } {
-    let len_rc: i64 = hk_probe_blob(MA_SAVE_KEY_PENDING_DROPS)
+priv fn load_pending_drops_blob() -> Result<Option<MaPendingDropsSave>, ()> needs { marrow.Save } {
+    let len_rc: i64 = probe_save_blob(MA_SAVE_KEY_PENDING_DROPS)
     if len_rc == -1i64 { return .Ok(.None) }
     if len_rc < 20i64 || len_rc.to_u64() > MAX_PENDING_DROPS_BYTES { return .Err(()) }
     let buf: Vec<u8> = Vec.filled<u8>(len_rc.to_u64(), 0u8)
@@ -36,7 +36,7 @@ priv fn hk_load_pending_drops_blob() -> Result<Option<MaPendingDropsSave>, ()> n
     }
 }
 
-priv fn hk_reset_loaded_world_state(mut st: MaLiveState) {
+priv fn reset_loaded_world(mut st: MaLiveState) {
     MaWorld.clear(mut st.world)
     st.pending_drops.clear()
     st.had_pending_drops_blob = false
@@ -47,7 +47,7 @@ priv fn hk_reset_loaded_world_state(mut st: MaLiveState) {
     st.dirty = false
 }
 
-priv fn hk_find_meta_bytes(entries: [MaMetaEntry], meta_id: u32) -> Option<Vec<u8>> {
+priv fn find_meta_bytes(entries: [MaMetaEntry], meta_id: u32) -> Option<Vec<u8>> {
     let i: u64 = 0u64
     while i < entries.len() {
         if entries[i].meta_id == meta_id {
@@ -58,7 +58,7 @@ priv fn hk_find_meta_bytes(entries: [MaMetaEntry], meta_id: u32) -> Option<Vec<u
     .None
 }
 
-priv fn hk_find_patch_idx(
+priv fn find_matching_patch(
     patches: [Vec<u8>],
     hashes: [u64],
     by_hash: Map<u64, u64>,
@@ -102,8 +102,8 @@ priv struct SavePass {
 priv fn SavePass.load_backfill(mut pass: SavePass, st: MaLiveState) needs { marrow.Save } {
     if pass.loaded { return }
     pass.loaded = true
-    if st.saved_world_this_session && hk_load_world_blob() is .Ok(.Some(ws)) { pass.world = ws.metas }
-    if st.saved_pending_this_session && hk_load_pending_drops_blob() is .Ok(.Some(ps)) { pass.pending = ps.metas }
+    if st.saved_world_this_session && load_world_blob() is .Ok(.Some(ws)) { pass.world = ws.metas }
+    if st.saved_pending_this_session && load_pending_drops_blob() is .Ok(.Some(ps)) { pass.pending = ps.metas }
 }
 
 // Prefer live component bytes and then lower IDs when deduplicating patches.
@@ -162,9 +162,9 @@ priv fn collect_save_metas(
             let mi: u64 = 0u64
             while mi < missing.len() {
                 let mid: u32 = missing[mi]
-                let found: Option<Vec<u8>> = match hk_find_meta_bytes(pass.world.view_of(), mid) {
+                let found: Option<Vec<u8>> = match find_meta_bytes(pass.world.view_of(), mid) {
                     .Some(b) => .Some(move b),
-                    .None => hk_find_meta_bytes(pass.pending.view_of(), mid),
+                    .None => find_meta_bytes(pass.pending.view_of(), mid),
                 }
                 if found is .Some(b) {
                     let _: bool = MaMetaCache.put(mut st.meta_cache, mid, b.view_of())
@@ -184,9 +184,9 @@ priv fn collect_save_metas(
     let kept_hashes: Vec<u64> = Vec.with_capacity<u64>(resolved.len())
     let kept_by_hash: Map<u64, u64> = Map.new<u64, u64>()
     let same: Map<u32, u32> = Map.new<u32, u32>()
-    let pass: u8 = 0u8
-    while pass < 3u8 {
-        let want_prio: u8 = 2u8 - pass
+    let priority_rank = 0u8
+    while priority_rank < 3u8 {
+        let want_prio = 2u8 - priority_rank
         let ri: u64 = 0u64
         while ri < resolved.len() {
             if resolved[ri].prio == want_prio {
@@ -219,9 +219,64 @@ priv fn collect_save_metas(
             }
             ri += 1u64
         }
-        pass += 1u8
+        priority_rank += 1u8
     }
     (move kept, move same, had_missing)
+}
+
+priv struct RestorePatches {
+    bytes: Vec<Vec<u8>>
+    hashes: Vec<u64>
+    by_hash: Map<u64, u64>
+}
+
+// Saved IDs are local to their blob. Only verified byte-identical patches
+// can share a host lookup across the world and pending drops.
+priv fn index_blob_patches(mut patches: RestorePatches, metas: [MaMetaEntry], seen: Set<u32>, mut reserved: Set<u32>) -> Vec<u64> {
+    let indexes = Vec.filled<u64>(metas.len(), std.u64.MAX)
+    let present = Set.new<u32>()
+    let i = 0u64
+    while i < metas.len() {
+        let id = metas[i].meta_id
+        let raw = metas[i].bytes.view_of()
+        if meta_id_is_valid(id) && seen.contains(id) && is_persistable_mcp1(raw) {
+            let _ = present.insert(id)
+            let hash = std.hash.xxh64(raw, 0u64)
+            indexes[i] = match find_matching_patch(patches.bytes.view_of(), patches.hashes.view_of(), patches.by_hash, raw, hash) {
+                .Some(found) => found,
+                .None => {
+                    let next = patches.bytes.len()
+                    if !patches.by_hash.contains(hash) { patches.by_hash.insert(hash, next) }
+                    patches.hashes.push(hash)
+                    patches.bytes.push(metas[i].bytes.clone())
+                    next
+                },
+            }
+        }
+        i += 1u64
+    }
+    // Unmapped IDs must never be allocated to a different patch on fallback.
+    let ids = seen.items_view()
+    i = 0u64
+    while i < ids.len() {
+        if meta_id_is_blood(ids[i]) && !present.contains(ids[i]) { let _ = reserved.insert(ids[i]) }
+        i += 1u64
+    }
+    indexes
+}
+
+priv fn blob_remap(metas: [MaMetaEntry], indexes: [u64], resolved: [u32]) -> Map<u32, u32> {
+    let remap = Map.new<u32, u32>()
+    let i = 0u64
+    while i < metas.len() {
+        if indexes[i] < resolved.len() {
+            let current = resolved[indexes[i]]
+            let saved = metas[i].meta_id
+            if meta_id_is_valid(current) && current != saved { remap.insert(saved, current) }
+        }
+        i += 1u64
+    }
+    remap
 }
 
 // Re-interns saved `MCP1` patches for `world` and `pending_drops` into the new session.
@@ -230,7 +285,7 @@ priv fn collect_save_metas(
 // via `component_intern` only for patches where `component_merge` returned no usable ID (such as
 // `marrow fuzz` without a host-query upcall), queueing failed interns in `unmirrored` for retry.
 // Returns independent `(world_remap, drop_remap)` maps so out-of-sync blobs cannot collide on IDs.
-priv fn hk_restore_all_metas(
+priv fn restore_saved_components(
     mut cache: MaMetaCache,
     mut unmirrored: Set<u32>,
     world_metas: [MaMetaEntry],
@@ -238,81 +293,19 @@ priv fn hk_restore_all_metas(
     w_seen: Set<u32>,
     p_seen: Set<u32>,
 ) -> (Map<u32, u32>, Map<u32, u32>) needs { marrow.WorldWrite } {
-    let patches: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
-    let hashes: Vec<u64> = Vec.new<u64>()
-    let by_hash: Map<u64, u64> = Map.new<u64, u64>()
-    let w_idx: Vec<u64> = Vec.filled<u64>(world_metas.len(), std.u64.MAX)
-    let p_idx: Vec<u64> = Vec.filled<u64>(drop_metas.len(), std.u64.MAX)
-    let w_has: Set<u32> = Set.new<u32>()
-    let p_has: Set<u32> = Set.new<u32>()
-
-    let wi: u64 = 0u64
-    while wi < world_metas.len() {
-        let mid: u32 = world_metas[wi].meta_id
-        let raw: [u8] = world_metas[wi].bytes.view_of()
-        if meta_id_is_valid(mid) && w_seen.contains(mid) && is_persistable_mcp1(raw) {
-            let _: bool = w_has.insert(mid)
-            let h: u64 = std.hash.xxh64(raw, 0u64)
-            let idx: u64 = match hk_find_patch_idx(patches.view_of(), hashes.view_of(), by_hash, raw, h) {
-                .Some(found) => found,
-                .None => {
-                    let ni: u64 = patches.len()
-                    if !by_hash.contains(h) { by_hash.insert(h, ni) }
-                    hashes.push(h)
-                    patches.push(world_metas[wi].bytes.clone())
-                    ni
-                },
-            }
-            w_idx[wi] = idx
-        }
-        wi += 1u64
+    let patches = RestorePatches {
+        bytes: Vec.new<Vec<u8>>(), hashes: Vec.new<u64>(), by_hash: Map.new<u64, u64>(),
     }
-    let pi: u64 = 0u64
-    while pi < drop_metas.len() {
-        let mid: u32 = drop_metas[pi].meta_id
-        let raw: [u8] = drop_metas[pi].bytes.view_of()
-        if meta_id_is_valid(mid) && p_seen.contains(mid) && is_persistable_mcp1(raw) {
-            let _: bool = p_has.insert(mid)
-            let h: u64 = std.hash.xxh64(raw, 0u64)
-            let idx: u64 = match hk_find_patch_idx(patches.view_of(), hashes.view_of(), by_hash, raw, h) {
-                .Some(found) => found,
-                .None => {
-                    let ni: u64 = patches.len()
-                    if !by_hash.contains(h) { by_hash.insert(h, ni) }
-                    hashes.push(h)
-                    patches.push(drop_metas[pi].bytes.clone())
-                    ni
-                },
-            }
-            p_idx[pi] = idx
-        }
-        pi += 1u64
-    }
-
-    if patches.is_empty() {
-        return (Map.new<u32, u32>(), Map.new<u32, u32>())
-    }
-
-    // Reserve any unmapped Blood-range IDs already referenced by slots so Pass 2 cannot collide.
-    let reserved: Set<u32> = Set.new<u32>()
-    let wsv: [u32] = w_seen.items_view()
-    let k: u64 = 0u64
-    while k < wsv.len() {
-        if meta_id_is_blood(wsv[k]) && !w_has.contains(wsv[k]) { let _: bool = reserved.insert(wsv[k]) }
-        k += 1u64
-    }
-    let psv: [u32] = p_seen.items_view()
-    k = 0u64
-    while k < psv.len() {
-        if meta_id_is_blood(psv[k]) && !p_has.contains(psv[k]) { let _: bool = reserved.insert(psv[k]) }
-        k += 1u64
-    }
+    let reserved = Set.new<u32>()
+    let world_indexes = index_blob_patches(mut patches, world_metas, w_seen, mut reserved)
+    let drop_indexes = index_blob_patches(mut patches, drop_metas, p_seen, mut reserved)
+    if patches.bytes.is_empty() { return (Map.new<u32, u32>(), Map.new<u32, u32>()) }
 
     // Pass 1: ask the host for its canonical ID for every unique patch.
-    let resolved: Vec<u32> = Vec.filled<u32>(patches.len(), META_ID_INVALID)
+    let resolved: Vec<u32> = Vec.filled<u32>(patches.bytes.len(), META_ID_INVALID)
     let i: u64 = 0u64
-    while i < patches.len() {
-        let hid: u32 = marrow.WorldWrite.component_merge(component.META_ID_EMPTY, patches[i].view_of())
+    while i < patches.bytes.len() {
+        let hid: u32 = marrow.WorldWrite.component_merge(component.META_ID_EMPTY, patches.bytes[i].view_of())
         if meta_id_is_valid(hid) {
             resolved[i] = hid
             let _: bool = reserved.insert(hid)
@@ -322,12 +315,12 @@ priv fn hk_restore_all_metas(
 
     // Pass 2: cache host-merged patches; assign Blood-range fallback IDs for the rest.
     i = 0u64
-    while i < patches.len() {
-        let raw: [u8] = patches[i].view_of()
+    while i < patches.bytes.len() {
+        let raw: [u8] = patches.bytes[i].view_of()
         if resolved[i] != META_ID_INVALID {
             let _: bool = MaMetaCache.put(mut cache, resolved[i], raw)
         } else {
-            let bid: u32 = alloc_blood_meta_id(hashes[i], reserved)
+            let bid: u32 = alloc_blood_meta_id(patches.hashes[i], reserved)
             if bid != META_ID_INVALID {
                 let _: bool = reserved.insert(bid)
                 resolved[i] = bid
@@ -342,28 +335,9 @@ priv fn hk_restore_all_metas(
         i += 1u64
     }
 
-    // Pass 3: build independent per-blob remap tables for single-pass simultaneous rewriting.
-    let w_remap: Map<u32, u32> = Map.new<u32, u32>()
-    wi = 0u64
-    while wi < world_metas.len() {
-        if w_idx[wi] < resolved.len() {
-            let nid: u32 = resolved[w_idx[wi]]
-            let oid: u32 = world_metas[wi].meta_id
-            if meta_id_is_valid(nid) && nid != oid { w_remap.insert(oid, nid) }
-        }
-        wi += 1u64
-    }
-    let p_remap: Map<u32, u32> = Map.new<u32, u32>()
-    pi = 0u64
-    while pi < drop_metas.len() {
-        if p_idx[pi] < resolved.len() {
-            let nid: u32 = resolved[p_idx[pi]]
-            let oid: u32 = drop_metas[pi].meta_id
-            if meta_id_is_valid(nid) && nid != oid { p_remap.insert(oid, nid) }
-        }
-        pi += 1u64
-    }
-    (move w_remap, move p_remap)
+    let world = blob_remap(world_metas, world_indexes.view_of(), resolved.view_of())
+    let drops = blob_remap(drop_metas, drop_indexes.view_of(), resolved.view_of())
+    (move world, move drops)
 }
 
 /// Only a dirty world needs rewriting at shutdown. Closing the last menus
@@ -372,7 +346,7 @@ pub fn save_on_shutdown(mut st: MaLiveState) needs { marrow.WorldRead, marrow.Wo
     let was_dirty = st.dirty
     close_all_menus(mut st)
     if !st.dirty { return }
-    let mode: SaveMode = if was_dirty || !hk_blob_may_exist(MA_SAVE_KEY_WORLD) { .Shutdown } else { .RefundOnly }
+    let mode: SaveMode = if was_dirty || !save_blob_may_exist(MA_SAVE_KEY_WORLD) { .Shutdown } else { .RefundOnly }
     save_if_dirty(mut st, mode)
 }
 
@@ -384,7 +358,7 @@ pub fn save_if_dirty(mut st: MaLiveState, mode: SaveMode) needs { marrow.WorldRe
         let w_seen: Set<u32> = Set.new<u32>()
         let _: bool = world_remap_meta_ids(mut st.world, none, mut w_seen)
         let (w_metas, w_same, w_missing) = collect_save_metas(mut st, w_seen, mut pass)
-        if mode != .WorldSave && w_missing && hk_blob_may_exist(MA_SAVE_KEY_WORLD) {
+        if mode != .WorldSave && w_missing && save_blob_may_exist(MA_SAVE_KEY_WORLD) {
             // Do not overwrite a clean saved world blob with stripped meta_ids after host teardown.
             false
         } else {
@@ -410,7 +384,7 @@ pub fn save_if_dirty(mut st: MaLiveState, mode: SaveMode) needs { marrow.WorldRe
         let p_seen: Set<u32> = Set.new<u32>()
         let _: bool = pending_drops_remap_meta_ids(mut st.pending_drops, none, mut p_seen)
         let (p_metas, p_same, p_missing) = collect_save_metas(mut st, p_seen, mut pass)
-        if mode != .WorldSave && p_missing && hk_blob_may_exist(MA_SAVE_KEY_PENDING_DROPS) {
+        if mode != .WorldSave && p_missing && save_blob_may_exist(MA_SAVE_KEY_PENDING_DROPS) {
             false
         } else {
             if !p_same.is_empty() {
@@ -433,7 +407,7 @@ pub fn save_if_dirty(mut st: MaLiveState, mode: SaveMode) needs { marrow.WorldRe
         true
     }
 
-    hk_prune_meta_cache(mut st)
+    prune_meta_cache(mut st)
     if ok_w && ok_p {
         st.dirty = false
     }
@@ -442,10 +416,10 @@ pub fn save_if_dirty(mut st: MaLiveState, mode: SaveMode) needs { marrow.WorldRe
 /// Decode both blobs and remap their process-local component handles before
 /// permitting another save. A missing blob is empty; a corrupt blob locks writes.
 pub fn restore_world(mut st: MaLiveState) needs { marrow.WorldWrite, marrow.Save } {
-    hk_reset_loaded_world_state(mut st)
+    reset_loaded_world(mut st)
     st.load_failed = true
-    let .Ok(p_opt) = hk_load_pending_drops_blob() else { return }
-    let .Ok(w_opt) = hk_load_world_blob() else { return }
+    let .Ok(p_opt) = load_pending_drops_blob() else { return }
+    let .Ok(w_opt) = load_world_blob() else { return }
 
     let (drops, p_metas): (Vec<PendingDrop>, Vec<MaMetaEntry>) = match move p_opt {
         .Some(ps) => (ps.drops, ps.metas),
@@ -464,7 +438,7 @@ pub fn restore_world(mut st: MaLiveState) needs { marrow.WorldWrite, marrow.Save
 
     let cache: MaMetaCache = MaMetaCache.new()
     let unmirrored: Set<u32> = Set.new<u32>()
-    let (w_remap, p_remap) = hk_restore_all_metas(
+    let (w_remap, p_remap) = restore_saved_components(
         mut cache, mut unmirrored, w_metas.view_of(), p_metas.view_of(), w_seen, p_seen,
     )
     if !w_remap.is_empty() {

@@ -3,39 +3,14 @@ namespace mysticalagriculture
 test "history_altar_partial_chunk" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
     marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
     marrow.sim_set_chunk_loaded(sim, 0i32, 1i32, 0i32, true)
-
-    let h_altar: u64 = ma_hash("infusion_altar")
-    let h_ped: u64 = ma_hash("infusion_pedestal")
-    let h_base: u64 = ma_hash("prosperity_seed_base")
-    let h_stone: u64 = mc_hash("stone")
-    let h_inf: u64 = ma_hash("inferium_essence")
-    let h_wand: u64 = ma_hash("wand")
 
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-
-        // Place Infusion Altar at (5, 64, 5) + 8 pedestals and load stone_seeds recipe.
-        st_place(sim, 14i32, 64i32, 5i32, h_altar)
-        let k: u64 = 0u64
-        while k < 8u64 {
-            let (dx, dz) = INFUSION_OFFSETS[k]
-            st_place(sim, 14i32 + dx, 64i32, 5i32 + dz, h_ped)
-            let item: u64 = if (k % 2u64) == 0u64 { h_stone } else { h_inf }
-            assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(item, 1u32, 0u32)))
-            st_interact(sim, 1u32, 14i32 + dx, 64i32, 5i32 + dz, h_ped, false)
-            assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
-            k += 1u64
-        }
-        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_base, 1u32, 0u32)))
-        st_interact(sim, 1u32, 14i32, 64i32, 5i32, h_altar, false)
-
-        // Activate with Wand!
-        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_wand, 1u32, 0u32)))
-        st_interact(sim, 1u32, 14i32, 64i32, 5i32, h_altar, false)
+        start_stone_seed_infusion(sim, 14i32)
 
         marrow.sim_set_chunk_loaded(sim, 0i32, 1i32, 0i32, false)
         assert !marrow.WorldRead.is_loaded(0i32, 1i32, 0i32)
@@ -50,59 +25,11 @@ test "history_altar_partial_chunk" {
     }
 }
 
-priv fn history_use_area(hoe: bool, sneak: bool, attached: bool) -> u32 {
-    let sim = marrow.sim_new()
-    defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
-    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
-    let cat = MaCatalog.new()
-    let id = if hoe { ma_hash("supremium_hoe") } else { ma_hash("supremium_shovel") }
-    let aug = if hoe { ma_hash("tilling_aoe_iv_augment") } else { ma_hash("pathing_aoe_iv_augment") }
-    let .Some(idx) = cat_find_augment(cat, aug) else { assert false; return 0u32 }
-    marrow.sim_register_block_state(sim, 701u32, "minecraft:dirt", false, 0u32, 0.5f32, [])
-    marrow.sim_register_block_state(sim, 702u32, "minecraft:farmland[moisture=0]", false, 0u32, 0.5f32, [])
-    marrow.sim_register_block_state(sim, 703u32, "minecraft:dirt_path", false, 0u32, 0.5f32, [])
-    let changed: u32 = 0u32
-    provide { marrow.SimHost(sim) } {
-        on_init()
-        on_world_load()
-        let ad = augment_data_empty()
-        ad.slot0 = idx
-        let meta = if attached { write_augments(0u32, ad) } else { 0u32 }
-        if attached { assert read_augments(cat, meta).slot0 == idx }
-        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(id, 1u32, meta)))
-        let ev = marrow.event_context_empty()
-        ev.player_id = 1u32
-        ev.item_hash = id
-        ev.meta_id = meta
-        ev.hook_id = 35u16
-        ev.x = 6i32
-        ev.y = 64i32
-        ev.z = 6i32
-        ev.face = 1u8
-        ev.flags = if sneak { EV_SNEAKING } else { 0u32 }
-        let i: i32 = 0i32
-        while i < 81i32 {
-            marrow.WorldWrite.set_block(0i32, 2i32 + i % 9i32, 64i32, 2i32 + i / 9i32, 701u32)
-            i += 1i32
-        }
-        marrow.sim_set_event_context(sim, ev)
-        on_item_action()
-        i = 0i32
-        while i < 81i32 {
-            let sid = marrow.WorldRead.get_block(0i32, 2i32 + i % 9i32, 64i32, 2i32 + i / 9i32)
-            if i != 40i32 && sid != 701u32 { changed += 1u32 }
-            i += 1i32
-        }
-    }
-    changed
-}
-
-test "control_vanilla_no_neighbors" { assert history_use_area(true, false, false) == 0u32 }
-test "history_standing_hoe" { assert history_use_area(true, false, true) == 0u32 }
-test "history_crouching_hoe" { assert history_use_area(true, true, true) == 80u32 }
-test "history_standing_shovel" { assert history_use_area(false, false, true) == 0u32 }
-test "history_crouching_shovel" { assert history_use_area(false, true, true) == 80u32 }
+test "control_vanilla_no_neighbors" { assert count_transformed_neighbors(true, false, false) == 0u32 }
+test "history_standing_hoe" { assert count_transformed_neighbors(true, false, true) == 0u32 }
+test "history_crouching_hoe" { assert count_transformed_neighbors(true, true, true) == 80u32 }
+test "history_standing_shovel" { assert count_transformed_neighbors(false, false, true) == 0u32 }
+test "history_crouching_shovel" { assert count_transformed_neighbors(false, true, true) == 80u32 }
 
 priv fn history_infuser_input(item: u64) -> u32 {
     let cat = MaCatalog.new()
@@ -129,8 +56,8 @@ test "history_low_xp" {
 test "history_two_concurrent_screens" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
-    st_setup_player(sim, 2u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 2u32, marrow.GAME_MODE_SURVIVAL)
     marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
     let cat = MaCatalog.new()
     let furnace = ma_hash("furnace")
@@ -140,14 +67,14 @@ test "history_two_concurrent_screens" {
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-        st_place(sim, 1i32, 64i32, 0i32, furnace)
-        st_place(sim, 2i32, 64i32, 0i32, furnace)
+        place_test_block(sim, 1i32, 64i32, 0i32, furnace)
+        place_test_block(sim, 2i32, 64i32, 0i32, furnace)
         let stack = stack_new(mc_hash("raw_iron"), 3u32, 0u32)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack))
-        st_interact(sim, 1u32, 1i32, 64i32, 0i32, furnace, false)
-        st_interact(sim, 2u32, 2i32, 64i32, 0i32, furnace, false)
+        interact_with_test_block(sim, 1u32, 1i32, 64i32, 0i32, furnace, false)
+        interact_with_test_block(sim, 2u32, 2i32, 64i32, 0i32, furnace, false)
         let buf: [u8; 16] = [0u8; 16]
-        let n = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let n = encode_menu_action(test_menu_serial(1u32), .Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n])
         on_net_c2s()
         assert stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16)).count == 0u32
@@ -161,7 +88,7 @@ test "history_spawner_empty_resets_progress" {
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-        st_place(sim, 5i32, 64i32, 5i32, ma_hash("soulium_spawner"))
+        place_test_block(sim, 5i32, 64i32, 5i32, ma_hash("soulium_spawner"))
         let .Ready { lease } = marrow.state_try_claim<MaStateAnchor>() else { assert false; return }
         let state = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         let .Some(idx) = world_find_node(state[0u64].world, pos_key(0i32, 5i32, 64i32, 5i32)) else { assert false; return }
@@ -184,7 +111,7 @@ test "history_furnace_nonrecipe_pauses" {
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-        st_place(sim, 5i32, 64i32, 5i32, ma_hash("furnace"))
+        place_test_block(sim, 5i32, 64i32, 5i32, ma_hash("furnace"))
         let .Ready { lease } = marrow.state_try_claim<MaStateAnchor>() else { assert false; return }
         let state = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         let .Some(idx) = world_find_node(state[0u64].world, pos_key(0i32, 5i32, 64i32, 5i32)) else { assert false; return }
@@ -208,7 +135,7 @@ test "control_empty_furnace_resets" {
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-        st_place(sim, 5i32, 64i32, 5i32, ma_hash("furnace"))
+        place_test_block(sim, 5i32, 64i32, 5i32, ma_hash("furnace"))
         let .Ready { lease } = marrow.state_try_claim<MaStateAnchor>() else { assert false; return }
         let state = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         let .Some(idx) = world_find_node(state[0u64].world, pos_key(0i32, 5i32, 64i32, 5i32)) else { assert false; return }
@@ -228,39 +155,14 @@ test "control_empty_furnace_resets" {
 test "control_altar_partial_chunk" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
     marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
     marrow.sim_set_chunk_loaded(sim, 0i32, 1i32, 0i32, true)
-
-    let h_altar: u64 = ma_hash("infusion_altar")
-    let h_ped: u64 = ma_hash("infusion_pedestal")
-    let h_base: u64 = ma_hash("prosperity_seed_base")
-    let h_stone: u64 = mc_hash("stone")
-    let h_inf: u64 = ma_hash("inferium_essence")
-    let h_wand: u64 = ma_hash("wand")
 
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-
-        // Place Infusion Altar at (5, 64, 5) + 8 pedestals and load stone_seeds recipe.
-        st_place(sim, 14i32, 64i32, 5i32, h_altar)
-        let k: u64 = 0u64
-        while k < 8u64 {
-            let (dx, dz) = INFUSION_OFFSETS[k]
-            st_place(sim, 14i32 + dx, 64i32, 5i32 + dz, h_ped)
-            let item: u64 = if (k % 2u64) == 0u64 { h_stone } else { h_inf }
-            assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(item, 1u32, 0u32)))
-            st_interact(sim, 1u32, 14i32 + dx, 64i32, 5i32 + dz, h_ped, false)
-            assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
-            k += 1u64
-        }
-        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_base, 1u32, 0u32)))
-        st_interact(sim, 1u32, 14i32, 64i32, 5i32, h_altar, false)
-
-        // Activate with Wand!
-        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_wand, 1u32, 0u32)))
-        st_interact(sim, 1u32, 14i32, 64i32, 5i32, h_altar, false)
+        start_stone_seed_infusion(sim, 14i32)
 
         marrow.sim_set_chunk_loaded(sim, 0i32, 1i32, 0i32, true)
         assert marrow.WorldRead.is_loaded(0i32, 1i32, 0i32)
@@ -282,8 +184,8 @@ test "control_low_xp" {
 test "control_two_concurrent_screens" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
-    st_setup_player(sim, 2u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 2u32, marrow.GAME_MODE_SURVIVAL)
     marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
     let cat = MaCatalog.new()
     let furnace = ma_hash("furnace")
@@ -293,14 +195,14 @@ test "control_two_concurrent_screens" {
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-        st_place(sim, 1i32, 64i32, 0i32, furnace)
-        st_place(sim, 2i32, 64i32, 0i32, furnace)
+        place_test_block(sim, 1i32, 64i32, 0i32, furnace)
+        place_test_block(sim, 2i32, 64i32, 0i32, furnace)
         let stack = stack_new(mc_hash("raw_iron"), 3u32, 0u32)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack))
-        st_interact(sim, 1u32, 1i32, 64i32, 0i32, furnace, false)
+        interact_with_test_block(sim, 1u32, 1i32, 64i32, 0i32, furnace, false)
 
         let buf: [u8; 16] = [0u8; 16]
-        let n = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let n = encode_menu_action(test_menu_serial(1u32), .Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n])
         on_net_c2s()
         assert stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16)).count == 0u32
@@ -314,7 +216,7 @@ test "control_spawner_empty_resets_progress" {
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-        st_place(sim, 5i32, 64i32, 5i32, ma_hash("soulium_spawner"))
+        place_test_block(sim, 5i32, 64i32, 5i32, ma_hash("soulium_spawner"))
         let .Ready { lease } = marrow.state_try_claim<MaStateAnchor>() else { assert false; return }
         let state = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         let .Some(idx) = world_find_node(state[0u64].world, pos_key(0i32, 5i32, 64i32, 5i32)) else { assert false; return }

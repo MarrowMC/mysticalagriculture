@@ -7,7 +7,7 @@ pub fn invalidate_creative_tab(mut st: MaLiveState) {
 }
 
 // Server-side config transitions invalidate both the prototypes and client snapshots.
-priv fn hk_update_config(mut st: MaLiveState, cfg: MaConfig) {
+priv fn apply_runtime_config(mut st: MaLiveState, cfg: MaConfig) {
     st.cfg = cfg
     st.default_comps_dirty = true
     st.default_comps_next_tick = 0u64
@@ -15,18 +15,18 @@ priv fn hk_update_config(mut st: MaLiveState, cfg: MaConfig) {
     st.config_sync_pending = true
 }
 
-priv fn hk_save_config(mut st: MaLiveState, cfg: MaConfig) needs { marrow.Save } {
+priv fn persist_config(mut st: MaLiveState, cfg: MaConfig) needs { marrow.Save } {
     config_save(cfg)
-    hk_update_config(mut st, cfg)
+    apply_runtime_config(mut st, cfg)
 }
 
 pub fn retry_default_components(mut st: MaLiveState) needs { marrow.WorldWrite } {
     if !st.default_comps_dirty || st.server_tick < st.default_comps_next_tick { return }
-    st.default_comps_dirty = !hk_apply_default_components(st.cfg)
+    st.default_comps_dirty = !apply_default_components(st.cfg)
     if st.default_comps_dirty { st.default_comps_next_tick = st.server_tick + 20u64 }
 }
 
-priv fn hk_apply_default_components(cfg: MaConfig) -> bool needs { marrow.WorldWrite } {
+priv fn apply_default_components(cfg: MaConfig) -> bool needs { marrow.WorldWrite } {
     // Exact 26.4.1 Item.Properties.spear(mat, 1.05, 1.075, 0.5, 3.0, 10.0, 6.5, 5.1, 10.0, 4.6) patch.
     let spear_base: str = "\"minecraft:damage_type\":\"minecraft:spear\",\"minecraft:kinetic_weapon\":{contact_cooldown_ticks:10,delay_ticks:10,dismount_conditions:{max_duration_ticks:60,min_speed:10.0f,min_relative_speed:0.0f},knockback_conditions:{max_duration_ticks:130,min_speed:5.1f,min_relative_speed:0.0f},damage_conditions:{max_duration_ticks:200,min_speed:0.0f,min_relative_speed:4.6f},forward_movement:0.38f,damage_multiplier:1.075f,sound:\"minecraft:item.spear.use\",hit_sound:\"minecraft:item.spear.hit\"},\"minecraft:piercing_weapon\":{deals_knockback:true,dismounts:false,sound:\"minecraft:item.spear.attack\",hit_sound:\"minecraft:item.spear.hit\"},\"minecraft:attack_range\":{min_reach:2.0f,max_reach:4.5f,min_creative_reach:2.0f,max_creative_reach:6.5f,hitbox_margin:0.125f,mob_factor:0.5f},\"minecraft:minimum_attack_charge\":1.0f,\"minecraft:attack_animation\":{type:\"stab\",duration:21},\"minecraft:use_effects\":{can_sprint:true,interact_vibrations:false,speed_multiplier:1.0f},\"minecraft:weapon\":{item_damage_per_attack:1,disable_blocking_for_seconds:0.0f}"
     let spear_snbt: str = "{${spear_base}}"

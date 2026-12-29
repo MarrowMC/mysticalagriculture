@@ -112,7 +112,7 @@ test "catalog counts and recipe book completeness" {
     assert rb.spawn_pool.len() == 30u64
 }
 
-test "MCNT content blob builds and validates exact 210 blocks and 593 items" {
+test "MCNT archive includes framing beyond the content payload" {
     let raw: Vec<u8> = build_content_defs()
     assert raw.len() > 1000u64
     let clot: Vec<u8> = build_mysticalagriculture_mcnt_clot()

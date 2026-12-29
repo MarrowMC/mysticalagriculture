@@ -30,25 +30,15 @@ pub fn harvester_next_pos(pos: PosKey, facing: u8, range: i32, mut scan_index: i
 
 priv fn store_harvest(mut st: MaLiveState, mut n: MaNode, pos: PosKey, stack: MaStack, limit: u32) needs { marrow.WorldRead, marrow.WorldWrite } {
     let remaining = insert_stacks(mut n.slots[1u64..16u64], stack, limit)
-    if !stack_is_empty(remaining) { hk_drop_or_queue(mut st, pos, remaining) }
+    if !stack_is_empty(remaining) { drop_or_queue(mut st, pos, remaining) }
 }
 
 priv fn harvest_essence_crop(mut st: MaLiveState, mut n: MaNode, pos: PosKey, ci: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
-    let soil = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y - 1i32, pos.z)
-    let farmland = cat_farmland_tier(st.cat, state_block_hash(soil))
-    let inferium = st.cat.crops[ci].id == "inferium"
-    let (essence, seeds, fertilizer) = roll_crop_drops(inferium, st.cat.crops[ci].tier_val, farmland, st.cfg,
-        rng_u32(mut st.rng, 10000u32), rng_u32(mut st.rng, 10000u32), rng_u32(mut st.rng, 10000u32))
-    let crop_drop = stack_new(st.cat.crops[ci].essence_hash, essence, 0u32)
-    store_harvest(mut st, mut n, pos, crop_drop, 64u32)
-    // One seed stays planted; only surplus seeds enter the machine.
-    if seeds > 1u32 {
-        let bonus = stack_new(st.cat.crops[ci].seed_hash, seeds - 1u32, 0u32)
-        store_harvest(mut st, mut n, pos, bonus, 64u32)
-    }
-    if fertilizer > 0u32 {
-        let extra = stack_new(st.cat.h_fert_essence, fertilizer, 0u32)
-        store_harvest(mut st, mut n, pos, extra, 64u32)
+    let drops = replanted_crop_drops(mut st, pos, ci)
+    let i = 0u64
+    while i < drops.len() {
+        if !stack_is_empty(drops[i]) { store_harvest(mut st, mut n, pos, drops[i], 64u32) }
+        i += 1u64
     }
     let _ = set_crop_age(st.cat, ci, pos, 0i32)
 }

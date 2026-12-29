@@ -3,7 +3,7 @@ namespace mysticalagriculture
 test "infusion returns the milk buckets to their pedestals and a held wand collects output" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
     marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
     let milk = mc_hash("milk_bucket")
     let bucket = mc_hash("bucket")
@@ -18,30 +18,30 @@ test "infusion returns the milk buckets to their pedestals and a held wand colle
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-        st_place(sim, 5i32, 64i32, 5i32, altar)
+        place_test_block(sim, 5i32, 64i32, 5i32, altar)
         let i: u64 = 0u64
         while i < 8u64 {
             let (dx, dz) = INFUSION_OFFSETS[i]
-            st_place(sim, 5i32 + dx, 64i32, 5i32 + dz, pedestal)
+            place_test_block(sim, 5i32 + dx, 64i32, 5i32 + dz, pedestal)
             let item = if i % 2u64 == 0u64 { milk } else { ma_hash("imperium_essence") }
             assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(item, 1u32, 0u32)))
-            st_interact(sim, 1u32, 5i32 + dx, 64i32, 5i32 + dz, pedestal, false)
+            interact_with_test_block(sim, 1u32, 5i32 + dx, 64i32, 5i32 + dz, pedestal, false)
             i += 1u64
         }
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(ma_hash("blank_augment"), 1u32, 0u32)))
-        st_interact(sim, 1u32, 5i32, 64i32, 5i32, altar, false)
+        interact_with_test_block(sim, 1u32, 5i32, 64i32, 5i32, altar, false)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(wand, 1u32, 0u32)))
-        st_interact(sim, 1u32, 5i32, 64i32, 5i32, altar, false)
+        interact_with_test_block(sim, 1u32, 5i32, 64i32, 5i32, altar, false)
         let t: u32 = 0u32
         while t < 100u32 { on_server_tick(); t += 1u32 }
-        st_interact(sim, 1u32, 5i32, 64i32, 5i32, altar, false)
+        interact_with_test_block(sim, 1u32, 5i32, 64i32, 5i32, altar, false)
         assert marrow.WorldRead.player_slot_get(1u32, 0u16).key.bits == wand
         assert marrow.WorldRead.player_slot_get(1u32, 1u16).key.bits == ma_hash("poison_resistance_augment")
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
         i = 0u64
         while i < 8u64 {
             let (dx, dz) = INFUSION_OFFSETS[i]
-            st_interact(sim, 1u32, 5i32 + dx, 64i32, 5i32 + dz, pedestal, false)
+            interact_with_test_block(sim, 1u32, 5i32 + dx, 64i32, 5i32 + dz, pedestal, false)
             let got = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
             if i % 2u64 == 0u64 { assert got.item_hash == bucket && got.count == 1u32 }
             else { assert stack_is_empty(got) }
@@ -54,39 +54,14 @@ test "infusion returns the milk buckets to their pedestals and a held wand colle
 test "simhost_infusion_and_awakening_altars_atomic_craft" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
     marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
     marrow.sim_set_chunk_loaded(sim, 0i32, 1i32, 0i32, true)
-
-    let h_altar: u64 = ma_hash("infusion_altar")
-    let h_ped: u64 = ma_hash("infusion_pedestal")
-    let h_base: u64 = ma_hash("prosperity_seed_base")
-    let h_stone: u64 = mc_hash("stone")
-    let h_inf: u64 = ma_hash("inferium_essence")
-    let h_wand: u64 = ma_hash("wand")
 
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-
-        // Place Infusion Altar at (5, 64, 5) + 8 pedestals and load stone_seeds recipe.
-        st_place(sim, 5i32, 64i32, 5i32, h_altar)
-        let k: u64 = 0u64
-        while k < 8u64 {
-            let (dx, dz) = INFUSION_OFFSETS[k]
-            st_place(sim, 5i32 + dx, 64i32, 5i32 + dz, h_ped)
-            let item: u64 = if (k % 2u64) == 0u64 { h_stone } else { h_inf }
-            assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(item, 1u32, 0u32)))
-            st_interact(sim, 1u32, 5i32 + dx, 64i32, 5i32 + dz, h_ped, false)
-            assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
-            k += 1u64
-        }
-        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_base, 1u32, 0u32)))
-        st_interact(sim, 1u32, 5i32, 64i32, 5i32, h_altar, false)
-
-        // Activate with Wand!
-        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_wand, 1u32, 0u32)))
-        st_interact(sim, 1u32, 5i32, 64i32, 5i32, h_altar, false)
+        start_stone_seed_infusion(sim, 5i32)
 
         let t: i32 = 0i32
         while t < 100i32 {
@@ -94,7 +69,7 @@ test "simhost_infusion_and_awakening_altars_atomic_craft" {
             t += 1i32
         }
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
-        st_interact(sim, 1u32, 5i32, 64i32, 5i32, h_altar, false)
+        interact_with_test_block(sim, 1u32, 5i32, 64i32, 5i32, ma_hash("infusion_altar"), false)
         let got: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
         assert got.item_hash == ma_hash("stone_seeds") && got.count == 1u32
 
@@ -103,38 +78,38 @@ test "simhost_infusion_and_awakening_altars_atomic_craft" {
         let h_ap: u64 = ma_hash("awakening_pedestal")
         let h_ev: u64 = ma_hash("essence_vessel")
         let ess4: [u64; 4] = [ma_hash("air_essence"), ma_hash("earth_essence"), ma_hash("water_essence"), ma_hash("fire_essence")]
-        st_place(sim, 20i32, 64i32, 5i32, h_aa)
+        place_test_block(sim, 20i32, 64i32, 5i32, h_aa)
         let j: u64 = 0u64
         while j < 4u64 {
             let (px, pz) = AWAKENING_PED_OFFSETS[j]
-            st_place(sim, 20i32 + px, 64i32, 5i32 + pz, h_ap)
+            place_test_block(sim, 20i32 + px, 64i32, 5i32 + pz, h_ap)
             assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(ma_hash("cognizant_dust"), 1u32, 0u32)))
-            st_interact(sim, 1u32, 20i32 + px, 64i32, 5i32 + pz, h_ap, false)
+            interact_with_test_block(sim, 1u32, 20i32 + px, 64i32, 5i32 + pz, h_ap, false)
 
             let (vx, vz) = AWAKENING_VESSEL_OFFSETS[j]
-            st_place(sim, 20i32 + vx, 64i32, 5i32 + vz, h_ev)
+            place_test_block(sim, 20i32 + vx, 64i32, 5i32 + vz, h_ev)
             assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(ess4[j], 40u32, 0u32)))
-            st_interact(sim, 1u32, 20i32 + vx, 64i32, 5i32 + vz, h_ev, false)
+            interact_with_test_block(sim, 1u32, 20i32 + vx, 64i32, 5i32 + vz, h_ev, false)
             j += 1u64
         }
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(ma_hash("supremium_block"), 1u32, 0u32)))
-        st_interact(sim, 1u32, 20i32, 64i32, 5i32, h_aa, false)
-        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_wand, 1u32, 0u32)))
-        st_interact(sim, 1u32, 20i32, 64i32, 5i32, h_aa, false)
+        interact_with_test_block(sim, 1u32, 20i32, 64i32, 5i32, h_aa, false)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(ma_hash("wand"), 1u32, 0u32)))
+        interact_with_test_block(sim, 1u32, 20i32, 64i32, 5i32, h_aa, false)
         let t2: i32 = 0i32
         while t2 < 100i32 {
             on_server_tick()
             t2 += 1i32
         }
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
-        st_interact(sim, 1u32, 20i32, 64i32, 5i32, h_aa, false)
+        interact_with_test_block(sim, 1u32, 20i32, 64i32, 5i32, h_aa, false)
         let got_a: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
         assert got_a.item_hash == ma_hash("awakened_supremium_block") && got_a.count == 1u32
 
         // Extract remaining 30 air_essence from vessel 0.
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
         let (v0x, v0z) = AWAKENING_VESSEL_OFFSETS[0u64]
-        st_interact(sim, 1u32, 20i32 + v0x, 64i32, 5i32 + v0z, h_ev, false)
+        interact_with_test_block(sim, 1u32, 20i32 + v0x, 64i32, 5i32 + v0z, h_ev, false)
         let rem_v: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
         assert rem_v.item_hash == ess4[0u64] && rem_v.count == 30u32
 
@@ -143,8 +118,35 @@ test "simhost_infusion_and_awakening_altars_atomic_craft" {
         on_world_load()
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
         let (v1x, v1z) = AWAKENING_VESSEL_OFFSETS[1u64]
-        st_interact(sim, 1u32, 20i32 + v1x, 64i32, 5i32 + v1z, h_ev, false)
+        interact_with_test_block(sim, 1u32, 20i32 + v1x, 64i32, 5i32 + v1z, h_ev, false)
         let rem_v1: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
         assert rem_v1.item_hash == ess4[1u64] && rem_v1.count == 30u32
     }
+}
+
+priv fn start_stone_seed_infusion(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, x: i32) needs {
+    marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save
+} {
+    let h_altar: u64 = ma_hash("infusion_altar")
+    let h_ped: u64 = ma_hash("infusion_pedestal")
+    let h_base: u64 = ma_hash("prosperity_seed_base")
+    let h_stone: u64 = mc_hash("stone")
+    let h_inf: u64 = ma_hash("inferium_essence")
+    let h_wand: u64 = ma_hash("wand")
+    place_test_block(sim, x, 64i32, 5i32, h_altar)
+    let k: u64 = 0u64
+    while k < 8u64 {
+        let (dx, dz) = INFUSION_OFFSETS[k]
+        place_test_block(sim, x + dx, 64i32, 5i32 + dz, h_ped)
+        let item: u64 = if (k % 2u64) == 0u64 { h_stone } else { h_inf }
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(item, 1u32, 0u32)))
+        interact_with_test_block(sim, 1u32, x + dx, 64i32, 5i32 + dz, h_ped, false)
+        assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        k += 1u64
+    }
+    assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_base, 1u32, 0u32)))
+    interact_with_test_block(sim, 1u32, x, 64i32, 5i32, h_altar, false)
+
+    assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_wand, 1u32, 0u32)))
+    interact_with_test_block(sim, 1u32, x, 64i32, 5i32, h_altar, false)
 }

@@ -224,7 +224,7 @@ pub fn client_menu_interactive(st: MaLiveState) -> bool {
 pub fn request_menu_close(mut st: MaLiveState) needs { marrow.Net } {
     if !client_menu_interactive(st) { return }
     st.menu_phase = .Closing
-    hk_send_c2s(mut st, .Close)
+    send_client_action(mut st, .Close)
 }
 
 pub fn observe_client_screen(mut st: MaLiveState) needs { marrow.Ui, marrow.Net } {

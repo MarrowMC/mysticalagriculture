@@ -160,13 +160,10 @@ pub fn match_awakening(
 /// Matches a `ReprocessorRecipe`.
 pub fn match_reprocessor(cat: MaCatalog, rb: MaRecipeBook, input_hash: u64) -> Option<ReprocessorRecipe> {
     let .Some(idx) = cat_find_crop_by_seed(cat, input_hash) else { return .None }
-    if !cat.crops[idx].enabled { return .None }
-    let i: u64 = 0u64
-    while i < rb.reprocessor.len() {
-        if rb.reprocessor[i].input_hash == input_hash { return .Some(rb.reprocessor[i]) }
-        i += 1u64
-    }
-    .None
+    if !cat.crops[idx].enabled || idx >= rb.reprocessor.len() { return .None }
+    let recipe = rb.reprocessor[idx]
+    if recipe.input_hash != input_hash { return .None }
+    .Some(recipe)
 }
 
 

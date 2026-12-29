@@ -2,7 +2,7 @@ namespace mysticalagriculture
 
 priv const MAX_C2S_PER_TICK: u32 = 32u32
 
-priv fn hk_send_c2s(mut st: MaLiveState, pkt: MaC2s) needs { marrow.Net } {
+priv fn send_client_action(mut st: MaLiveState, pkt: MaC2s) needs { marrow.Net } {
     if st.has_local_server && st.client_pid != 0u32 {
         if st.pending_c2s.len() < 64u64 {
             st.pending_c2s.push(LocalAction { pid: st.client_pid, serial: st.client_menu.serial, pkt })
@@ -17,19 +17,19 @@ priv fn hk_send_c2s(mut st: MaLiveState, pkt: MaC2s) needs { marrow.Net } {
 }
 
 
-priv fn hk_send_config(st: MaLiveState, pid: u32) -> bool needs { marrow.Net } {
+priv fn send_config(st: MaLiveState, pid: u32) -> bool needs { marrow.Net } {
     let buf: [u8; 25] = [0u8; 25]
     buf[0u64] = S2C_CONFIG
     config_encode(st.cfg, mut buf[1u64..25u64]) && marrow.Net.send_player(pid, st.cat.chan_s2c, buf)
 }
 
-priv fn hk_handle_c2s(mut st: MaLiveState, sender_id: u32, pkt: MaC2s) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+priv fn handle_client_action(mut st: MaLiveState, sender_id: u32, pkt: MaC2s) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
     if sender_id == 0u32 { return }
     match pkt {
         .Close => { close_player_menu(mut st, sender_id) },
         .SaveConfig { cfg } => {
             if marrow.WorldRead.player_perm_level(sender_id) >= 2u8 {
-                hk_save_config(mut st, cfg)
+                persist_config(mut st, cfg)
             }
         },
         .AoeOffset { dh, dv } => {
@@ -62,7 +62,7 @@ priv fn hk_handle_c2s(mut st: MaLiveState, sender_id: u32, pkt: MaC2s) needs { m
 
 /// Server-bound network hook (`HOOK_NET_C2S`).
 pub fn on_net_c2s() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Net, marrow.Save } {
-    let .Some(lease) = hk_claim() else { return }
+    let .Some(lease) = claim_live_state() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     let ch: u64 = sl[0u64].cat.chan_c2s
@@ -71,13 +71,13 @@ pub fn on_net_c2s() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, ma
         sl[0u64].c2s_this_tick += 1u32
         if sender_id == 0u32 || plen == 0u32 || plen.to_u64() > 64u64 { continue }
         let .Some(pkt) = decode_client_action(sl[0u64], sender_id, sl[0u64].c2s_buf.view_of()[0u64..plen.to_u64()]) else { continue }
-        hk_handle_c2s(mut sl[0u64], sender_id, pkt)
+        handle_client_action(mut sl[0u64], sender_id, pkt)
     }
 }
 
 /// Client-bound network hook (`HOOK_NET_S2C`).
 pub fn on_net_s2c() needs { marrow.Core, marrow.Net, marrow.Ui } {
-    let .Some(lease) = hk_claim() else { return }
+    let .Some(lease) = claim_live_state() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     let ch: u64 = sl[0u64].cat.chan_s2c
@@ -115,7 +115,7 @@ pub fn on_net_s2c() needs { marrow.Core, marrow.Net, marrow.Ui } {
 /// Server command hook (`HOOK_COMMAND_EXEC`) for `/mysticalagriculture`.
 pub fn on_command_exec() needs { marrow.Core, marrow.Save, marrow.WorldWrite, marrow.Net } {
     let ev: marrow.CommandEvent = marrow.current_command_event()
-    let .Some(lease) = hk_claim() else { return }
+    let .Some(lease) = claim_live_state() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     let cfg: MaConfig = sl[0u64].cfg
@@ -123,9 +123,9 @@ pub fn on_command_exec() needs { marrow.Core, marrow.Save, marrow.WorldWrite, ma
     if !rep.matched { return }
     marrow.Core.cancel_event()
     if rep.reload || rep.changed {
-        if rep.reload { hk_update_config(mut sl[0u64], config_load()) }
-        else { hk_save_config(mut sl[0u64], cfg) }
-        sl[0u64].default_comps_dirty = !hk_apply_default_components(sl[0u64].cfg)
+        if rep.reload { apply_runtime_config(mut sl[0u64], config_load()) }
+        else { persist_config(mut sl[0u64], cfg) }
+        sl[0u64].default_comps_dirty = !apply_default_components(sl[0u64].cfg)
         sl[0u64].default_comps_next_tick = sl[0u64].server_tick + 20u64
     }
     if rep.open_config {
@@ -150,7 +150,7 @@ pub fn drain_local_actions(mut st: MaLiveState) needs { marrow.WorldRead, marrow
     while i < pending.len() {
         let action = pending[i]
         if current_menu_action(st, action.pid, action.serial, action.pkt) {
-            hk_handle_c2s(mut st, action.pid, action.pkt)
+            handle_client_action(mut st, action.pid, action.pkt)
         }
         i += 1u64
     }

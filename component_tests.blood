@@ -3,7 +3,7 @@ namespace mysticalagriculture
 test "simhost_mcp1_components_and_custom_crafting" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
     let cat: MaCatalog = MaCatalog.new()
 
     provide { marrow.SimHost(sim) } {
@@ -162,4 +162,38 @@ test "crystal tint, XP math, and upgrade multipliers" {
     assert upgrade_op_time(200i32, 6u8) == 1i32
     assert upgrade_fuel_usage(20i32, 6u8) == 1920i32
     assert upgrade_fuel_cap(80000i32, 6u8) == 560000i32
+}
+
+test "capsule deposits the previous level at one point and withdraws only its remaining balance" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    let cat = MaCatalog.new()
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let _ = marrow.WorldWrite.player_add_xp(1u32, 161i32)
+        let (level, _, _) = marrow.WorldRead.player_xp(1u32)
+        assert level == 10i32
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(cat.h_xp_capsule, 1u32, 0u32)))
+        let ev = marrow.event_context_empty()
+        ev.player_id = 1u32
+        ev.item_hash = cat.h_xp_capsule
+        ev.hook_id = 35u16
+        ev.face = 255u8
+        marrow.sim_set_event_context(sim, ev)
+        on_item_action()
+        let filled = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        assert read_xp_capsule(cat, filled.meta_id) == 25i32
+        let _ = marrow.WorldWrite.player_add_xp(1u32, 24i32)
+        ev.meta_id = filled.meta_id
+        ev.flags = EV_SNEAKING
+        marrow.sim_set_event_context(sim, ev)
+        on_item_action()
+        let empty = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        assert empty.item_hash == cat.h_xp_capsule
+        assert read_xp_capsule(cat, empty.meta_id) == 0i32
+        let (_, _, total) = marrow.WorldRead.player_xp(1u32)
+        assert total == 185i32
+    }
 }

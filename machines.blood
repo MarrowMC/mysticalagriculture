@@ -73,5 +73,10 @@ pub fn tick_machine(mut st: MaLiveState, ni: u64, mut batch: ProcessingTick) nee
     st.world.nodes[ni] = n
     hk_cache_node_metas(mut st, n)
     st.dirty = true
-    if st.server_tick % 20u64 == 0u64 { marrow.Save.mark_dirty() }
+    // Marrow tracks dirtiness per mod, not per block. Notify on the first
+    // change of the save tick, even if the world was already dirty.
+    if !batch.save_notified && st.server_tick % 20u64 == 0u64 {
+        marrow.Save.mark_dirty()
+        batch.save_notified = true
+    }
 }

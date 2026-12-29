@@ -344,7 +344,7 @@ test "powered tick spends freshly generated energy and stops without resetting a
     })
     provide { marrow.SimHost(sim) } {
         on_init()
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         defer marrow.state_release<MaStateAnchor>(move lease)
         let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         let n = MaNode.new(pos_key(0i32, 1i32, 64i32, 1i32), BE_FURNACE, 2u8)
@@ -376,7 +376,7 @@ test "harvester scans after the boundary and a starved extractor keeps only vali
     marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
     provide { marrow.SimHost(sim) } {
         on_init()
-        let .Some(lease) = hk_claim() else { assert false; return }
+        let .Some(lease) = claim_live_state() else { assert false; return }
         defer marrow.state_release<MaStateAnchor>(move lease)
         let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         let h = MaNode.new(pos_key(0i32, 5i32, 64i32, 5i32), BE_HARVESTER, 2u8)
@@ -454,7 +454,7 @@ test "PortBus sided item and energy I/O plus fuel burning and lava bucket remain
     n.slots[2u64] = stack_new(ma_hash("iron_essence"), 8u32, 0u32)
     assert node_port_extract_item(mut n, 0u8, 0u64, 0u32, 5u32, false) == 5u32
     assert n.slots[2u64].count == 3u32
-    assert node_comparator_level(cat, n) >= 1u8
+    assert node_comparator_level(cat, n) == 2u8
 }
 
 test "harvester scan covers exact 3x3 square in front of facing" {
@@ -470,4 +470,81 @@ test "harvester scan covers exact 3x3 square in front of facing" {
     }
     let wrap: PosKey = harvester_next_pos(p, 2u8, 1i32, mut si)
     assert wrap == first
+}
+
+priv fn take_save_notification(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> bool {
+    std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut host: marrow.SimState| -> bool {
+        let notified = host.save_dirty
+        host.save_dirty = false
+        notified
+    })
+}
+
+test "machines notify the host once per save tick without skipping any work" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let _ = take_save_notification(sim)
+        let idle = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_FURNACE, 2u8)
+        sl[0u64].world.nodes.push(idle)
+        let burner = MaNode.new(pos_key(0i32, 1i32, 64i32, 0i32), BE_FURNACE, 2u8)
+        burner.fuel_left = 200i32
+        sl[0u64].world.nodes.push(burner)
+        burner.pos.x = 2i32
+        sl[0u64].world.nodes.push(burner)
+        sl[0u64].server_tick = 19u64
+        tick_machine(mut sl[0u64], 1u64, mut ProcessingTick.new())
+        assert sl[0u64].dirty
+        assert !take_save_notification(sim)
+        sl[0u64].server_tick = 20u64
+        let batch = ProcessingTick.new()
+        tick_machine(mut sl[0u64], 0u64, mut batch)
+        assert !take_save_notification(sim)
+        tick_machine(mut sl[0u64], 1u64, mut batch)
+        assert take_save_notification(sim)
+        tick_machine(mut sl[0u64], 2u64, mut batch)
+        assert sl[0u64].world.nodes[1u64].energy == 80i32
+        assert sl[0u64].world.nodes[2u64].energy == 40i32
+        assert !take_save_notification(sim)
+        sl[0u64].server_tick = 40u64
+        tick_machine(mut sl[0u64], 2u64, mut ProcessingTick.new())
+        assert take_save_notification(sim)
+    }
+}
+
+test "a machine tick respects dimension, signed chunk boundaries and next-tick unloads" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, -1i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let positions = [pos_key(0i32, -1i32, 64i32, 0i32), pos_key(0i32, -16i32, 65i32, 15i32),
+            pos_key(1i32, -1i32, 64i32, 0i32), pos_key(0i32, 0i32, 64i32, 0i32), pos_key(0i32, -1i32, 64i32, 16i32)]
+        let i = 0u64
+        while i < positions.len() {
+            let node = MaNode.new(positions[i], BE_FURNACE, 2u8)
+            node.fuel_left = 120i32
+            sl[0u64].world.nodes.push(node)
+            i += 1u64
+        }
+        tick_loaded_nodes(mut sl[0u64])
+        assert sl[0u64].world.nodes[0u64].energy == 40i32
+        assert sl[0u64].world.nodes[1u64].energy == 40i32
+        assert sl[0u64].world.nodes[2u64].energy == 0i32
+        assert sl[0u64].world.nodes[3u64].energy == 0i32
+        assert sl[0u64].world.nodes[4u64].energy == 0i32
+        marrow.sim_set_chunk_loaded(sim, 0i32, -1i32, 0i32, false)
+        marrow.sim_set_chunk_loaded(sim, 1i32, -1i32, 0i32, true)
+        tick_loaded_nodes(mut sl[0u64])
+        assert sl[0u64].world.nodes[0u64].energy == 40i32
+        assert sl[0u64].world.nodes[1u64].energy == 40i32
+        assert sl[0u64].world.nodes[2u64].energy == 40i32
+    }
 }
