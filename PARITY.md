@@ -15,9 +15,9 @@
 ## Verification and open comparisons
 
 - The spawner matches Cucumber 9.0.7: `randInt(0, 49)` includes both endpoints. Index 49 gives offset (−3, +4), one column beyond the square, on 1 in 50 draws.
-- `marrow test`: 177/177 passed (including the 17 historical cases), no cached verdicts, skips or refusals. Blood lint and strict wiring passed; Marrow reported 10 English-name warnings for nine essence models and the unused guidebook model. All 593 item definitions have English names.
+- `marrow test`: 182/182 passed (including the 17 historical cases), no cached verdicts, skips or refusals. Blood lint and strict wiring passed; Marrow reported 10 English-name warnings for nine essence models and the unused guidebook model. All 593 item definitions have English names.
 - Release fuse and three fault profiles: 200 × 100 steps at 5%, 200 × 100 at 25%, 630 × 100 at 25%. No traps or violations; the last profile reaches 210/210 blocks. These checks do not compare two game clients.
-- Optimized build SHA-256: `4e234b523c133e4de7d4da8583b52fda9846dc896eaf129ccfb0c3285423dd67`. All four strict Minecraft 26.4.1 scenarios passed sequentially with the runtime required: working slice 511/511 including relaunch, ultrawide 87/87, full scenario 875/875 and world generation 84/84. The upstream arena cleanup split added two steps. These are 1,557 checks, not an exhaustive equivalence proof. On the previous build a concurrent run missed the furnace GUI; the cause is unconfirmed.
+- Optimized build SHA-256: `cc3bcf269e2f85bf291a580e8b835d271a00f0fd2e7cc95dc241ded05dd13965`. All four strict Minecraft 26.4.1 scenarios passed sequentially with the runtime required: working slice 511/511 including relaunch, ultrawide 87/87, full scenario 875/875 and world generation 84/84. The upstream arena cleanup split added two steps. These are 1,557 checks, not an exhaustive equivalence proof. On the previous build a concurrent run missed the furnace GUI; the cause is unconfirmed.
 - Compatibility: `save_codec_tests.blood`, `menu_tests.blood` and `config_tests.blood` pin the byte fingerprints from `5d2ce7b` for both MAS1 and MAPD versions, the component-bearing menu and config, plus literal click and close packets. The optimized server loaded a pre-refactor world and served both the old (`5d2ce7b`) and new clients simultaneously. Both saw the same three iron; the old client disconnected with five gold on its cursor and rejoined with exactly five. After retrieval the server reported the original inventories. This is a local offline-profile test, not public-server authentication testing.
 - Parity checkpoint dedicated loopback retest: English and Traditional Chinese clients saw the same 3 iron in one furnace while only the second held 5 gold. After disconnecting and rejoining, that player had exactly 5 gold; the first retrieved the 3 iron. Server inventory queries confirmed the totals, and both clients reported one active mod and zero traps.
 - Previous archive (`6586b266…`), dedicated loopback retest after restart: English and German clients opened the same furnace. Both saw the three iron A inserted; only B saw five gold on the cursor. B disconnected while carrying it, then rejoined with exactly five gold and could still see the three iron. After A retrieved the iron, server queries confirmed both original inventories. Both clients reported one active mod and zero traps.
@@ -116,6 +116,23 @@ A dedicated-server probe timed six batches of 256 simulated reprocessor insertio
 
 A separate SimHost comparison against the previous code checked exact amounts and final node state for 91,000 port cases (all 13 node kinds, seven face values, stack sizes, components and inventory states), including simulation without mutation. Across 20,800 click cases, cursor, inventory, machine state and click outcomes matched.
 
+### Altar and seed matching
+
+The altar checks exact essence requirements before reading material tags. This only rejects impossible rings; the first free matching pedestal still wins, including when the material tag also contains the essence. Crafting grids check the declared edges before corners. Both paths use the current item registry, reusing one typed tag reply within a match, never across ticks. Failed reads are not cached.
+
+Temporary probes ran the matchers on a dedicated 26.4.1 server with two clients and live tags, before/after/after/before against `2fb8fdd`. Each entry is **µs per batch of 32 calls**, 184 batches per scenario per version, not whole-server tick time. All corresponding batch counts and result IDs agreed. Plain stone and first-recipe augment checks cost slightly more; tag-heavy and invalid recipes benefited most.
+
+| Scenario | Median before | Median after | p95 before | p95 after |
+|---|---:|---:|---:|---:|
+| Stone seeds | 8.13 | 9.04 | 8.45 | 13.12 |
+| Diamond seeds | 2598.54 | 54.67 | 2749.88 | 73.50 |
+| Unknown material, valid essence | 10133.33 | 63.76 | 10181.65 | 75.50 |
+| Diamond with the wrong essence | 9904.37 | 14.61 | 9936.18 | 16.00 |
+| Absorption I augment | 1.23 | 1.66 | 1.46 | 1.84 |
+| Diamond seeds in a crafting grid | 566.59 | 44.26 | 569.55 | 47.19 |
+
+A separate SimHost comparison against the old matchers covered 3,072 infusion cases, 2,160 seed grids and 912 awakening cases. It checked every compiled recipe, rotated and incomplete rings, and all 24 vessel permutations with both sufficient and insufficient essence. All 6,144 results agreed, including vessel slot mappings.
+
 ## World generation comparison
 
 - On seed `0x6D6172726F77`, compare saved Nether blocks by **coordinate and material** (Soulstone or Soulium Ore). Reference: NeoForge 26.1.2.71, MA 9.0.12 and Cucumber 9.0.7. The reference client crashed in OpenAL on exit after confirming all dimensions were saved. Comparisons use the persisted region files, not a clean Java exit. The port targets Minecraft 26.4.1, not a byte-identical world save.
@@ -140,7 +157,7 @@ The files share the `mysticalagriculture` namespace. Start with the owner of a d
 | Container interaction | `menus.blood`, `menu_clicks.blood`, `inventory.blood`, `quick_move.blood` | Stage the cursor and node until slot writes succeed. `slots.blood` owns capacity and merging. Enchanter preview and collection must use the same plan. |
 | Saves and recovery | `persistence.blood`, `save_codec.blood`, `metadata.blood`, `drops.blood` | A corrupt blob blocks writes. Normal saves and shutdown can backfill missing components only from tables written during this session. |
 | Transport and display | `network.blood`, `client_actions.blood`, `menu_wire.blood`, `display_sync.blood` | The transport supplies the player. A session serial guards actions. Only public display slots go to other viewers. |
-| Growth, harvest or crafting | `growth.blood`, `cultivation.blood`, `watering.blood`, `area_harvest.blood`, `recipes.blood`, `crafting.blood` | Keep ordered seed grids distinct from unordered altar matching. `altars.blood` resolves remainders before consuming inputs. Optional outputs must exist. |
+| Growth, harvest or crafting | `growth.blood`, `cultivation.blood`, `watering.blood`, `area_harvest.blood`, `recipes.blood`, `altar_recipes.blood`, `crafting.blood` | Keep ordered seed grids distinct from unordered altar matching. `altars.blood` resolves remainders before consuming inputs. Optional outputs must exist. |
 | Player, gear or loot | `block_events.blood`, `item_actions.blood`, `player_effects.blood`, `augment_effects.blood`, `mob_drops.blood` | Server state owns drops and effects. Preserve the component formats in `components.blood`. |
 | Screens and settings | `client.blood`, `gui.blood`, `render.blood`, `tooltips.blood`, `config_runtime.blood` | Render snapshots, not authoritative inventory. Keep persisted keys and wire layout in `config.blood`. |
 
