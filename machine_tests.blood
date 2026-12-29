@@ -27,14 +27,14 @@ test "machine quick move routes recipe inputs, real fuel and upgrades with playe
         p[10u64] = stack_new(mc_hash("coal"), 3u32, 0u32)
         p[11u64] = stack_new(ma_hash("tertium_upgrade"), 1u32, 0u32)
         p[12u64] = stack_new(mc_hash("apple"), 5u32, 0u32)
-        let a: ClickOutcome = apply_node_click_machines(cat, rb, mut f, mut p, mut stack_empty(), VSLOT_PLAYER_BASE + 9i32, ACT_QUICK_MOVE, 0u8, mt_ctx(false))
+        let a: ClickOutcome = apply_machine_quick_move(cat, rb, mut f, mut p, VSLOT_PLAYER_BASE + 9i32, mt_ctx(false))
         assert a.changed && f.slots[0u64].item_hash == h_in && f.slots[0u64].count == 2u32 && stack_is_empty(p[9u64])
-        let b: ClickOutcome = apply_node_click_machines(cat, rb, mut f, mut p, mut stack_empty(), VSLOT_PLAYER_BASE + 10i32, ACT_QUICK_MOVE, 0u8, mt_ctx(true))
+        let b: ClickOutcome = apply_machine_quick_move(cat, rb, mut f, mut p, VSLOT_PLAYER_BASE + 10i32, mt_ctx(true))
         assert b.changed && f.slots[1u64].item_hash == mc_hash("coal") && f.slots[1u64].count == 3u32 && stack_is_empty(p[10u64])
-        let c: ClickOutcome = apply_node_click_machines(cat, rb, mut f, mut p, mut stack_empty(), VSLOT_PLAYER_BASE + 11i32, ACT_QUICK_MOVE, 0u8, mt_ctx(false))
+        let c: ClickOutcome = apply_machine_quick_move(cat, rb, mut f, mut p, VSLOT_PLAYER_BASE + 11i32, mt_ctx(false))
         assert c.changed && f.upgrade.item_hash == ma_hash("tertium_upgrade") && stack_is_empty(p[11u64])
         // Negative: an apple is not a smeltable input, so it goes to the hotbar instead.
-        let d: ClickOutcome = apply_node_click_machines(cat, rb, mut f, mut p, mut stack_empty(), VSLOT_PLAYER_BASE + 12i32, ACT_QUICK_MOVE, 0u8, mt_ctx(false))
+        let d: ClickOutcome = apply_machine_quick_move(cat, rb, mut f, mut p, VSLOT_PLAYER_BASE + 12i32, mt_ctx(false))
         assert d.changed && f.slots[0u64].item_hash == h_in && f.slots[2u64].item_hash != mc_hash("apple")
         assert p[0u64].item_hash == mc_hash("apple") && p[0u64].count == 5u32 && stack_is_empty(p[12u64])
 
@@ -43,9 +43,9 @@ test "machine quick move routes recipe inputs, real fuel and upgrades with playe
         let rp: [MaStack; 36] = [stack_empty(); 36]
         rp[9u64] = stack_new(ma_hash("iron_seeds"), 2u32, 0u32)
         rp[10u64] = stack_new(mc_hash("apple"), 1u32, 0u32)
-        let e: ClickOutcome = apply_node_click_machines(cat, rb, mut r, mut rp, mut stack_empty(), VSLOT_PLAYER_BASE + 9i32, ACT_QUICK_MOVE, 0u8, mt_ctx(false))
+        let e: ClickOutcome = apply_machine_quick_move(cat, rb, mut r, mut rp, VSLOT_PLAYER_BASE + 9i32, mt_ctx(false))
         assert e.changed && r.slots[0u64].item_hash == ma_hash("iron_seeds") && stack_is_empty(rp[9u64])
-        let g: ClickOutcome = apply_node_click_machines(cat, rb, mut r, mut rp, mut stack_empty(), VSLOT_PLAYER_BASE + 10i32, ACT_QUICK_MOVE, 0u8, mt_ctx(false))
+        let g: ClickOutcome = apply_machine_quick_move(cat, rb, mut r, mut rp, VSLOT_PLAYER_BASE + 10i32, mt_ctx(false))
         assert g.changed && stack_is_empty(r.slots[0u64]) == false && r.slots[0u64].item_hash == ma_hash("iron_seeds")
         assert rp[0u64].item_hash == mc_hash("apple") && stack_is_empty(rp[10u64])
 
@@ -54,9 +54,9 @@ test "machine quick move routes recipe inputs, real fuel and upgrades with playe
         let sp: [MaStack; 36] = [stack_empty(); 36]
         sp[9u64] = stack_new(ma_hash("cow_essence"), 12u32, 0u32)
         sp[10u64] = stack_new(mc_hash("apple"), 2u32, 0u32)
-        let h: ClickOutcome = apply_node_click_machines(cat, rb, mut s, mut sp, mut stack_empty(), VSLOT_PLAYER_BASE + 9i32, ACT_QUICK_MOVE, 0u8, mt_ctx(false))
+        let h: ClickOutcome = apply_machine_quick_move(cat, rb, mut s, mut sp, VSLOT_PLAYER_BASE + 9i32, mt_ctx(false))
         assert h.changed && s.slots[0u64].item_hash == ma_hash("cow_essence") && stack_is_empty(sp[9u64])
-        let i: ClickOutcome = apply_node_click_machines(cat, rb, mut s, mut sp, mut stack_empty(), VSLOT_PLAYER_BASE + 10i32, ACT_QUICK_MOVE, 0u8, mt_ctx(false))
+        let i: ClickOutcome = apply_machine_quick_move(cat, rb, mut s, mut sp, VSLOT_PLAYER_BASE + 10i32, mt_ctx(false))
         assert i.changed && s.slots[0u64].item_hash == ma_hash("cow_essence") && sp[0u64].item_hash == mc_hash("apple")
         // Negative: a valid recipe input must not be routed into the fuel slot (slot 1).
         assert stack_is_empty(s.slots[1u64])
@@ -67,11 +67,11 @@ test "machine quick move routes recipe inputs, real fuel and upgrades with playe
         ep[9u64] = stack_new(cat.h_soul_jar, 1u32, 0u32)
         ep[10u64] = stack_new(mc_hash("arrow"), 3u32, 0u32)
         ep[8u64] = stack_new(mc_hash("apple"), 1u32, 0u32)
-        let j: ClickOutcome = apply_node_click_machines(cat, rb, mut se, mut ep, mut stack_empty(), VSLOT_PLAYER_BASE + 9i32, ACT_QUICK_MOVE, 0u8, mt_ctx(false))
+        let j: ClickOutcome = apply_machine_quick_move(cat, rb, mut se, mut ep, VSLOT_PLAYER_BASE + 9i32, mt_ctx(false))
         assert j.changed && se.slots[2u64].item_hash == cat.h_soul_jar && stack_is_empty(ep[9u64])
-        let k: ClickOutcome = apply_node_click_machines(cat, rb, mut se, mut ep, mut stack_empty(), VSLOT_PLAYER_BASE + 10i32, ACT_QUICK_MOVE, 0u8, mt_ctx(false))
+        let k: ClickOutcome = apply_machine_quick_move(cat, rb, mut se, mut ep, VSLOT_PLAYER_BASE + 10i32, mt_ctx(false))
         assert k.changed && se.slots[0u64].item_hash == mc_hash("arrow") && stack_is_empty(ep[10u64])
-        let l: ClickOutcome = apply_node_click_machines(cat, rb, mut se, mut ep, mut stack_empty(), VSLOT_PLAYER_BASE + 8i32, ACT_QUICK_MOVE, 0u8, mt_ctx(false))
+        let l: ClickOutcome = apply_machine_quick_move(cat, rb, mut se, mut ep, VSLOT_PLAYER_BASE + 8i32, mt_ctx(false))
         assert l.changed && ep[9u64].item_hash == mc_hash("apple") && stack_is_empty(ep[8u64])
 
         // Ore Infuser: iron essence -> input slot 0, coal -> real fuel slot 2, apple -> hotbar.
@@ -80,11 +80,11 @@ test "machine quick move routes recipe inputs, real fuel and upgrades with playe
         op[9u64] = stack_new(ma_hash("iron_essence"), 1u32, 0u32)
         op[10u64] = stack_new(mc_hash("coal"), 2u32, 0u32)
         op[11u64] = stack_new(mc_hash("apple"), 4u32, 0u32)
-        let m: ClickOutcome = apply_node_click_machines(cat, rb, mut o, mut op, mut stack_empty(), VSLOT_PLAYER_BASE + 9i32, ACT_QUICK_MOVE, 0u8, mt_ctx(false))
+        let m: ClickOutcome = apply_machine_quick_move(cat, rb, mut o, mut op, VSLOT_PLAYER_BASE + 9i32, mt_ctx(false))
         assert m.changed && o.slots[0u64].item_hash == ma_hash("iron_essence") && stack_is_empty(op[9u64])
-        let n1: ClickOutcome = apply_node_click_machines(cat, rb, mut o, mut op, mut stack_empty(), VSLOT_PLAYER_BASE + 10i32, ACT_QUICK_MOVE, 0u8, mt_ctx(true))
+        let n1: ClickOutcome = apply_machine_quick_move(cat, rb, mut o, mut op, VSLOT_PLAYER_BASE + 10i32, mt_ctx(true))
         assert n1.changed && o.slots[2u64].item_hash == mc_hash("coal") && o.slots[2u64].count == 2u32 && stack_is_empty(op[10u64])
-        let n2: ClickOutcome = apply_node_click_machines(cat, rb, mut o, mut op, mut stack_empty(), VSLOT_PLAYER_BASE + 11i32, ACT_QUICK_MOVE, 0u8, mt_ctx(false))
+        let n2: ClickOutcome = apply_machine_quick_move(cat, rb, mut o, mut op, VSLOT_PLAYER_BASE + 11i32, mt_ctx(false))
         assert n2.changed && o.slots[0u64].item_hash == ma_hash("iron_essence") && o.slots[1u64].item_hash != mc_hash("apple")
         assert op[0u64].item_hash == mc_hash("apple") && o.slots[3u64].item_hash != mc_hash("apple")
 
@@ -93,9 +93,9 @@ test "machine quick move routes recipe inputs, real fuel and upgrades with playe
         let hp: [MaStack; 36] = [stack_empty(); 36]
         hp[9u64] = stack_new(mc_hash("coal"), 2u32, 0u32)
         hp[10u64] = stack_new(mc_hash("apple"), 1u32, 0u32)
-        let q: ClickOutcome = apply_node_click_machines(cat, rb, mut hv, mut hp, mut stack_empty(), VSLOT_PLAYER_BASE + 9i32, ACT_QUICK_MOVE, 0u8, mt_ctx(true))
+        let q: ClickOutcome = apply_machine_quick_move(cat, rb, mut hv, mut hp, VSLOT_PLAYER_BASE + 9i32, mt_ctx(true))
         assert q.changed && hv.slots[0u64].item_hash == mc_hash("coal") && stack_is_empty(hp[9u64])
-        let t: ClickOutcome = apply_node_click_machines(cat, rb, mut hv, mut hp, mut stack_empty(), VSLOT_PLAYER_BASE + 10i32, ACT_QUICK_MOVE, 0u8, mt_ctx(false))
+        let t: ClickOutcome = apply_machine_quick_move(cat, rb, mut hv, mut hp, VSLOT_PLAYER_BASE + 10i32, mt_ctx(false))
         assert t.changed && hp[0u64].item_hash == mc_hash("apple") && stack_is_empty(hp[10u64])
     }
 }
@@ -115,7 +115,7 @@ test "player inventory fallback keeps all 27 main slots eligible and aborts when
             p[i] = stack_new(mc_hash("stone"), 64u32, 0u32)
             i += 1u64
         }
-        let a: ClickOutcome = apply_node_click_machines(cat, rb, mut f, mut p, mut stack_empty(), VSLOT_PLAYER_BASE, ACT_QUICK_MOVE, 0u8, mt_ctx(false))
+        let a: ClickOutcome = apply_machine_quick_move(cat, rb, mut f, mut p, VSLOT_PLAYER_BASE, mt_ctx(false))
         assert a.changed && p[35u64].item_hash == mc_hash("apple") && stack_is_empty(p[0u64])
         // Negative: with all 27 main slots occupied by other items, nothing moves and nothing is lost.
         let p2: [MaStack; 36] = [stack_empty(); 36]
@@ -125,13 +125,13 @@ test "player inventory fallback keeps all 27 main slots eligible and aborts when
             p2[j] = stack_new(mc_hash("dirt"), 64u32, 0u32)
             j += 1u64
         }
-        let b: ClickOutcome = apply_node_click_machines(cat, rb, mut f, mut p2, mut stack_empty(), VSLOT_PLAYER_BASE, ACT_QUICK_MOVE, 0u8, mt_ctx(false))
+        let b: ClickOutcome = apply_machine_quick_move(cat, rb, mut f, mut p2, VSLOT_PLAYER_BASE, mt_ctx(false))
         assert !b.changed && p2[0u64].item_hash == mc_hash("apple") && p2[0u64].count == 1u32
         // Negative: a full target does not move an upgrade out of the upgrade slot.
         let p3: [MaStack; 36] = [stack_empty(); 36]
         p3[9u64] = stack_new(ma_hash("inferium_upgrade"), 1u32, 0u32)
         f.upgrade = stack_new(ma_hash("tertium_upgrade"), 1u32, 0u32)
-        let c: ClickOutcome = apply_node_click_machines(cat, rb, mut f, mut p3, mut stack_empty(), VSLOT_PLAYER_BASE + 9i32, ACT_QUICK_MOVE, 0u8, mt_ctx(false))
+        let c: ClickOutcome = apply_machine_quick_move(cat, rb, mut f, mut p3, VSLOT_PLAYER_BASE + 9i32, mt_ctx(false))
         assert !c.changed && p3[9u64].item_hash == ma_hash("inferium_upgrade") && f.upgrade.item_hash == ma_hash("tertium_upgrade")
     }
 }

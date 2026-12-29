@@ -239,25 +239,3 @@ pub fn apply_machine_quick_move(
     }
     qm_noop()
 }
-
-/// Drop-in replacement for `apply_node_click` call sites that have the recipe book: powered
-/// machine player-slot quick-moves use recipe-aware container routing; all other clicks
-/// delegate unchanged to `apply_node_click`.
-pub fn apply_node_click_machines(
-    cat: MaCatalog,
-    rb: MaRecipeBook,
-    mut n: MaNode,
-    mut pinv: [MaStack; 36],
-    mut carried: MaStack,
-    vslot: i32,
-    act: u8,
-    arg: u8,
-    ctx: ClickContext,
-) -> ClickOutcome needs { marrow.WorldRead, marrow.Data } {
-    if act == ACT_QUICK_MOVE && be_is_powered(n.kind)
-        && vslot >= VSLOT_PLAYER_BASE && vslot < VSLOT_PLAYER_BASE + 36i32
-    {
-        return apply_machine_quick_move(cat, rb, mut n, mut pinv, vslot, ctx)
-    }
-    apply_node_click(cat, mut n, mut pinv, mut carried, vslot, act, arg, ctx)
-}

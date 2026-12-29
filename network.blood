@@ -69,22 +69,7 @@ priv fn hk_handle_c2s(mut st: MaLiveState, sender_id: u32, pkt: MaC2s) needs { m
             }
         },
         .Click { screen_id, vslot, act, arg } => {
-            let .Some(mi) = menu_index(st.menus.view_of(), sender_id) else { return }
-            if st.menus[mi].screen != screen_id { return }
-            let .Some(ni) = menu_node(st, mi) else {
-                close_player_menu(mut st, sender_id)
-                return
-            }
-            let (_, creative) = hk_player_alive_creative(sender_id)
-            if !st.unmirrored_meta.is_empty() {
-                if hk_flush_unmirrored_meta(mut st) { marrow.Save.mark_dirty() }
-                if hk_node_has_unmirrored(st, st.world.nodes[ni]) || hk_meta_is_unmirrored(st, st.menus[mi].carried.meta_id) {
-                    return
-                }
-            }
-            let menu = st.menus[mi]
-            hk_click_menu(mut st, mut menu, ni, vslot, act, arg, creative)
-            st.menus[mi] = menu
+            handle_menu_click(mut st, sender_id, screen_id, MenuClick { vslot, act, arg })
         },
     }
 }

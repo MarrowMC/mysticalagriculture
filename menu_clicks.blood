@@ -30,82 +30,90 @@ priv fn hk_sync_tinkering_after_click(cat: MaCatalog, mut n: MaNode, tflag: u8) 
     true
 }
 
-priv fn hk_click_menu(mut st: MaLiveState, mut menu: ServerMenu, ni: u64, vslot: i32, act: u8, arg: u8, creative: bool) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
-    let pos = menu.pos
-    menu_sync_inventory(mut menu, st.server_tick, false)
-    let before: [MaStack; 36] = menu.pinv
-    let n: MaNode = st.world.nodes[ni]
-
-    // Special atomic Enchanter output take
-    if vslot == VSLOT_ENCH_OUT && n.kind == BE_ENCHANTER {
-        if act != ACT_PICKUP_ALL && act != ACT_PICKUP_HALF && act != ACT_QUICK_MOVE { return }
-        let .Some((ri, lvl, swapped, _)) = match_enchanter(st.cat, st.rb, n.slots[0u64], n.slots[1u64], n.slots[2u64]) else { return }
-        let out: MaStack = build_enchanter_output(st.cat, st.rb, n.slots[2u64], ri, lvl)
-        if stack_is_empty(out) { return }
-        let accepted: bool = false
-        if act == ACT_QUICK_MOVE {
-            let left: MaStack = pinv_insert(st.cat, mut menu.pinv, out, 1u32)
-            if stack_is_empty(left) { accepted = true }
-        } else if stack_is_empty(menu.carried) {
-            menu.carried = out
-            accepted = true
-        }
-        if accepted {
-            if act == ACT_QUICK_MOVE && !menu_flush_inventory(mut menu, st.server_tick, before) {
-                return
-            }
-            let c0: u32 = st.rb.enchanter[ri].cnt0 * lvl.to_u32()
-            let c1: u32 = st.rb.enchanter[ri].cnt1 * lvl.to_u32()
-            let d0: u32 = if swapped { c1 } else { c0 }
-            let d1: u32 = if swapped { c0 } else { c1 }
-            if d0 > 0u32 && n.slots[0u64].count >= d0 {
-                n.slots[0u64] = stack_new(n.slots[0u64].item_hash, n.slots[0u64].count - d0, n.slots[0u64].meta_id)
-            }
-            if d1 > 0u32 && n.slots[1u64].count >= d1 {
-                n.slots[1u64] = stack_new(n.slots[1u64].item_hash, n.slots[1u64].count - d1, n.slots[1u64].meta_id)
-            }
-            n.slots[2u64] = stack_empty()
-            st.world.nodes[ni] = n
-            if !stack_is_empty(menu.carried) { hk_cache_meta(mut st, menu.carried.meta_id) }
-            st.dirty = true
-            marrow.Save.mark_dirty()
-            menu_refresh_preview(st, mut menu, n)
-            marrow.WorldWrite.play_sound(mc_hash("block.enchantment_table.use"), 0u64, pos.dim, marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }, 1.0f32, 1.0f32, 0u16)
-        }
+/// The network supplies identity and intent, never inventory contents. Recheck
+/// reach and component readiness before taking the session's working copy.
+pub fn handle_menu_click(mut st: MaLiveState, pid: u32, screen: u16, click: MenuClick) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let .Some(mi) = menu_index(st.menus.view_of(), pid) else { return }
+    if st.menus[mi].screen != screen { return }
+    let .Some(ni) = menu_node(st, mi) else {
+        close_player_menu(mut st, pid)
         return
     }
-
-    let src_s: MaStack = if vslot >= 0i32 && vslot.to_u64() < be_slot_count(n.kind) {
-        if act == ACT_HOTBAR_SWAP && arg <= 8u8 { menu.pinv[arg.to_u64()] } else { n.slots[vslot.to_u64()] }
-    } else if vslot >= VSLOT_PLAYER_BASE && vslot < VSLOT_PLAYER_BASE + 36i32 {
-        menu.pinv[(vslot - VSLOT_PLAYER_BASE).to_u64()]
-    } else {
-        stack_empty()
+    let (_, creative) = hk_player_alive_creative(pid)
+    if !st.unmirrored_meta.is_empty() {
+        if hk_flush_unmirrored_meta(mut st) { marrow.Save.mark_dirty() }
+        if hk_node_has_unmirrored(st, st.world.nodes[ni]) || hk_meta_is_unmirrored(st, st.menus[mi].carried.meta_id) { return }
     }
-    let c_fuel: bool = lookup_fuel(pos.dim, menu.carried.item_hash, menu.carried.meta_id).0 > 0i32
-    let s_fuel: bool = lookup_fuel(pos.dim, src_s.item_hash, src_s.meta_id).0 > 0i32
-    let c_max: u32 = item_max_stack_live(st.cat, menu.carried.item_hash, menu.carried.meta_id)
-    let s_max: u32 = item_max_stack_live(st.cat, src_s.item_hash, src_s.meta_id)
-    let carried: MaStack = menu.carried
-    let ctx = ClickContext { carried_is_fuel: c_fuel, src_is_fuel: s_fuel, carried_max: c_max, src_max: s_max, creative }
-    let out: ClickOutcome = apply_node_click_machines(st.cat, st.rb, mut n, mut menu.pinv, mut carried, vslot, act, arg, ctx)
-    if out.changed {
-        if out.tink_slot_changed != 0u8 {
-            if !hk_sync_tinkering_after_click(st.cat, mut n, out.tink_slot_changed) {
-                menu.pinv = before
-                return
-            }
+    let menu = st.menus[mi]
+    menu_sync_inventory(mut menu, st.server_tick, false)
+    transact_click(mut st, mut menu, ni, click, creative)
+    // Even a rejected action can refresh the mirror or install rollback guards.
+    st.menus[mi] = menu
+}
+
+priv fn click_context(cat: MaCatalog, menu: ServerMenu, n: MaNode, click: MenuClick, creative: bool) -> ClickContext needs { marrow.WorldRead } {
+    let slot = click.vslot
+    let source = if slot >= 0i32 && slot.to_u64() < be_slot_count(n.kind) {
+        if click.act == ACT_HOTBAR_SWAP && click.arg <= 8u8 { menu.pinv[click.arg.to_u64()] } else { n.slots[slot.to_u64()] }
+    } else if slot >= VSLOT_PLAYER_BASE && slot < VSLOT_PLAYER_BASE + 36i32 {
+        menu.pinv[(slot - VSLOT_PLAYER_BASE).to_u64()]
+    } else { stack_empty() }
+    let cursor = menu.carried
+    ClickContext {
+        carried_is_fuel: lookup_fuel(menu.pos.dim, cursor.item_hash, cursor.meta_id).0 > 0i32,
+        src_is_fuel: lookup_fuel(menu.pos.dim, source.item_hash, source.meta_id).0 > 0i32,
+        carried_max: item_max_stack_live(cat, cursor.item_hash, cursor.meta_id),
+        src_max: item_max_stack_live(cat, source.item_hash, source.meta_id),
+        creative,
+    }
+}
+
+priv fn transact_click(mut st: MaLiveState, mut menu: ServerMenu, ni: u64, click: MenuClick, creative: bool) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let before = menu.pinv
+    let node = st.world.nodes[ni]
+    let cursor = menu.carried
+    let enchanting = click.vslot == VSLOT_ENCH_OUT && node.kind == BE_ENCHANTER
+    let dropped = stack_empty()
+    if enchanting {
+        if click.act != ACT_PICKUP_ALL && click.act != ACT_PICKUP_HALF && click.act != ACT_QUICK_MOVE { return }
+        let .Some(plan) = plan_enchantment(st.cat, st.rb, node) else { return }
+        if click.act == ACT_QUICK_MOVE {
+            let remaining = pinv_insert(st.cat, mut menu.pinv, plan.output, 1u32)
+            if !stack_is_empty(remaining) { menu.pinv = before; return }
+        } else {
+            if !stack_is_empty(cursor) { return }
+            cursor = plan.output
         }
-        if !menu_flush_inventory(mut menu, st.server_tick, before) {
+        consume_enchantment(mut node, plan)
+    } else {
+        let ctx = click_context(st.cat, menu, node, click, creative)
+        let outcome = if click.act == ACT_QUICK_MOVE && be_is_powered(node.kind)
+            && click.vslot >= VSLOT_PLAYER_BASE && click.vslot < VSLOT_PLAYER_BASE + 36i32 {
+            apply_machine_quick_move(st.cat, st.rb, mut node, mut menu.pinv, click.vslot, ctx)
+        } else {
+            apply_node_click(st.cat, mut node, mut menu.pinv, mut cursor, click, ctx)
+        }
+        if !outcome.changed { return }
+        if !hk_sync_tinkering_after_click(st.cat, mut node, outcome.tink_slot_changed) {
+            menu.pinv = before
             return
         }
-        menu.carried = carried
-        st.world.nodes[ni] = n
-        hk_cache_node_metas(mut st, n)
-        if !stack_is_empty(carried) { hk_cache_meta(mut st, carried.meta_id) }
-        st.dirty = true
-        marrow.Save.mark_dirty()
-        if !stack_is_empty(out.dropped) { hk_drop_or_queue(mut st, pos, out.dropped) }
-        if n.kind == BE_ENCHANTER { menu_refresh_preview(st, mut menu, n) }
+        dropped = outcome.dropped
+    }
+
+    // No world, cursor, drop or sound is published until player writes succeed.
+    if !menu_flush_inventory(mut menu, st.server_tick, before) { return }
+    menu.carried = cursor
+    st.world.nodes[ni] = node
+    if !enchanting { hk_cache_node_metas(mut st, node) }
+    if !stack_is_empty(cursor) { hk_cache_meta(mut st, cursor.meta_id) }
+    st.dirty = true
+    marrow.Save.mark_dirty()
+    if !stack_is_empty(dropped) { hk_drop_or_queue(mut st, menu.pos, dropped) }
+    if node.kind == BE_ENCHANTER { menu_refresh_preview(st, mut menu, node) }
+    if enchanting {
+        let pos = menu.pos
+        let center = marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }
+        marrow.WorldWrite.play_sound(mc_hash("block.enchantment_table.use"), 0u64, pos.dim, center, 1.0f32, 1.0f32, 0u16)
     }
 }

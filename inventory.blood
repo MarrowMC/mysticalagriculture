@@ -183,6 +183,23 @@ priv fn click_single_slot(
     (false, none)
 }
 
+/// One inventory intent shared by the GUI and the server-side slot solver.
+@derive(Copy, Eq)
+pub struct MenuClick {
+    /// Clicked virtual slot index (`-1` when none).
+    pub vslot: i32
+    /// `ACT_*` code.
+    pub act: u8
+    /// Action argument (hotbar slot or drop-all).
+    pub arg: u8
+}
+
+/// Returns an empty `MenuClick`.
+@budget(max_heap_allocs: 0)
+pub fn MenuClick.none() -> MenuClick {
+    MenuClick { vslot: -1i32, act: ACT_NONE, arg: 0u8 }
+}
+
 /// Live stack limits and fuel properties for the two sides of a click.
 @derive(Copy)
 pub struct ClickContext {
@@ -208,11 +225,12 @@ pub fn apply_node_click(
     mut n: MaNode,
     mut pinv: [MaStack; 36],
     mut carried: MaStack,
-    vslot: i32,
-    act: u8,
-    arg: u8,
+    click: MenuClick,
     ctx: ClickContext,
 ) -> ClickOutcome {
+    let vslot = click.vslot
+    let act = click.act
+    let arg = click.arg
     let carried_is_fuel = ctx.carried_is_fuel
     let src_is_fuel = ctx.src_is_fuel
     let carried_max = ctx.carried_max

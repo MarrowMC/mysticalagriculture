@@ -2250,3 +2250,39 @@ test "only a different serial can reopen a closing client menu" {
         assert sl[0u64].menu_phase == .WaitingForHost && client_menu_interactive(sl[0u64])
     }
 }
+
+test "enchanter preview with reversed ingredients charges only a successful take" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let .Some(lease) = hk_claim() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let pos = pos_key(0i32, 1i32, 64i32, 0i32)
+        let n = MaNode.new(pos, BE_ENCHANTER, 2u8)
+        n.slots[0u64] = stack_new(ma_hash("experience_essence"), 130u32, 0u32)
+        n.slots[1u64] = stack_new(mc_hash("spider_eye"), 25u32, 0u32)
+        n.slots[2u64] = stack_new(mc_hash("book"), 1u32, 0u32)
+        sl[0u64].world.nodes.push(n)
+        let menu = ServerMenu.new(1u32, SCREEN_ENCHANTER, pos, 1u32)
+        menu_refresh_preview(sl[0u64], mut menu, n)
+        let preview = menu.preview
+        assert preview.item_hash == mc_hash("enchanted_book") && preview.count == 1u32
+        let occupied = stack_new(mc_hash("coal"), 3u32, 0u32)
+        menu.carried = occupied
+        sl[0u64].menus.push(menu)
+        let click = MaC2s.Click { screen_id: SCREEN_ENCHANTER, vslot: VSLOT_ENCH_OUT, act: ACT_PICKUP_ALL, arg: 0u8 }
+        hk_handle_c2s(mut sl[0u64], 1u32, click)
+        assert sl[0u64].world.nodes[0u64] == n && sl[0u64].menus[0u64].carried == occupied
+        sl[0u64].menus[0u64].carried = stack_empty()
+        hk_handle_c2s(mut sl[0u64], 1u32, click)
+        let after = sl[0u64].world.nodes[0u64]
+        assert after.slots[0u64].count == 2u32 && after.slots[1u64].count == 1u32
+        assert stack_is_empty(after.slots[2u64]) && stack_is_empty(sl[0u64].menus[0u64].preview)
+        assert sl[0u64].menus[0u64].carried == preview
+    }
+}

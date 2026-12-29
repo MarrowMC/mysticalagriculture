@@ -5,23 +5,6 @@ namespace mysticalagriculture
 // snapping, tactile 9-slice stone bevels, recessed inset wells, zero bundled
 // vanilla-derived GUI PNG sheets).
 
-/// Action emitted by one rendered container GUI frame.
-@derive(Copy, Eq)
-pub struct GuiAction {
-    /// Clicked virtual slot index (`-1` when none).
-    pub vslot: i32
-    /// `ACT_*` code.
-    pub act: u8
-    /// Action argument (hotbar slot or drop-all).
-    pub arg: u8
-}
-
-/// Returns an empty `GuiAction`.
-@budget(max_heap_allocs: 0)
-pub fn GuiAction.none() -> GuiAction {
-    GuiAction { vslot: -1i32, act: ACT_NONE, arg: 0u8 }
-}
-
 /// Session-only state for the native configuration screen.
 @derive(Copy, Eq)
 pub struct ConfigScreenUi {
@@ -99,14 +82,14 @@ priv fn g_slot(
     y: f32,
     mx: f32,
     my: f32,
-    mut act: GuiAction,
+    mut act: MenuClick,
     mut hovered: MaStack,
 ) needs { marrow.Ui } {
     let r: marrow.Rect = marrow.rect(std.f32.floor(x), std.f32.floor(y), 18.0f32, 18.0f32)
     let sa: marrow.SlotAction = kit_vanilla.mc_slot_sdk(th, id, stack_to_item_view(s), 0u8, r)
     let (code, arg) = encode_slot_action(sa)
     if code != ACT_NONE && act.act == ACT_NONE {
-        act = GuiAction { vslot, act: code, arg }
+        act = MenuClick { vslot, act: code, arg }
     }
     if !stack_is_empty(s) && g_in_rect(mx, my, r.x, r.y, r.w, r.h) {
         hovered = s
@@ -120,7 +103,7 @@ priv fn g_draw_player_inv(
     pinv: [MaStack; 36],
     mx: f32,
     my: f32,
-    mut act: GuiAction,
+    mut act: MenuClick,
     mut hovered: MaStack,
 ) needs { marrow.Ui, marrow.Assets } {
     let inv_lbl: str = ma_lang("", "container.inventory", "Inventory")
@@ -196,7 +179,7 @@ pub fn render_node_screen(
     carried: MaStack,
     mx: f32,
     my: f32,
-) -> GuiAction needs { marrow.Ui, marrow.WorldRead, marrow.Assets } {
+) -> MenuClick needs { marrow.Ui, marrow.WorldRead, marrow.Assets } {
     let (vw, vh) = marrow.Ui.viewport()
     let pw: f32 = 176.0f32
     let ph: f32 = if n.kind == BE_TINKERING_TABLE { 197.0f32 } else if n.kind == BE_ENCHANTER { 177.0f32 } else { 194.0f32 }
@@ -214,7 +197,7 @@ pub fn render_node_screen(
     let title_w = menu_width(title)
     menu_label(th, "ma_title", title, lx + std.f32.floor((pw - title_w) * 0.5f32), ty + 6.0f32)
 
-    let act: GuiAction = GuiAction.none()
+    let act: MenuClick = MenuClick.none()
     let hovered: MaStack = stack_empty()
     let energy_tip: bool = false
     let upg_empty_tip: bool = false

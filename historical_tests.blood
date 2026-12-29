@@ -109,13 +109,12 @@ priv fn history_infuser_input(item: u64) -> u32 {
     let n = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_ORE_INFUSER, 2u8)
     let inv: [MaStack; 36] = [stack_empty(); 36]
     inv[0u64] = stack_new(item, 1u32, 0u32)
-    let cursor = stack_empty()
     let ctx = ClickContext { carried_is_fuel: false, src_is_fuel: false, carried_max: 64u32, src_max: 64u32, creative: false }
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
     let rb = build_recipe_book(cat.crops.view_of())
     provide { marrow.SimHost(sim) } {
-        let _ = apply_node_click_machines(cat, rb, mut n, mut inv, mut cursor, 200i32, ACT_QUICK_MOVE, 0u8, ctx)
+        let _ = apply_machine_quick_move(cat, rb, mut n, mut inv, 200i32, ctx)
     }
     n.slots[0u64].count + n.slots[1u64].count
 }

@@ -139,3 +139,36 @@ pub fn build_enchanter_output(cat: MaCatalog, rb: MaRecipeBook, target: MaStack,
     if mid == META_ID_INVALID { return stack_empty() }
     stack_new(target.item_hash, 1u32, mid)
 }
+
+/// Preview and collection must use the same match, including swapped costs.
+@derive(Copy)
+pub struct EnchantmentPlan {
+    pub output: MaStack
+    pub first: u32
+    pub second: u32
+}
+
+pub fn plan_enchantment(cat: MaCatalog, rb: MaRecipeBook, n: MaNode) -> Option<EnchantmentPlan> needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    if n.kind != BE_ENCHANTER { return .None }
+    let target = n.slots[2u64]
+    let .Some((index, level, swapped, _)) = match_enchanter(cat, rb, n.slots[0u64], n.slots[1u64], target) else { return .None }
+    let output = build_enchanter_output(cat, rb, target, index, level)
+    if stack_is_empty(output) { return .None }
+    let a = rb.enchanter[index].cnt0 * level.to_u32()
+    let b = rb.enchanter[index].cnt1 * level.to_u32()
+    let first = if swapped { b } else { a }
+    let second = if swapped { a } else { b }
+    .Some(EnchantmentPlan { output, first, second })
+}
+
+pub fn consume_enchantment(mut n: MaNode, plan: EnchantmentPlan) {
+    let a = n.slots[0u64]
+    let b = n.slots[1u64]
+    if plan.first > 0u32 && a.count >= plan.first {
+        n.slots[0u64] = stack_new(a.item_hash, a.count - plan.first, a.meta_id)
+    }
+    if plan.second > 0u32 && b.count >= plan.second {
+        n.slots[1u64] = stack_new(b.item_hash, b.count - plan.second, b.meta_id)
+    }
+    n.slots[2u64] = stack_empty()
+}

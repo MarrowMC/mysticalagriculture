@@ -259,9 +259,9 @@ test "double click gathers matching components from real slots only" {
     n.slots[2u64] = stack_new(item, 15u32, 8u32)
     pinv[0u64] = stack_new(item, 30u32, 7u32)
     let ctx = ClickContext { carried_is_fuel: false, src_is_fuel: false, carried_max: 64u32, src_max: 64u32, creative: false }
-    let bad = apply_node_click(cat, mut n, mut pinv, mut carried, 99i32, ACT_PICKUP_MATCHING, 0u8, ctx)
+    let bad = apply_node_click(cat, mut n, mut pinv, mut carried, MenuClick { vslot: 99i32, act: ACT_PICKUP_MATCHING, arg: 0u8 }, ctx)
     assert !bad.changed && carried.count == 1u32
-    let ok = apply_node_click(cat, mut n, mut pinv, mut carried, 1i32, ACT_PICKUP_MATCHING, 0u8, ctx)
+    let ok = apply_node_click(cat, mut n, mut pinv, mut carried, MenuClick { vslot: 1i32, act: ACT_PICKUP_MATCHING, arg: 0u8 }, ctx)
     assert ok.changed && carried.count == 64u32 && pinv[0u64].count == 7u32
     assert stack_is_empty(n.slots[1u64]) && n.slots[2u64].count == 15u32
 }
@@ -303,7 +303,7 @@ test "randomized container click conservation fuzz (Reprocessor, Enchanter 512-c
             let cf: bool = carried.item_hash == h_coal
             let sf: bool = if vslot >= VSLOT_PLAYER_BASE { pinv[(vslot - VSLOT_PLAYER_BASE).to_u64()].item_hash == h_coal } else { false }
             let ctx = ClickContext { carried_is_fuel: cf, src_is_fuel: sf, carried_max: 64u32, src_max: 64u32, creative: false }
-            let out: ClickOutcome = apply_node_click(cat, mut n, mut pinv, mut carried, vslot, act, arg, ctx)
+            let out: ClickOutcome = apply_node_click(cat, mut n, mut pinv, mut carried, MenuClick { vslot, act, arg }, ctx)
             if !stack_is_empty(out.dropped) {
                 if out.dropped.item_hash == h_seed { d_seed += out.dropped.count }
                 else if out.dropped.item_hash == h_coal { d_coal += out.dropped.count }

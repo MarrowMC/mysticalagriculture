@@ -145,15 +145,9 @@ pub fn menu_flush_inventory(mut menu: ServerMenu, tick: u64, before: [MaStack; 3
 }
 
 pub fn menu_refresh_preview(st: MaLiveState, mut menu: ServerMenu, n: MaNode) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
-    if n.kind != BE_ENCHANTER {
-        menu.preview = stack_empty()
-        return
-    }
-    match match_enchanter(st.cat, st.rb, n.slots[0u64], n.slots[1u64], n.slots[2u64]) {
-        .Some((ri, lvl, _, _)) => {
-            menu.preview = build_enchanter_output(st.cat, st.rb, n.slots[2u64], ri, lvl)
-        },
-        .None => { menu.preview = stack_empty() },
+    menu.preview = match plan_enchantment(st.cat, st.rb, n) {
+        .Some(plan) => plan.output,
+        .None => stack_empty(),
     }
 }
 
