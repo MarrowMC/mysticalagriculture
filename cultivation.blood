@@ -43,28 +43,6 @@ pub fn refresh_crop_availability(mut cat: MaCatalog) needs { marrow.Core, marrow
     }
 }
 
-// Seed infusions alternate material and essence around a base. Only the table
-// fixes the orientation: material in each corner, essence on each edge.
-pub fn seed_grid_result(cat: MaCatalog, rb: MaRecipeBook, grid: [marrow.StackHandle]) -> Option<u64> needs { marrow.WorldRead, marrow.Data } {
-    if grid.len() != 9u64 { return .None }
-    let center: MaStack = stack_from_handle(grid[4u64])
-    let ring: [u64; 8] = [0u64, 1u64, 2u64, 5u64, 8u64, 7u64, 6u64, 3u64]
-    let i: u64 = 0u64
-    while i < rb.infusion.len() {
-        let recipe: view InfusionRecipe = rb.infusion[i]
-        let crop: u64 = recipe.crop_idx.to_u64()
-        if recipe.crop_idx != 255u8 && crop < cat.crops.len() && cat.crops[crop].enabled && ing_matches(cat, recipe.input, center) {
-            let slot: u64 = 0u64
-            while slot < 8u64 && ing_matches(cat, recipe.ings[slot], stack_from_handle(grid[ring[slot]])) {
-                slot += 1u64
-            }
-            if slot == 8u64 { return .Some(recipe.result_hash) }
-        }
-        i += 1u64
-    }
-    .None
-}
-
 // Upstream floors seconds * [0.9, 1.1) BEFORE converting to ticks. Sampling
 // tenths has the same distribution for integral seconds. Zero runs next tick.
 pub fn accelerator_delay(seconds: u32, mut rng: prim.SplitMix64) -> u32 {

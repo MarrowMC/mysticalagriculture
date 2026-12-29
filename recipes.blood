@@ -1,28 +1,50 @@
 namespace mysticalagriculture
 
-// ---- Recipe matching ----
+// One recipe attempt may ask about the same ingredient on all eight pedestals.
+// Keep just the current item-tag reply; never retain it across calls or reloads.
+priv struct RecipeTag {
+    key: u64
+    count: u64
+    members: [u64; 64]
+}
 
-// tag_has alone also sees block tags. Confirm positive results in the item
-// registry, retrying with an exact-sized buffer for unusually large tags.
-priv fn item_tag_matches(tag: u64, item: u64) -> bool needs { marrow.Data } {
-    if !marrow.Data.tag_has(tag, resource.key_from_bits(item)) { return false }
-    let buf: [u64; 64] = [0u64; 64]
-    let count = marrow.Data.tag_entries(marrow.TAG_KIND_ITEM, tag, mut buf)
-    if count <= 0i64 { return false }
-    let i: u64 = 0u64
-    while i < count.to_u64() && i < buf.len() {
-        if buf[i] == item { return true }
+priv fn empty_recipe_tag() -> RecipeTag {
+    RecipeTag { key: 0u64, count: 0u64, members: [0u64; 64] }
+}
+
+priv fn matches_item_tag(mut tag: RecipeTag, key: u64, item: u64) -> bool needs { marrow.Data } {
+    if key == 0u64 || item == 0u64 { return false }
+    if tag.key != key {
+        let count = marrow.Data.tag_entries(marrow.TAG_KIND_ITEM, key, mut tag.members)
+        if count < 0i64 {
+            // A failed transfer may already have overwritten part of the buffer.
+            tag.key = 0u64
+            return false
+        }
+        tag.key = key
+        tag.count = count.to_u64()
+    }
+    let i = 0u64
+    while i < tag.count && i < tag.members.len() {
+        if tag.members[i] == item { return true }
+        if tag.members[i] > item { return false }
         i += 1u64
     }
-    if count.to_u64() <= buf.len() { return false }
-    let all = Vec.filled<u64>(count.to_u64(), 0u64)
-    if marrow.Data.tag_entries(marrow.TAG_KIND_ITEM, tag, mut all.view_of_mut()) != count { return false }
-    i = 0u64
+    if tag.count <= tag.members.len() { return false }
+    // Avoid allocating a large reply on a miss. tag_has alone is not proof:
+    // it also searches other registries, including blocks.
+    if !marrow.Data.tag_has(key, resource.key_from_bits(item)) { return false }
+    let all = Vec.filled<u64>(tag.count, 0u64)
+    if marrow.Data.tag_entries(marrow.TAG_KIND_ITEM, key, mut all.view_of_mut()) != tag.count.to_i64() { return false }
     while i < all.len() {
         if all[i] == item { return true }
         i += 1u64
     }
     false
+}
+
+priv fn item_tag_matches(tag: u64, item: u64) -> bool needs { marrow.Data } {
+    matches_item_tag(mut empty_recipe_tag(), tag, item)
 }
 
 /// Tests a stack against a recipe ingredient, including item tags and components.
@@ -48,113 +70,6 @@ pub fn ing_matches(cat: MaCatalog, ing: IngSpec, s: MaStack) -> bool needs { mar
         return read_xp_capsule(cat, s.meta_id) >= EXP_CAPSULE_MAX
     }
     false
-}
-
-/// Finds a matching `InfusionRecipe` index for `center` and 8 `ped_stacks` (unordered).
-pub fn match_infusion(cat: MaCatalog, rb: MaRecipeBook, center: MaStack, ped_stacks: [MaStack; 8]) -> Option<u64> needs { marrow.WorldRead, marrow.Data } {
-    if stack_is_empty(center) { return .None }
-    let non_empty: u8 = 0u8
-    let k: u64 = 0u64
-    while k < 8u64 {
-        if !stack_is_empty(ped_stacks[k]) { non_empty += 1u8 }
-        k += 1u64
-    }
-    let ri: u64 = 0u64
-    while ri < rb.infusion.len() {
-        let r: view InfusionRecipe = rb.infusion[ri]
-        if r.count == non_empty && (r.crop_idx == 255u8 || (r.crop_idx.to_u64() < cat.crops.len() && cat.crops[r.crop_idx.to_u64()].enabled)) {
-            if ing_matches(cat, r.input, center) {
-                let used: [bool; 8] = [false; 8]
-                let ok: bool = true
-                let ii: u64 = 0u64
-                while ii < r.count.to_u64() {
-                    let found: bool = false
-                    let pi: u64 = 0u64
-                    while pi < 8u64 {
-                        if !used[pi] && !stack_is_empty(ped_stacks[pi]) && ing_matches(cat, r.ings[ii], ped_stacks[pi]) {
-                            used[pi] = true
-                            found = true
-                            break
-                        }
-                        pi += 1u64
-                    }
-                    if !found {
-                        ok = false
-                        break
-                    }
-                    ii += 1u64
-                }
-                if ok { return .Some(ri) }
-            }
-        }
-        ri += 1u64
-    }
-    .None
-}
-
-/// Finds a matching `AwakeningRecipe` index for `center`, 4 `peds`, and 4 `vessels`.
-/// Also returns `vessel_map[ess_i] = vessel_slot_i` for atomic consumption.
-pub fn match_awakening(
-    cat: MaCatalog,
-    rb: MaRecipeBook,
-    center: MaStack,
-    peds: [MaStack; 4],
-    vessels: [MaStack; 4],
-) -> Option<(u64, [u8; 4])> needs { marrow.WorldRead, marrow.Data } {
-    if stack_is_empty(center) { return .None }
-    let ri: u64 = 0u64
-    while ri < rb.awakening.len() {
-        let r: view AwakeningRecipe = rb.awakening[ri]
-        if ing_matches(cat, r.input, center) {
-            let pused: [bool; 4] = [false; 4]
-            let pok: bool = true
-            let ii: u64 = 0u64
-            while ii < 4u64 {
-                let found: bool = false
-                let pi: u64 = 0u64
-                while pi < 4u64 {
-                    if !pused[pi] && ing_matches(cat, r.ings[ii], peds[pi]) {
-                        pused[pi] = true
-                        found = true
-                        break
-                    }
-                    pi += 1u64
-                }
-                if !found {
-                    pok = false
-                    break
-                }
-                ii += 1u64
-            }
-            if pok {
-                let vused: [bool; 4] = [false; 4]
-                let vmap: [u8; 4] = [0u8; 4]
-                let vok: bool = true
-                let ei: u64 = 0u64
-                while ei < 4u64 {
-                    let found: bool = false
-                    let vi: u64 = 0u64
-                    while vi < 4u64 {
-                        if !vused[vi] && vessels[vi].item_hash == r.ess_hash[ei] && vessels[vi].count >= r.ess_count[ei] {
-                            vused[vi] = true
-                            vmap[ei] = vi.to_u8()
-                            found = true
-                            break
-                        }
-                        vi += 1u64
-                    }
-                    if !found {
-                        vok = false
-                        break
-                    }
-                    ei += 1u64
-                }
-                if vok { return .Some((ri, vmap)) }
-            }
-        }
-        ri += 1u64
-    }
-    .None
 }
 
 /// Matches a `ReprocessorRecipe`.
