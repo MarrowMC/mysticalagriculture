@@ -77,3 +77,93 @@ pub fn use_watering_can(mut st: MaLiveState, ev: marrow.EventContext, slot: u16,
     }
     marrow.Core.cancel_event()
 }
+
+/// Half-width of a watering can square: `(range - 1) / 2` (upstream `BaseWateringCanItem.doWater`).
+@budget(max_heap_allocs: 0)
+pub fn watering_half(range: u8) -> i32 {
+    if range < 1u8 { return 0i32 }
+    (range.to_i32() - 1i32) / 2i32
+}
+
+/// Single area-level growth-tick roll for a watering pulse (`Math.random() <= chance`), in basis points.
+@budget(max_heap_allocs: 0)
+pub fn watering_should_tick(roll_bps: u32, chance_pct: u8) -> bool {
+    roll_bps < chance_pct.to_u32() * 100u32
+}
+
+/// Performs one watering can pulse centered at `center`: hydrates every farmland block in the
+/// cube `+-half` on all axes, spawns rain particles over the square, then makes one area-level
+/// `chance_pct` roll that random-ticks bonemealable blocks, mycelium, chorus flowers, and MA
+/// crops in the `+-half` square and `+-3` vertical band (matching upstream `BaseWateringCanItem.doWater`).
+pub fn do_water_area(
+    cat: MaCatalog,
+    cfg: MaConfig,
+    mut rng: prim.SplitMix64,
+    center: PosKey,
+    range: u8,
+    chance_pct: u8,
+) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let half: i32 = watering_half(range)
+    let dim: i32 = center.dim
+    // Hydrate every vanilla or infused farmland block in the 3D cube.
+    let dy: i32 = -half
+    while dy <= half {
+        let dz: i32 = -half
+        while dz <= half {
+            let dx: i32 = -half
+            while dx <= half {
+                let p: PosKey = pos_key(dim, center.x + dx, center.y + dy, center.z + dz)
+                let sid: u32 = marrow.WorldRead.get_block(p.dim, p.x, p.y, p.z)
+                if sid != 0u32 {
+                    let bh: u64 = state_block_hash(sid)
+                    let is_vanilla: bool = bh == cat.h_mc_farmland
+                    let ft: u8 = if is_vanilla { 0u8 } else { cat_farmland_tier(cat, bh) }
+                    if (is_vanilla || ft > 0u8) && state_int_prop(sid, "moisture") < 7i32 {
+                        let _: bool = set_farmland_moisture(ft, p, 7i32)
+                    }
+                }
+                dx += 1i32
+            }
+            dz += 1i32
+        }
+        dy += 1i32
+    }
+    // Rain particles over the watered square.
+    let rain_h: u64 = mc_hash("rain")
+    let zero: marrow.Vec3d = marrow.Vec3d { x: 0.0, y: 0.0, z: 0.0 }
+    let pdz: i32 = -half
+    while pdz <= half {
+        let pdx: i32 = -half
+        while pdx <= half {
+            let wp: marrow.Vec3d = marrow.Vec3d { x: (center.x + pdx).to_f64() + 0.5, y: center.y.to_f64() + 1.0, z: (center.z + pdz).to_f64() + 0.5 }
+            let _: bool = marrow.WorldWrite.spawn_particle(dim, rain_h, wp, zero, 0.0f32, 1u32, 0u64, 0u32)
+            pdx += 1i32
+        }
+        pdz += 1i32
+    }
+    if !watering_should_tick(rng_u32(mut rng, 10000u32), chance_pct) { return }
+    let mycelium_h: u64 = mc_hash("mycelium")
+    let chorus_h: u64 = mc_hash("chorus_flower")
+    let gdy: i32 = -3i32
+    while gdy <= 3i32 {
+        let gdz: i32 = -half
+        while gdz <= half {
+            let gdx: i32 = -half
+            while gdx <= half {
+                let p: PosKey = pos_key(dim, center.x + gdx, center.y + gdy, center.z + gdz)
+                let sid: u32 = marrow.WorldRead.get_block(p.dim, p.x, p.y, p.z)
+                if sid != 0u32 {
+                    let bh: u64 = state_block_hash(sid)
+                    if cat_find_crop_by_block(cat, bh) is .Some(ci) {
+                        let _: bool = try_random_tick_ma_crop(cat, cfg, mut rng, ci, p, sid)
+                    } else if state_is_bonemealable(sid) || bh == mycelium_h || bh == chorus_h {
+                        let _: bool = marrow.WorldWrite.random_tick_block(p.dim, p.x, p.y, p.z)
+                    }
+                }
+                gdx += 1i32
+            }
+            gdz += 1i32
+        }
+        gdy += 1i32
+    }
+}

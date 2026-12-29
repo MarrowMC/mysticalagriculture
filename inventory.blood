@@ -1,0 +1,364 @@
+namespace mysticalagriculture
+
+/// Container slot click action codes (wire-safe `u8`).
+pub const ACT_NONE: u8 = 0u8
+/// Left-click pickup/swap/place-all.
+pub const ACT_PICKUP_ALL: u8 = 1u8
+/// Right-click split-half / place-one.
+pub const ACT_PICKUP_HALF: u8 = 2u8
+/// Place entire carried stack.
+pub const ACT_PLACE_ALL: u8 = 3u8
+/// Place one item from carried stack.
+pub const ACT_PLACE_ONE: u8 = 4u8
+/// Shift-click quick-move.
+pub const ACT_QUICK_MOVE: u8 = 5u8
+/// Number-key swap with hotbar `0..=8`.
+pub const ACT_HOTBAR_SWAP: u8 = 6u8
+/// Drop one (`arg == 0`) or full stack (`arg == 1`).
+pub const ACT_DROP: u8 = 7u8
+/// Creative middle-click clone.
+pub const ACT_CLONE: u8 = 8u8
+/// Double-click gather matching stacks into cursor.
+pub const ACT_PICKUP_MATCHING: u8 = 9u8
+
+/// Virtual slot index inside a GUI representing the machine upgrade slot.
+pub const VSLOT_UPGRADE: i32 = 100i32
+/// Virtual slot index inside the Enchanter GUI representing the output preview slot.
+pub const VSLOT_ENCH_OUT: i32 = 101i32
+/// Base virtual slot index for the 36 player inventory slots (`200..=235`).
+pub const VSLOT_PLAYER_BASE: i32 = 200i32
+
+/// Encodes a `marrow.SlotAction` into `(ACT_*, arg)`.
+@budget(max_heap_allocs: 0)
+pub fn encode_slot_action(act: marrow.SlotAction) -> (u8, u8) {
+    match act {
+        .None => (ACT_NONE, 0u8),
+        .PickupAll => (ACT_PICKUP_ALL, 0u8),
+        .PickupHalf => (ACT_PICKUP_HALF, 0u8),
+        .PlaceAll => (ACT_PLACE_ALL, 0u8),
+        .PlaceOne => (ACT_PLACE_ONE, 0u8),
+        .QuickMove => (ACT_QUICK_MOVE, 0u8),
+        .HotbarSwap { bar_slot } => (ACT_HOTBAR_SWAP, bar_slot),
+        .Drop { full_stack } => (ACT_DROP, if full_stack { 1u8 } else { 0u8 }),
+        .Clone => (ACT_CLONE, 0u8),
+        .PickupAllMatching => (ACT_PICKUP_MATCHING, 0u8),
+        .QuickCraft { .. } => (ACT_NONE, 0u8),
+    }
+}
+
+/// Result of a pure container slot click (any dropped stack is returned to the caller).
+@derive(Copy, Eq)
+pub struct ClickOutcome {
+    /// Whether any slot or `carried` changed.
+    pub changed: bool
+    /// Stack to drop into the world (empty when none).
+    pub dropped: MaStack
+    /// Whether the Tinkering Table's slot 0/1/2 changed (needs augment sync).
+    pub tink_slot_changed: u8
+}
+
+/// Inserts `stack` into a 36-slot player inventory, returning any leftover.
+@budget(max_heap_allocs: 0)
+pub fn pinv_insert(cat: MaCatalog, mut pinv: [MaStack; 36], stack: MaStack, item_max: u32) -> MaStack {
+    if stack_is_empty(stack) { return stack_empty() }
+    let im: u32 = if item_max == 0u32 { cat_max_stack_default(cat, stack.item_hash) } else { item_max }
+    let rem: u32 = stack.count
+    let i: u64 = 0u64
+    while i < 36u64 && rem > 0u32 {
+        let cur: MaStack = pinv[i]
+        if stack_same(cur, stack) && cur.count < im {
+            let take: u32 = std.num.min(rem, im - cur.count)
+            pinv[i] = stack_new(cur.item_hash, cur.count + take, cur.meta_id)
+            rem -= take
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < 36u64 && rem > 0u32 {
+        if stack_is_empty(pinv[j]) {
+            let take: u32 = std.num.min(rem, im)
+            pinv[j] = stack_new(stack.item_hash, take, stack.meta_id)
+            rem -= take
+        }
+        j += 1u64
+    }
+    stack_new(stack.item_hash, rem, stack.meta_id)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn click_single_slot(
+    mut slot: MaStack,
+    mut carried: MaStack,
+    act: u8,
+    arg: u8,
+    can_put_carried: bool,
+    slot_lim_carried: u32,
+    item_max_slot: u32,
+    creative: bool,
+) -> (bool, MaStack) {
+    let none: MaStack = stack_empty()
+    if act == ACT_CLONE {
+        if creative && stack_is_empty(carried) && !stack_is_empty(slot) {
+            carried = stack_new(slot.item_hash, item_max_slot, slot.meta_id)
+            return (true, none)
+        }
+        return (false, none)
+    }
+    if act == ACT_DROP {
+        if stack_is_empty(slot) { return (false, none) }
+        let take: u32 = if arg != 0u8 { std.num.min(slot.count, item_max_slot) } else { 1u32 }
+        let dr: MaStack = stack_new(slot.item_hash, take, slot.meta_id)
+        slot = stack_new(slot.item_hash, slot.count - take, slot.meta_id)
+        return (true, dr)
+    }
+    if act == ACT_PICKUP_ALL || act == ACT_PLACE_ALL {
+        if stack_is_empty(carried) {
+            if stack_is_empty(slot) { return (false, none) }
+            // Cap pickup to item_max_slot (important for 512-cap Enchanter slots!).
+            let take: u32 = std.num.min(slot.count, item_max_slot)
+            carried = stack_new(slot.item_hash, take, slot.meta_id)
+            slot = stack_new(slot.item_hash, slot.count - take, slot.meta_id)
+            return (true, none)
+        }
+        if stack_is_empty(slot) {
+            if !can_put_carried { return (false, none) }
+            let take: u32 = std.num.min(carried.count, slot_lim_carried)
+            if take == 0u32 { return (false, none) }
+            slot = stack_new(carried.item_hash, take, carried.meta_id)
+            carried = stack_new(carried.item_hash, carried.count - take, carried.meta_id)
+            return (true, none)
+        }
+        if stack_same(slot, carried) {
+            if can_put_carried && slot.count < slot_lim_carried {
+                let take: u32 = std.num.min(carried.count, slot_lim_carried - slot.count)
+                slot = stack_new(slot.item_hash, slot.count + take, slot.meta_id)
+                carried = stack_new(carried.item_hash, carried.count - take, carried.meta_id)
+                return (true, none)
+            }
+            // Output slot: allow merging slot into carried if room!
+            if !can_put_carried && carried.count + slot.count <= item_max_slot {
+                carried = stack_new(carried.item_hash, carried.count + slot.count, carried.meta_id)
+                slot = stack_empty()
+                return (true, none)
+            }
+            return (false, none)
+        }
+        // Swap (only if carried fits slot limit and slot fits natural max stack).
+        if can_put_carried && carried.count <= slot_lim_carried && slot.count <= item_max_slot {
+            let tmp: MaStack = slot
+            slot = carried
+            carried = tmp
+            return (true, none)
+        }
+        return (false, none)
+    }
+    if act == ACT_PICKUP_HALF || act == ACT_PLACE_ONE {
+        if stack_is_empty(carried) {
+            if stack_is_empty(slot) { return (false, none) }
+            let half: u32 = (slot.count + 1u32) / 2u32
+            let take: u32 = std.num.min(half, item_max_slot)
+            carried = stack_new(slot.item_hash, take, slot.meta_id)
+            slot = stack_new(slot.item_hash, slot.count - take, slot.meta_id)
+            return (true, none)
+        }
+        if !can_put_carried { return (false, none) }
+        if stack_is_empty(slot) && slot_lim_carried >= 1u32 {
+            slot = stack_new(carried.item_hash, 1u32, carried.meta_id)
+            carried = stack_new(carried.item_hash, carried.count - 1u32, carried.meta_id)
+            return (true, none)
+        }
+        if stack_same(slot, carried) && slot.count < slot_lim_carried {
+            slot = stack_new(slot.item_hash, slot.count + 1u32, slot.meta_id)
+            carried = stack_new(carried.item_hash, carried.count - 1u32, carried.meta_id)
+            return (true, none)
+        }
+        if !stack_same(slot, carried) && carried.count <= slot_lim_carried && slot.count <= item_max_slot {
+            let tmp: MaStack = slot
+            slot = carried
+            carried = tmp
+            return (true, none)
+        }
+        return (false, none)
+    }
+    (false, none)
+}
+
+/// Live stack limits and fuel properties for the two sides of a click.
+@derive(Copy)
+pub struct ClickContext {
+    pub carried_is_fuel: bool
+    pub src_is_fuel: bool
+    pub carried_max: u32
+    pub src_max: u32
+    pub creative: bool
+}
+
+priv fn gather_stack(mut source: MaStack, mut carried: MaStack, limit: u32) {
+    if !stack_same(source, carried) || carried.count >= limit { return }
+    let take = std.num.min(limit - carried.count, source.count)
+    carried.count += take
+    source = stack_new(source.item_hash, source.count - take, source.meta_id)
+}
+
+/// Applies one strictly conserving container click on the server.
+/// `tink_slot_changed`: `0` none, `1` slot 0 (tinkerable), `2` slot 1 or 2 (augment).
+@budget(max_heap_allocs: 0)
+pub fn apply_node_click(
+    cat: MaCatalog,
+    mut n: MaNode,
+    mut pinv: [MaStack; 36],
+    mut carried: MaStack,
+    vslot: i32,
+    act: u8,
+    arg: u8,
+    ctx: ClickContext,
+) -> ClickOutcome {
+    let carried_is_fuel = ctx.carried_is_fuel
+    let src_is_fuel = ctx.src_is_fuel
+    let carried_max = ctx.carried_max
+    let src_max = ctx.src_max
+    let creative = ctx.creative
+    let noop: ClickOutcome = ClickOutcome { changed: false, dropped: stack_empty(), tink_slot_changed: 0u8 }
+    if act == ACT_NONE { return noop }
+    let sc: u64 = be_slot_count(n.kind)
+    let cm: u32 = if carried_max == 0u32 { cat_max_stack_default(cat, carried.item_hash) } else { carried_max }
+
+    if act == ACT_PICKUP_MATCHING {
+        if stack_is_empty(carried) || carried.count >= cm { return noop }
+        let node_slot = vslot >= 0i32 && vslot.to_u64() < sc
+        let player_slot = vslot >= VSLOT_PLAYER_BASE && vslot < VSLOT_PLAYER_BASE + 36i32
+        if !node_slot && !player_slot && !(vslot == VSLOT_UPGRADE && be_is_powered(n.kind)) { return noop }
+        let before = carried.count
+        // Tinkering slots mirror components on the installed item. Never collect
+        // those display stacks independently of their owning item.
+        let i: u64 = if n.kind == BE_TINKERING_TABLE { 3u64 } else { 0u64 }
+        while i < sc && carried.count < cm {
+            gather_stack(mut n.slots[i], mut carried, cm)
+            i += 1u64
+        }
+        if be_is_powered(n.kind) { gather_stack(mut n.upgrade, mut carried, cm) }
+        i = 0u64
+        while i < 36u64 && carried.count < cm {
+            gather_stack(mut pinv[i], mut carried, cm)
+            i += 1u64
+        }
+        return ClickOutcome { changed: carried.count != before, dropped: stack_empty(), tink_slot_changed: 0u8 }
+    }
+
+    // Upgrade slot (powered machines only)
+    if vslot == VSLOT_UPGRADE {
+        if !be_is_powered(n.kind) { return noop }
+        if act == ACT_QUICK_MOVE {
+            if stack_is_empty(n.upgrade) { return noop }
+            let left: MaStack = pinv_insert(cat, mut pinv, n.upgrade, 64u32)
+            if left.count == n.upgrade.count { return noop }
+            n.upgrade = left
+            return ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: 0u8 }
+        }
+        let can_put: bool = !stack_is_empty(carried) && cat_upgrade_tier(cat, carried.item_hash) > 0u8
+        let cur: MaStack = n.upgrade
+        let (ch, dr) = click_single_slot(mut cur, mut carried, act, arg, can_put, 1u32, 64u32, creative)
+        if ch { n.upgrade = cur }
+        return ClickOutcome { changed: ch, dropped: dr, tink_slot_changed: 0u8 }
+    }
+
+    // Node slot `0..sc`
+    if vslot >= 0i32 && vslot.to_u64() < sc {
+        let si: u64 = vslot.to_u64()
+        let cur: MaStack = n.slots[si]
+        let sm: u32 = if src_max == 0u32 { cat_max_stack_default(cat, cur.item_hash) } else { src_max }
+        let tflag: u8 = if n.kind == BE_TINKERING_TABLE {
+            if si == 0u64 { 1u8 } else if si == 1u64 || si == 2u64 { 2u8 } else { 0u8 }
+        } else { 0u8 }
+        if act == ACT_QUICK_MOVE {
+            if stack_is_empty(cur) { return noop }
+            let left: MaStack = pinv_insert(cat, mut pinv, cur, sm)
+            if left.count == cur.count { return noop }
+            n.slots[si] = left
+            return ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: tflag }
+        }
+        if act == ACT_HOTBAR_SWAP {
+            if arg > 8u8 { return noop }
+            let hi: u64 = arg.to_u64()
+            let hb: MaStack = pinv[hi]
+            if stack_is_empty(cur) && stack_is_empty(hb) { return noop }
+            if cur.count > sm { return noop }
+            if !stack_is_empty(hb) {
+                let hm: u32 = cat_max_stack_default(cat, hb.item_hash)
+                let lim: u32 = node_slot_limit(n.kind, si, hm)
+                if !node_can_insert_gui(cat, n, si, hb.item_hash, src_is_fuel) || hb.count > lim {
+                    return noop
+                }
+            }
+            n.slots[si] = hb
+            pinv[hi] = cur
+            return ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: tflag }
+        }
+        let can_put: bool = !stack_is_empty(carried) && node_can_insert_gui(cat, n, si, carried.item_hash, carried_is_fuel)
+        let lim: u32 = node_slot_limit(n.kind, si, cm)
+        let (ch, dr) = click_single_slot(mut cur, mut carried, act, arg, can_put, lim, sm, creative)
+        if ch { n.slots[si] = cur }
+        return ClickOutcome { changed: ch, dropped: dr, tink_slot_changed: if ch { tflag } else { 0u8 } }
+    }
+
+    // Player inventory slot `200..=235`
+    if vslot >= VSLOT_PLAYER_BASE && vslot < VSLOT_PLAYER_BASE + 36i32 {
+        let pi: u64 = (vslot - VSLOT_PLAYER_BASE).to_u64()
+        let cur: MaStack = pinv[pi]
+        let sm: u32 = if src_max == 0u32 { cat_max_stack_default(cat, cur.item_hash) } else { src_max }
+        if act == ACT_QUICK_MOVE {
+            if stack_is_empty(cur) { return noop }
+            // Try upgrade slot first for machine upgrades.
+            if be_is_powered(n.kind) && cat_upgrade_tier(cat, cur.item_hash) > 0u8 && stack_is_empty(n.upgrade) {
+                n.upgrade = stack_new(cur.item_hash, 1u32, cur.meta_id)
+                pinv[pi] = stack_new(cur.item_hash, cur.count - 1u32, cur.meta_id)
+                return ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: 0u8 }
+            }
+            let rem: u32 = cur.count
+            let tflag: u8 = 0u8
+            let i: u64 = 0u64
+            while i < sc && rem > 0u32 {
+                // Prefer fuel slot for fuel items on powered machines!
+                let try_slot: u64 = if be_is_powered(n.kind) && src_is_fuel {
+                    let (_, _, fs) = node_machine_base(n.kind)
+                    if i == 0u64 { fs } else if i == fs { 0u64 } else { i }
+                } else { i }
+                if node_can_insert_gui(cat, n, try_slot, cur.item_hash, src_is_fuel) {
+                    let lim: u32 = node_slot_limit(n.kind, try_slot, sm)
+                    let dst: MaStack = n.slots[try_slot]
+                    if stack_same(dst, cur) && dst.count < lim {
+                        let take: u32 = std.num.min(rem, lim - dst.count)
+                        n.slots[try_slot] = stack_new(dst.item_hash, dst.count + take, dst.meta_id)
+                        rem -= take
+                        if n.kind == BE_TINKERING_TABLE && try_slot <= 2u64 {
+                            tflag = if try_slot == 0u64 { 1u8 } else { 2u8 }
+                        }
+                    } else if stack_is_empty(dst) && lim > 0u32 {
+                        let take: u32 = std.num.min(rem, lim)
+                        n.slots[try_slot] = stack_new(cur.item_hash, take, cur.meta_id)
+                        rem -= take
+                        if n.kind == BE_TINKERING_TABLE && try_slot <= 2u64 {
+                            tflag = if try_slot == 0u64 { 1u8 } else { 2u8 }
+                        }
+                    }
+                }
+                i += 1u64
+            }
+            if rem == cur.count { return noop }
+            pinv[pi] = stack_new(cur.item_hash, rem, cur.meta_id)
+            return ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: tflag }
+        }
+        if act == ACT_HOTBAR_SWAP {
+            if arg > 8u8 || arg.to_u64() == pi { return noop }
+            let hi: u64 = arg.to_u64()
+            let tmp: MaStack = pinv[hi]
+            pinv[hi] = cur
+            pinv[pi] = tmp
+            return ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: 0u8 }
+        }
+        let (ch, dr) = click_single_slot(mut cur, mut carried, act, arg, true, cm, sm, creative)
+        if ch { pinv[pi] = cur }
+        return ClickOutcome { changed: ch, dropped: dr, tink_slot_changed: 0u8 }
+    }
+    noop
+}

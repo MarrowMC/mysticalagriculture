@@ -1,0 +1,433 @@
+namespace mysticalagriculture
+
+priv fn hk_probe_blob(key: u64) -> i64 needs { marrow.Save } {
+    let probe: [u8; 0] = []
+    marrow.Save.load_blob(key, mut probe)
+}
+
+priv fn hk_blob_may_exist(key: u64) -> bool needs { marrow.Save } {
+    let rc: i64 = hk_probe_blob(key)
+    rc > 0i64 || rc <= -2i64
+}
+
+priv fn hk_load_world_blob() -> Result<Option<MaWorldSave>, ()> needs { marrow.Save } {
+    let len_rc: i64 = hk_probe_blob(MA_SAVE_KEY_WORLD)
+    if len_rc == -1i64 { return .Ok(.None) }
+    if len_rc < 16i64 || len_rc.to_u64() > MAX_SAVE_BYTES { return .Err(()) }
+    let buf: Vec<u8> = Vec.filled<u8>(len_rc.to_u64(), 0u8)
+    let got: i64 = marrow.Save.load_blob(MA_SAVE_KEY_WORLD, mut buf.view_of_mut())
+    if got != len_rc { return .Err(()) }
+    match world_decode_with_meta(buf.view_of()) {
+        .Some(saved) => .Ok(.Some(move saved)),
+        .None => .Err(()),
+    }
+}
+
+priv fn hk_load_pending_drops_blob() -> Result<Option<MaPendingDropsSave>, ()> needs { marrow.Save } {
+    let len_rc: i64 = hk_probe_blob(MA_SAVE_KEY_PENDING_DROPS)
+    if len_rc == -1i64 { return .Ok(.None) }
+    if len_rc < 20i64 || len_rc.to_u64() > MAX_PENDING_DROPS_BYTES { return .Err(()) }
+    let buf: Vec<u8> = Vec.filled<u8>(len_rc.to_u64(), 0u8)
+    let got: i64 = marrow.Save.load_blob(MA_SAVE_KEY_PENDING_DROPS, mut buf.view_of_mut())
+    if got != len_rc { return .Err(()) }
+    match pending_drops_decode_with_meta(buf.view_of()) {
+        .Some(saved) => .Ok(.Some(move saved)),
+        .None => .Err(()),
+    }
+}
+
+priv fn hk_reset_loaded_world_state(mut st: MaLiveState) {
+    MaWorld.clear(mut st.world)
+    st.pending_drops.clear()
+    st.had_pending_drops_blob = false
+    MaMetaCache.clear(mut st.meta_cache)
+    st.unmirrored_meta = Set.new<u32>()
+    st.saved_world_this_session = false
+    st.saved_pending_this_session = false
+    st.dirty = false
+}
+
+priv fn hk_find_meta_bytes(entries: [MaMetaEntry], meta_id: u32) -> Option<Vec<u8>> {
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if entries[i].meta_id == meta_id {
+            return .Some(entries[i].bytes.clone())
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn hk_find_patch_idx(
+    patches: [Vec<u8>],
+    hashes: [u64],
+    by_hash: Map<u64, u64>,
+    raw: [u8],
+    h: u64,
+) -> Option<u64> {
+    if by_hash.lookup(h) is .Some(idx) {
+        if std.bytes.eq(patches[idx].view_of(), raw) { return .Some(idx) }
+        let i: u64 = 0u64
+        while i < patches.len() {
+            if hashes[i] == h && std.bytes.eq(patches[i].view_of(), raw) { return .Some(i) }
+            i += 1u64
+        }
+    }
+    .None
+}
+
+priv struct HkResolvedMeta {
+    pub meta_id: u32
+    /// `2` = freshly read from live host, `1` = cached/backfilled (mirrored), `0` = unmirrored fallback.
+    pub prio: u8
+    pub bytes: Vec<u8>
+}
+
+// Resolves canonical `MCP1` bytes for every valid `meta_id` in `seen`, backfilling from blobs
+// written earlier in this same session during `HOOK_SHUTDOWN` (after `hostQueryHandler` clears),
+// and deduplicates byte-identical patches into `same` (preferring live, lower `meta_id`s).
+priv fn hk_collect_metas_for_ids(
+    mut st: MaLiveState,
+    seen: Set<u32>,
+    is_shutdown: bool,
+    mut bf_loaded: bool,
+    mut bf_world: Vec<MaMetaEntry>,
+    mut bf_pending: Vec<MaMetaEntry>,
+) -> (Vec<MaMetaEntry>, Map<u32, u32>, bool) needs { marrow.WorldRead, marrow.Save } {
+    if seen.is_empty() {
+        return (Vec.new<MaMetaEntry>(), Map.new<u32, u32>(), false)
+    }
+    let ids: Vec<u32> = Vec.with_capacity<u32>(seen.len())
+    let sv: [u32] = seen.items_view()
+    let si: u64 = 0u64
+    while si < sv.len() {
+        if meta_id_is_valid(sv[si]) { ids.push(sv[si]) }
+        si += 1u64
+    }
+    ids.sort()
+
+    let resolved: Vec<HkResolvedMeta> = Vec.with_capacity<HkResolvedMeta>(ids.len())
+    let missing: Vec<u32> = Vec.new<u32>()
+    let i: u64 = 0u64
+    while i < ids.len() {
+        let mid: u32 = ids[i]
+        i += 1u64
+        if st.unmirrored_meta.contains(mid) {
+            if MaMetaCache.clone_bytes(st.meta_cache, mid) is .Some(raw) {
+                resolved.push(HkResolvedMeta { meta_id: mid, prio: 0u8, bytes: move raw })
+            } else {
+                missing.push(mid)
+            }
+        } else if is_shutdown {
+            // Prefer server-hook-cached bytes on shutdown: `hostQueryHandler` is already cleared
+            // and `HOOK_SHUTDOWN` is not a server hook (so local reads redact loot seeds).
+            if MaMetaCache.clone_bytes(st.meta_cache, mid) is .Some(raw) {
+                resolved.push(HkResolvedMeta { meta_id: mid, prio: 1u8, bytes: move raw })
+            } else if hk_read_host_mcp1(mid) is .Some(hraw) {
+                let _: bool = MaMetaCache.put(mut st.meta_cache, mid, hraw.view_of())
+                resolved.push(HkResolvedMeta { meta_id: mid, prio: 2u8, bytes: move hraw })
+            } else {
+                missing.push(mid)
+            }
+        } else if hk_read_host_mcp1(mid) is .Some(hraw) {
+            let _: bool = MaMetaCache.put(mut st.meta_cache, mid, hraw.view_of())
+            resolved.push(HkResolvedMeta { meta_id: mid, prio: 2u8, bytes: move hraw })
+        } else if MaMetaCache.clone_bytes(st.meta_cache, mid) is .Some(craw) {
+            resolved.push(HkResolvedMeta { meta_id: mid, prio: 1u8, bytes: move craw })
+        } else {
+            missing.push(mid)
+        }
+    }
+
+    let had_missing: bool = false
+    if !missing.is_empty() {
+        if is_shutdown && (st.saved_world_this_session || st.saved_pending_this_session) {
+            if !bf_loaded {
+                bf_loaded = true
+                if st.saved_world_this_session {
+                    if hk_load_world_blob() is .Ok(.Some(ws)) {
+                        bf_world = ws.metas
+                    }
+                }
+                if st.saved_pending_this_session {
+                    if hk_load_pending_drops_blob() is .Ok(.Some(ps)) {
+                        bf_pending = ps.metas
+                    }
+                }
+            }
+            let mi: u64 = 0u64
+            while mi < missing.len() {
+                let mid: u32 = missing[mi]
+                let found: Option<Vec<u8>> = match hk_find_meta_bytes(bf_world.view_of(), mid) {
+                    .Some(b) => .Some(move b),
+                    .None => hk_find_meta_bytes(bf_pending.view_of(), mid),
+                }
+                if found is .Some(b) {
+                    let _: bool = MaMetaCache.put(mut st.meta_cache, mid, b.view_of())
+                    resolved.push(HkResolvedMeta { meta_id: mid, prio: 1u8, bytes: move b })
+                } else {
+                    had_missing = true
+                }
+                mi += 1u64
+            }
+        } else {
+            had_missing = true
+        }
+    }
+
+    // Deduplicate byte-identical patches: highest `prio` first, then lowest `meta_id`.
+    let kept: Vec<MaMetaEntry> = Vec.with_capacity<MaMetaEntry>(resolved.len())
+    let kept_hashes: Vec<u64> = Vec.with_capacity<u64>(resolved.len())
+    let kept_by_hash: Map<u64, u64> = Map.new<u64, u64>()
+    let same: Map<u32, u32> = Map.new<u32, u32>()
+    let pass: u8 = 0u8
+    while pass < 3u8 {
+        let want_prio: u8 = 2u8 - pass
+        let ri: u64 = 0u64
+        while ri < resolved.len() {
+            if resolved[ri].prio == want_prio {
+                let mid: u32 = resolved[ri].meta_id
+                let raw: [u8] = resolved[ri].bytes.view_of()
+                let h: u64 = std.hash.xxh64(raw, 0u64)
+                let dup_id: u32 = 0u32
+                if kept_by_hash.lookup(h) is .Some(kidx) {
+                    if std.bytes.eq(kept[kidx].bytes.view_of(), raw) {
+                        dup_id = kept[kidx].meta_id
+                    } else {
+                        let ki: u64 = 0u64
+                        while ki < kept.len() {
+                            if kept_hashes[ki] == h && std.bytes.eq(kept[ki].bytes.view_of(), raw) {
+                                dup_id = kept[ki].meta_id
+                                break
+                            }
+                            ki += 1u64
+                        }
+                    }
+                }
+                if dup_id != 0u32 && dup_id != mid {
+                    same.insert(mid, dup_id)
+                } else {
+                    let pos_i: u64 = kept.len()
+                    if !kept_by_hash.contains(h) { kept_by_hash.insert(h, pos_i) }
+                    kept_hashes.push(h)
+                    kept.push(MaMetaEntry { meta_id: mid, bytes: resolved[ri].bytes.clone() })
+                }
+            }
+            ri += 1u64
+        }
+        pass += 1u8
+    }
+    (move kept, move same, had_missing)
+}
+
+// Re-interns saved `MCP1` patches for `world` and `pending_drops` into the new session.
+// Pass 1 calls `WorldWrite.component_merge(0, raw)` for every unique referenced patch and reserves
+// every returned ID (including any Blood-range IDs). Pass 2 assigns deterministic Blood-range IDs
+// via `component_intern` only for patches where `component_merge` returned no usable ID (such as
+// `marrow fuzz` without a host-query upcall), queueing failed interns in `unmirrored` for retry.
+// Returns independent `(world_remap, drop_remap)` maps so out-of-sync blobs cannot collide on IDs.
+priv fn hk_restore_all_metas(
+    mut cache: MaMetaCache,
+    mut unmirrored: Set<u32>,
+    world_metas: [MaMetaEntry],
+    drop_metas: [MaMetaEntry],
+    w_seen: Set<u32>,
+    p_seen: Set<u32>,
+) -> (Map<u32, u32>, Map<u32, u32>) needs { marrow.WorldWrite } {
+    let patches: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
+    let hashes: Vec<u64> = Vec.new<u64>()
+    let by_hash: Map<u64, u64> = Map.new<u64, u64>()
+    let w_idx: Vec<u64> = Vec.filled<u64>(world_metas.len(), std.u64.MAX)
+    let p_idx: Vec<u64> = Vec.filled<u64>(drop_metas.len(), std.u64.MAX)
+    let w_has: Set<u32> = Set.new<u32>()
+    let p_has: Set<u32> = Set.new<u32>()
+
+    let wi: u64 = 0u64
+    while wi < world_metas.len() {
+        let mid: u32 = world_metas[wi].meta_id
+        let raw: [u8] = world_metas[wi].bytes.view_of()
+        if meta_id_is_valid(mid) && w_seen.contains(mid) && is_persistable_mcp1(raw) {
+            let _: bool = w_has.insert(mid)
+            let h: u64 = std.hash.xxh64(raw, 0u64)
+            let idx: u64 = match hk_find_patch_idx(patches.view_of(), hashes.view_of(), by_hash, raw, h) {
+                .Some(found) => found,
+                .None => {
+                    let ni: u64 = patches.len()
+                    if !by_hash.contains(h) { by_hash.insert(h, ni) }
+                    hashes.push(h)
+                    patches.push(world_metas[wi].bytes.clone())
+                    ni
+                },
+            }
+            w_idx[wi] = idx
+        }
+        wi += 1u64
+    }
+    let pi: u64 = 0u64
+    while pi < drop_metas.len() {
+        let mid: u32 = drop_metas[pi].meta_id
+        let raw: [u8] = drop_metas[pi].bytes.view_of()
+        if meta_id_is_valid(mid) && p_seen.contains(mid) && is_persistable_mcp1(raw) {
+            let _: bool = p_has.insert(mid)
+            let h: u64 = std.hash.xxh64(raw, 0u64)
+            let idx: u64 = match hk_find_patch_idx(patches.view_of(), hashes.view_of(), by_hash, raw, h) {
+                .Some(found) => found,
+                .None => {
+                    let ni: u64 = patches.len()
+                    if !by_hash.contains(h) { by_hash.insert(h, ni) }
+                    hashes.push(h)
+                    patches.push(drop_metas[pi].bytes.clone())
+                    ni
+                },
+            }
+            p_idx[pi] = idx
+        }
+        pi += 1u64
+    }
+
+    if patches.is_empty() {
+        return (Map.new<u32, u32>(), Map.new<u32, u32>())
+    }
+
+    // Reserve any unmapped Blood-range IDs already referenced by slots so Pass 2 cannot collide.
+    let reserved: Set<u32> = Set.new<u32>()
+    let wsv: [u32] = w_seen.items_view()
+    let k: u64 = 0u64
+    while k < wsv.len() {
+        if meta_id_is_blood(wsv[k]) && !w_has.contains(wsv[k]) { let _: bool = reserved.insert(wsv[k]) }
+        k += 1u64
+    }
+    let psv: [u32] = p_seen.items_view()
+    k = 0u64
+    while k < psv.len() {
+        if meta_id_is_blood(psv[k]) && !p_has.contains(psv[k]) { let _: bool = reserved.insert(psv[k]) }
+        k += 1u64
+    }
+
+    // Pass 1: ask the host for its canonical ID for every unique patch.
+    let resolved: Vec<u32> = Vec.filled<u32>(patches.len(), META_ID_INVALID)
+    let i: u64 = 0u64
+    while i < patches.len() {
+        let hid: u32 = marrow.WorldWrite.component_merge(component.META_ID_EMPTY, patches[i].view_of())
+        if meta_id_is_valid(hid) {
+            resolved[i] = hid
+            let _: bool = reserved.insert(hid)
+        }
+        i += 1u64
+    }
+
+    // Pass 2: cache host-merged patches; assign Blood-range fallback IDs for the rest.
+    i = 0u64
+    while i < patches.len() {
+        let raw: [u8] = patches[i].view_of()
+        if resolved[i] != META_ID_INVALID {
+            let _: bool = MaMetaCache.put(mut cache, resolved[i], raw)
+        } else {
+            let bid: u32 = alloc_blood_meta_id(hashes[i], reserved)
+            if bid != META_ID_INVALID {
+                let _: bool = reserved.insert(bid)
+                resolved[i] = bid
+                let cached: bool = MaMetaCache.put(mut cache, bid, raw)
+                let interned: bool = raw.len() <= marrow.CMD_COMPONENT_INTERN_MAX_BYTES
+                    && marrow.WorldWrite.component_intern(bid, raw)
+                if !interned && cached {
+                    let _: bool = unmirrored.insert(bid)
+                }
+            }
+        }
+        i += 1u64
+    }
+
+    // Pass 3: build independent per-blob remap tables for single-pass simultaneous rewriting.
+    let w_remap: Map<u32, u32> = Map.new<u32, u32>()
+    wi = 0u64
+    while wi < world_metas.len() {
+        if w_idx[wi] < resolved.len() {
+            let nid: u32 = resolved[w_idx[wi]]
+            let oid: u32 = world_metas[wi].meta_id
+            if meta_id_is_valid(nid) && nid != oid { w_remap.insert(oid, nid) }
+        }
+        wi += 1u64
+    }
+    let p_remap: Map<u32, u32> = Map.new<u32, u32>()
+    pi = 0u64
+    while pi < drop_metas.len() {
+        if p_idx[pi] < resolved.len() {
+            let nid: u32 = resolved[p_idx[pi]]
+            let oid: u32 = drop_metas[pi].meta_id
+            if meta_id_is_valid(nid) && nid != oid { p_remap.insert(oid, nid) }
+        }
+        pi += 1u64
+    }
+    (move w_remap, move p_remap)
+}
+
+priv fn hk_save_world(mut st: MaLiveState, is_shutdown: bool, write_world: bool) needs { marrow.WorldRead, marrow.Save } {
+    if st.load_failed { return }
+    let none: Map<u32, u32> = Map.new<u32, u32>()
+    let bf_loaded: bool = false
+    let bf_world: Vec<MaMetaEntry> = Vec.new<MaMetaEntry>()
+    let bf_pending: Vec<MaMetaEntry> = Vec.new<MaMetaEntry>()
+
+    let ok_w: bool = if write_world {
+        let w_seen: Set<u32> = Set.new<u32>()
+        let _: bool = world_remap_meta_ids(mut st.world, none, mut w_seen)
+        let (w_metas, w_same, w_missing) = hk_collect_metas_for_ids(
+            mut st, w_seen, is_shutdown, mut bf_loaded, mut bf_world, mut bf_pending,
+        )
+        if is_shutdown && w_missing && hk_blob_may_exist(MA_SAVE_KEY_WORLD) {
+            // Do not overwrite a clean saved world blob with stripped meta_ids after host teardown.
+            false
+        } else {
+            if !w_same.is_empty() {
+                let again: Set<u32> = Set.new<u32>()
+                let _: bool = world_remap_meta_ids(mut st.world, w_same, mut again)
+                remap_menu_cursors(mut st.menus, w_same, mut again)
+            }
+            match world_encode_v2(st.world, w_metas.view_of()) {
+                .Some(blob) => {
+                    let saved: bool = marrow.Save.save_blob(MA_SAVE_KEY_WORLD, blob.view_of())
+                    if saved { st.saved_world_this_session = true }
+                    saved
+                },
+                .None => false,
+            }
+        }
+    } else {
+        true
+    }
+
+    let ok_p: bool = if !st.pending_drops.is_empty() || st.had_pending_drops_blob {
+        let p_seen: Set<u32> = Set.new<u32>()
+        let _: bool = pending_drops_remap_meta_ids(mut st.pending_drops, none, mut p_seen)
+        let (p_metas, p_same, p_missing) = hk_collect_metas_for_ids(
+            mut st, p_seen, is_shutdown, mut bf_loaded, mut bf_world, mut bf_pending,
+        )
+        if is_shutdown && p_missing && hk_blob_may_exist(MA_SAVE_KEY_PENDING_DROPS) {
+            false
+        } else {
+            if !p_same.is_empty() {
+                let again: Set<u32> = Set.new<u32>()
+                let _: bool = pending_drops_remap_meta_ids(mut st.pending_drops, p_same, mut again)
+            }
+            match pending_drops_encode_v2(st.pending_drops.view_of(), p_metas.view_of()) {
+                .Some(pblob) => {
+                    let saved: bool = marrow.Save.save_blob(MA_SAVE_KEY_PENDING_DROPS, pblob.view_of())
+                    if saved {
+                        st.had_pending_drops_blob = !st.pending_drops.is_empty()
+                        st.saved_pending_this_session = true
+                    }
+                    saved
+                },
+                .None => false,
+            }
+        }
+    } else {
+        true
+    }
+
+    hk_prune_meta_cache(mut st)
+    if ok_w && ok_p {
+        st.dirty = false
+    }
+}

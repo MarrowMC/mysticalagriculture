@@ -1,0 +1,191 @@
+namespace mysticalagriculture
+
+/// Exact vanilla entity-type classification from the Minecraft 26.4.1 client jar
+/// (`EntityTypes` fields -> class hierarchy -> `PathfinderMob`). Returns `.Some(true)`
+/// for the 87 vanilla PathfinderMob entity types and `.Some(false)` for the other
+/// 76 vanilla entity types (LivingEntity non-mobs and non-living entities alike).
+/// `.None` means the id is not a vanilla entity type, i.e. a modded entity.
+///
+/// Reference delta (26.1.2 jar): `slime`, `magma_cube` are not PathfinderMob there;
+/// 26.4.1 routes both through `AbstractCubeMob extends AgeableMob extends PathfinderMob`
+/// and adds `frostbite` (PathfinderMob), `sulfur_cube` (PathfinderMob),
+/// `cushion`, `ice_ball`, `poplar_boat`, `poplar_chest_boat` (non-PathfinderMob).
+pub fn vanilla_entity_pathfinder(entity: u64) -> Option<bool> {
+    let pathfinders: [str; 87] = [
+        "allay", "armadillo", "axolotl", "bee", "blaze", "bogged",
+        "breeze", "camel", "camel_husk", "cat", "cave_spider", "chicken",
+        "cod", "copper_golem", "cow", "creaking", "creeper", "dolphin",
+        "donkey", "drowned", "elder_guardian", "enderman", "endermite", "evoker",
+        "fox", "frog", "frostbite", "giant", "glow_squid", "goat",
+        "guardian", "happy_ghast", "hoglin", "horse", "husk", "illusioner",
+        "iron_golem", "llama", "magma_cube", "mooshroom", "mule", "nautilus",
+        "ocelot", "panda", "parched", "parrot", "pig", "piglin",
+        "piglin_brute", "pillager", "polar_bear", "pufferfish", "rabbit", "ravager",
+        "salmon", "sheep", "shulker", "silverfish", "skeleton", "skeleton_horse",
+        "slime", "sniffer", "snow_golem", "spider", "squid", "stray",
+        "strider", "sulfur_cube", "tadpole", "trader_llama", "tropical_fish", "turtle",
+        "vex", "villager", "vindicator", "wandering_trader", "warden", "witch",
+        "wither", "wither_skeleton", "wolf", "zoglin", "zombie", "zombie_horse",
+        "zombie_nautilus", "zombie_villager", "zombified_piglin",
+    ]
+    let i: u64 = 0u64
+    while i < 87u64 {
+        if mc_hash(pathfinders[i]) == entity { return .Some(true) }
+        i += 1u64
+    }
+    let non_pathfinders: [str; 76] = [
+        "acacia_boat", "acacia_chest_boat", "area_effect_cloud", "armor_stand", "arrow", "bamboo_chest_raft",
+        "bamboo_raft", "bat", "birch_boat", "birch_chest_boat", "block_display", "breeze_wind_charge",
+        "cherry_boat", "cherry_chest_boat", "chest_minecart", "command_block_minecart", "cushion", "dark_oak_boat",
+        "dark_oak_chest_boat", "dragon_fireball", "egg", "end_crystal", "ender_dragon", "ender_pearl",
+        "evoker_fangs", "experience_bottle", "experience_orb", "eye_of_ender", "falling_block", "fireball",
+        "firework_rocket", "fishing_bobber", "furnace_minecart", "ghast", "glow_item_frame", "hopper_minecart",
+        "ice_ball", "interaction", "item", "item_display", "item_frame", "jungle_boat",
+        "jungle_chest_boat", "leash_knot", "lightning_bolt", "lingering_potion", "llama_spit", "mangrove_boat",
+        "mangrove_chest_boat", "mannequin", "marker", "minecart", "oak_boat", "oak_chest_boat",
+        "ominous_item_spawner", "painting", "pale_oak_boat", "pale_oak_chest_boat", "phantom", "player",
+        "poplar_boat", "poplar_chest_boat", "shulker_bullet", "small_fireball", "snowball", "spawner_minecart",
+        "spectral_arrow", "splash_potion", "spruce_boat", "spruce_chest_boat", "text_display", "tnt",
+        "tnt_minecart", "trident", "wind_charge", "wither_skull",
+    ]
+    let j: u64 = 0u64
+    while j < 76u64 {
+        if mc_hash(non_pathfinders[j]) == entity { return .Some(false) }
+        j += 1u64
+    }
+    .None
+}
+
+/// LivingDeath exposes an entity type, not the Java PathfinderMob superclass.
+/// Vanilla ids use the exact 26.4.1 PathfinderMob membership above; unknown
+/// (modded) entity types are treated as pathfinders so modded mob drops still work.
+pub fn inferium_drop_candidate(cat: MaCatalog, entity: u64) -> bool {
+    if entity == 0u64 || entity == cat.h_ent_player { return false }
+    // Preserve 26.1 drop eligibility across the cube hierarchy change.
+    if entity == mc_hash("slime") || entity == mc_hash("magma_cube") { return false }
+    match vanilla_entity_pathfinder(entity) {
+        .Some(is_pf) => is_pf,
+        .None => true,
+    }
+}
+
+/// Loot modification hook (`HOOK_LOOT_MODIFY`): adds farmland-tier-aware secondary essence/seed,
+/// Inferium scaling, and Fertilized Essence drops on mature Mystical Agriculture crops.
+pub fn on_loot_modify() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(info) = marrow.WorldWrite.loot_info() else { return }
+    if info.block_hash == 0u64 { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let .Some(ci) = cat_find_crop_by_block(sl[0u64].cat, info.block_hash) else { return }
+    if state_int_prop(info.block_state_id, "age") < 7i32 { return }
+    let bx: i32 = std.f64.floor(info.origin_x).to_i32()
+    let by: i32 = std.f64.floor(info.origin_y).to_i32()
+    let bz: i32 = std.f64.floor(info.origin_z).to_i32()
+    let below_h: u64 = state_block_hash(marrow.WorldRead.get_block(info.dim, bx, by - 1i32, bz))
+    let ft: u8 = cat_farmland_tier(sl[0u64].cat, below_h)
+    let is_inf: bool = sl[0u64].cat.crops[ci].id == "inferium"
+    let (ec, sc, fc) = roll_crop_drops(is_inf, sl[0u64].cat.crops[ci].tier_val, ft, sl[0u64].cfg, rng_u32(mut sl[0u64].rng, 10000u32), rng_u32(mut sl[0u64].rng, 10000u32), rng_u32(mut sl[0u64].rng, 10000u32))
+    // Base loot table already gives 1 essence + 1 seed at age=7; add the bonus amounts only!
+    if ec > 1u32 { let _: bool = marrow.loot_add(sl[0u64].cat.crops[ci].essence_hash, ec - 1u32, 0u32) }
+    if sc > 1u32 { let _: bool = marrow.loot_add(sl[0u64].cat.crops[ci].seed_hash, sc - 1u32, 0u32) }
+    if fc > 0u32 { let _: bool = marrow.loot_add(sl[0u64].cat.h_fert_essence, fc, 0u32) }
+}
+
+/// Living death hook (`HOOK_LIVING_DEATH`): `MobDropHandler` (inferium, Wither/Dragon essence +
+/// Cognizant Dust) and `MobSoulHandler` (Soulium Daggers + `soul_siphoner` enchantment).
+pub fn on_living_death() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(ev) = marrow.WorldRead.living_death_event() else { return }
+    if ev.kind != marrow.LIVING_DEATH_EV_DEATH { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+
+    if (ev.flags & marrow.LIVING_DEATH_FLAG_IS_PLAYER) != 0u32 {
+        if ev.player_id != 0u32 { close_player_menu(mut sl[0u64], ev.player_id) }
+        return
+    }
+    let mob_drops: bool = marrow.WorldRead.game_rule_bool(ev.dim, mc_hash("mob_drops")) ?? true
+    let vel: marrow.Vec3d = marrow.Vec3d { x: 0.0, y: 0.1, z: 0.0 }
+    if mob_drops && inferium_drop_candidate(sl[0u64].cat, ev.entity_type_hash) {
+        if rng_u32(mut sl[0u64].rng, 10000u32) < sl[0u64].cfg.inferium_drop_bps {
+            let _: bool = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, stack_to_handle(stack_new(sl[0u64].cat.tier_essences[0u64], 1u32, 0u32)), 10i32)
+        }
+    }
+
+    let aid: u32 = (ev.attacker_id.bits & 0xFFFF_FFFFu64).to_u32()
+    if aid == 0u32 { return }
+    if marrow.WorldRead.player_vitals(aid).is_none() { return }
+    let sel: u32 = marrow.WorldRead.player_selected_slot(aid.to_u64())
+    if sel > 8u32 { return }
+    let held: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(aid, sel.to_u16()))
+    if stack_is_empty(held) { return }
+
+    // 1. Soulium Dagger siphoning into Soul Jars (prefer already-started matching jars first!).
+    let dk: u8 = cat_dagger_kind(sl[0u64].cat, held.item_hash)
+    if dk != 255u8 {
+        if cat_find_soul_for_entity(sl[0u64].cat, ev.entity_type_hash) is .Some(sidx) {
+            let passive: bool = sl[0u64].cat.souls[sidx.to_u64()].passive
+            let req: u32 = sl[0u64].cat.souls[sidx.to_u64()].req_milli
+            let base_milli: u32 = match dk {
+                0u8 => 1000u32,
+                1u8 => if passive { 1500u32 } else { 1000u32 },
+                2u8 => if !passive { 1500u32 } else { 1000u32 },
+                _ => 0u32,
+            }
+            let level = enchantment_level(aid, sel.to_u16(), sl[0u64].cat.h_ench_siphoner)
+            // Creative siphons without a limit. For other daggers apply 10% per level.
+            let rem: u32 = if dk == 3u8 { 4294967295u32 } else { base_milli * (10u32 + std.num.min(level, 255u32)) / 10u32 }
+            // Pass 0: partial matching jars; Pass 1: empty jars.
+            let pass: u8 = 0u8
+            while pass < 2u8 && rem > 0u32 {
+                let s: u16 = 0u16
+                while s < 36u16 && rem > 0u32 {
+                    let js: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(aid, s))
+                    if js.item_hash == sl[0u64].cat.h_soul_jar && js.count == 1u32 {
+                        let jd: SoulJarData = read_soul_jar(sl[0u64].cat, js.meta_id)
+                        let eligible: bool = if pass == 0u8 { jd.soul_idx == sidx && jd.milli < req } else { jd.soul_idx == SOUL_NONE }
+                        if eligible {
+                            let left = soul_jar_add(mut jd, sidx, req, rem)
+                            if left < rem {
+                                if try_write_soul_jar(sl[0u64].cat, js.meta_id, jd) is .Some(meta) {
+                                    let next = stack_to_handle(stack_new(js.item_hash, 1u32, meta))
+                                    if marrow.WorldWrite.set_player_slot(aid, s, next) { rem = left }
+                                }
+                            }
+                        }
+                    }
+                    s += 1u16
+                }
+                pass += 1u8
+            }
+        }
+    }
+
+    // 2. Wither & Ender Dragon essence + Mystical Enlightenment Cognizant Dust drops.
+    if mob_drops {
+        if cat_find_tinkerable(sl[0u64].cat, held.item_hash) is .Some(ts) {
+            let is_wither: bool = ev.entity_type_hash == sl[0u64].cat.h_ent_wither
+            let is_dragon: bool = ev.entity_type_hash == sl[0u64].cat.h_ent_dragon
+            if is_wither || is_dragon {
+                if is_wither && sl[0u64].cfg.wither_drops_essence {
+                    let c: u32 = rng_range(mut sl[0u64].rng, 1i32, 3i32).to_u32()
+                    let _: bool = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, stack_to_handle(stack_new(tier_essence_hash(ts.tier), c, 0u32)), 10i32)
+                }
+                if is_dragon && sl[0u64].cfg.dragon_drops_essence {
+                    let c: u32 = rng_range(mut sl[0u64].rng, 2i32, 4i32).to_u32()
+                    let _: bool = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, stack_to_handle(stack_new(tier_essence_hash(ts.tier), c, 0u32)), 10i32)
+                }
+                let enl = enchantment_level(aid, sel.to_u16(), sl[0u64].cat.h_ench_enlightenment)
+                if enl > 0u32 {
+                    if is_wither && sl[0u64].cfg.wither_drops_cognizant {
+                        let _: bool = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, stack_to_handle(stack_new(sl[0u64].cat.h_cognizant, 4u32 + (enl - 1u32), 0u32)), 10i32)
+                    }
+                    if is_dragon && sl[0u64].cfg.dragon_drops_cognizant {
+                        let _: bool = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, stack_to_handle(stack_new(sl[0u64].cat.h_cognizant, 4u32 + enl * 2u32, 0u32)), 10i32)
+                    }
+                }
+            }
+        }
+    }
+}

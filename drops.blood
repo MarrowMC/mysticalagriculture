@@ -1,0 +1,86 @@
+namespace mysticalagriculture
+
+priv fn hk_drop_or_queue(mut st: MaLiveState, pos: PosKey, s: MaStack) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if stack_is_empty(s) || s.meta_id == META_ID_INVALID { return }
+    if hk_meta_is_unmirrored(st, s.meta_id) {
+        pending_drops_push(mut st.pending_drops, pos, s)
+        st.dirty = true
+        return
+    }
+    let rem: u32 = drop_stack_at(pos, s)
+    if rem > 0u32 {
+        hk_cache_meta(mut st, s.meta_id)
+        pending_drops_push(mut st.pending_drops, pos, stack_new(s.item_hash, rem, s.meta_id))
+        st.dirty = true
+    }
+}
+
+pub fn hk_give_or_queue(mut st: MaLiveState, pid: u32, fallback_pos: PosKey, s: MaStack) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if stack_is_empty(s) || s.meta_id == META_ID_INVALID { return }
+    if pid == 0u32 || hk_meta_is_unmirrored(st, s.meta_id) {
+        hk_drop_or_queue(mut st, fallback_pos, s)
+        return
+    }
+    let rem: u32 = give_or_drop_player(st.cat, pid, s)
+    if rem > 0u32 {
+        hk_cache_meta(mut st, s.meta_id)
+        let pp: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
+        let dim: i32 = marrow.WorldRead.player_dim(pid)
+        let dp: PosKey = if std.f64.is_finite(pp.x) && std.f64.is_finite(pp.y) && std.f64.is_finite(pp.z) {
+            pos_key(dim, std.f64.floor(pp.x).to_i32(), std.f64.floor(pp.y).to_i32(), std.f64.floor(pp.z).to_i32())
+        } else {
+            fallback_pos
+        }
+        pending_drops_push(mut st.pending_drops, dp, stack_new(s.item_hash, rem, s.meta_id))
+        st.dirty = true
+    }
+}
+
+priv fn hk_flush_pending_drops(mut st: MaLiveState) needs { marrow.WorldWrite, marrow.Save } {
+    if st.pending_drops.is_empty() { return }
+    let done: u64 = 0u64
+    let changed: bool = false
+    while done < st.pending_drops.len() {
+        let d: PendingDrop = st.pending_drops[done]
+        if hk_meta_is_unmirrored(st, d.stack.meta_id) {
+            break
+        }
+        let rem: u32 = drop_stack_at(d.pos, d.stack)
+        if rem == 0u32 {
+            done += 1u64
+            changed = true
+        } else {
+            if rem < d.stack.count {
+                st.pending_drops[done].stack = stack_new(d.stack.item_hash, rem, d.stack.meta_id)
+                changed = true
+            }
+            break
+        }
+    }
+    if done > 0u64 {
+        let keep: Vec<PendingDrop> = Vec.with_capacity<PendingDrop>(st.pending_drops.len() - done)
+        let i: u64 = done
+        while i < st.pending_drops.len() {
+            keep.push(st.pending_drops[i])
+            i += 1u64
+        }
+        st.pending_drops = move keep
+    }
+    if changed {
+        st.dirty = true
+        marrow.Save.mark_dirty()
+    }
+}
+
+priv fn hk_drop_node_contents_queued(mut st: MaLiveState, pos: PosKey, n: MaNode) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let sc: u64 = be_slot_count(n.kind)
+    let i: u64 = 0u64
+    while i < sc {
+        // Tinkering Table slots 1 & 2 mirror augments already stored inside slot 0's meta_id.
+        if !(n.kind == BE_TINKERING_TABLE && (i == 1u64 || i == 2u64)) {
+            hk_drop_or_queue(mut st, pos, n.slots[i])
+        }
+        i += 1u64
+    }
+    hk_drop_or_queue(mut st, pos, n.upgrade)
+}

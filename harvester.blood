@@ -1,0 +1,29 @@
+namespace mysticalagriculture
+
+/// Computes the next Harvester scan coordinate in front of `pos` facing `facing`.
+@budget(max_heap_allocs: 0)
+pub fn harvester_next_pos(pos: PosKey, facing: u8, range: i32, mut scan_index: i32) -> PosKey {
+    let r: i32 = if range < 1i32 { 1i32 } else { range }
+    let side: i32 = r * 2i32 + 1i32
+    let total: i32 = side * side
+    scan_index += 1i32
+    if scan_index < 0i32 || scan_index >= total { scan_index = 0i32 }
+    let (fx, fz): (i32, i32) = match facing {
+        2u8 => (0i32, -1i32), // north
+        3u8 => (0i32, 1i32),  // south
+        4u8 => (-1i32, 0i32), // west
+        _ => (1i32, 0i32),    // east
+    }
+    let cx: i32 = pos.x + fx * (r + 1i32)
+    let cz: i32 = pos.z + fz * (r + 1i32)
+    let lx: i32 = (scan_index % side) - r
+    let lz: i32 = (scan_index / side) - r
+    // Upstream `HarvesterTileEntity.findNextPosition` mirrors the scan offsets per facing, so the
+    // square in front of the machine is walked in a facing-specific order.
+    match facing {
+        2u8 => pos_key(pos.dim, cx + lx, pos.y, cz - lz), // north
+        3u8 => pos_key(pos.dim, cx - lx, pos.y, cz + lz), // south
+        4u8 => pos_key(pos.dim, cx - lz, pos.y, cz - lx), // west
+        _ => pos_key(pos.dim, cx + lz, pos.y, cz + lx),   // east
+    }
+}

@@ -1,0 +1,256 @@
+namespace mysticalagriculture
+
+/// Per-player tracked augment ability state (server-only, never persisted).
+@derive(Copy, Eq)
+pub struct PlayerAbilityState {
+    /// Player entity ID.
+    pub player_id: u32
+    /// Whether this mod currently granted creative flight.
+    pub flight_granted: bool
+    /// Whether `step_assist_augment` modifier is currently applied.
+    pub step_applied: bool
+    /// Currently applied `health_boost_augment` amount (`0` = none).
+    pub health_boost: i32
+    /// Currently applied `strength_augment` amount (`0` = none).
+    pub strength_boost: i32
+    /// Currently applied `speed_augment` amplifier (`0` = none).
+    pub speed_amp: u8
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ability_state_new(pid: u32) -> PlayerAbilityState {
+    PlayerAbilityState {
+        player_id: pid, flight_granted: false, step_applied: false,
+        health_boost: 0i32, strength_boost: 0i32, speed_amp: 0u8,
+    }
+}
+
+priv fn hk_find_or_add_ability(mut st: MaLiveState, pid: u32) -> u64 {
+    let i: u64 = 0u64
+    while i < st.abilities.len() {
+        if st.abilities[i].player_id == pid { return i }
+        i += 1u64
+    }
+    let idx: u64 = st.abilities.len()
+    st.abilities.push(ability_state_new(pid))
+    idx
+}
+
+priv fn hk_apply_eff(pid: u32, name: str, dur: i32, amp: u8) needs { marrow.WorldWrite } {
+    let _: bool = marrow.WorldWrite.player_effect(pid.to_u64(), mc_hash(name), dur, amp, true, false)
+}
+
+priv fn hk_tick_player_augments(mut st: MaLiveState, pid: u32) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let .Some(v) = marrow.WorldRead.player_vitals(pid) else { return }
+    let alive: bool = (v.flags & marrow.PLAYER_FLAG_DEAD) == 0u32 && v.health > 0.0f32
+    let sneaking: bool = (v.flags & marrow.PLAYER_FLAG_SNEAKING) != 0u32
+    let creative_or_spec: bool = v.game_mode == marrow.GAME_MODE_CREATIVE || v.game_mode == marrow.GAME_MODE_SPECTATOR
+    let ai_idx: u64 = hk_find_or_add_ability(mut st, pid)
+    let ps: PlayerAbilityState = st.abilities[ai_idx]
+    let eid: ai.EntityId = live_entity_id(pid)
+
+    let want_flight: bool = false
+    let want_step: bool = false
+    let want_no_fall: bool = false
+    let want_hp: i32 = 0i32
+    let want_str: i32 = 0i32
+    let want_spd: u8 = 0u8
+    let awk_count: u8 = 0u8
+
+    if alive {
+        let armor_slots: [u16; 4] = [SLOT_BOOTS, SLOT_LEGGINGS, SLOT_CHESTPLATE, SLOT_HELMET]
+        let k: u64 = 0u64
+        while k < 4u64 {
+            let s: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, armor_slots[k]))
+            if s.item_hash == st.cat.h_awk_armor[k] { awk_count += 1u8 }
+            if cat_find_tinkerable(st.cat, s.item_hash).is_some() {
+                let ad: AugmentData = read_augments(st.cat, s.meta_id)
+                let pair: [u8; 2] = [ad.slot0, ad.slot1]
+                let pi: u64 = 0u64
+                while pi < 2u64 {
+                    let aidx: u8 = pair[pi]
+                    if aidx.to_u64() < st.cat.augments.len() {
+                        let ak: u8 = st.cat.augments[aidx.to_u64()].kind
+                        let amp: u8 = st.cat.augments[aidx.to_u64()].amp
+                        if ak == AUG_FLIGHT { want_flight = true }
+                        else if ak == AUG_STEP_ASSIST && !sneaking { want_step = true }
+                        else if ak == AUG_NO_FALL { want_no_fall = true }
+                        else if ak == AUG_HEALTH_BOOST {
+                            let b: i32 = 4i32 * amp.to_i32()
+                            if b > want_hp { want_hp = b }
+                        } else if ak == AUG_SPEED {
+                            if amp > want_spd { want_spd = amp }
+                        } else if ak == AUG_ABSORPTION {
+                            apply_absorption(pid, amp)
+                        } else if (st.server_tick % 4u64) == 0u64 {
+                            match ak {
+                                AUG_LUCK => hk_apply_eff(pid, "luck", 40i32, amp),
+                                AUG_NIGHT_VISION => hk_apply_eff(pid, "night_vision", 240i32, 0u8),
+                                AUG_WATER_BREATHING => hk_apply_eff(pid, "water_breathing", 40i32, 0u8),
+                                AUG_JUMP_BOOST => hk_apply_eff(pid, "jump_boost", 40i32, amp),
+                                AUG_FIRE_RES => hk_apply_eff(pid, "fire_resistance", 40i32, 0u8),
+                                AUG_HASTE => hk_apply_eff(pid, "haste", 40i32, amp),
+                                AUG_SLOW_FALLING => hk_apply_eff(pid, "slow_falling", 10i32, 0u8),
+                                // Resistance augments (removes active vanilla and modded debuffs)
+                                AUG_NAUSEA_RES => hk_apply_eff(pid, "nausea", 0i32, 0u8),
+                                AUG_BLINDNESS_RES => hk_apply_eff(pid, "blindness", 0i32, 0u8),
+                                AUG_WEAKNESS_RES => hk_apply_eff(pid, "weakness", 0i32, 0u8),
+                                AUG_SLOWNESS_RES => hk_apply_eff(pid, "slowness", 0i32, 0u8),
+                                AUG_POISON_RES => hk_apply_eff(pid, "poison", 0i32, 0u8),
+                                AUG_MINING_FATIGUE_RES => hk_apply_eff(pid, "mining_fatigue", 0i32, 0u8),
+                                AUG_HUNGER_RES => hk_apply_eff(pid, "hunger", 0i32, 0u8),
+                                AUG_WITHER_RES => hk_apply_eff(pid, "wither", 0i32, 0u8),
+                                _ => {},
+                            }
+                        }
+                    }
+                    pi += 1u64
+                }
+            }
+            k += 1u64
+        }
+
+        // Main-hand Strength augment + active Essence Watering Can auto-water
+        let sel: u32 = marrow.WorldRead.player_selected_slot(pid.to_u64())
+        if sel <= 8u32 {
+            let mh: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, sel.to_u16()))
+            if cat_find_tinkerable(st.cat, mh.item_hash).is_some() {
+                let ad: AugmentData = read_augments(st.cat, mh.meta_id)
+                let pair: [u8; 2] = [ad.slot0, ad.slot1]
+                let pi: u64 = 0u64
+                while pi < 2u64 {
+                    let aidx: u8 = pair[pi]
+                    if aidx.to_u64() < st.cat.augments.len() && st.cat.augments[aidx.to_u64()].kind == AUG_STRENGTH {
+                        let b: i32 = 5i32 * st.cat.augments[aidx.to_u64()].amp.to_i32()
+                        if b > want_str { want_str = b }
+                    }
+                    pi += 1u64
+                }
+            } else {
+                auto_water(mut st, pid, mh)
+            }
+        }
+
+        if awk_count == 4u8 && st.cfg.awakened_supremium_set_bonus {
+            let dim = marrow.WorldRead.player_dim(pid)
+            let now = match marrow.WorldRead.world_info(dim) {
+                .Some(info) => info.game_time,
+                .None => st.server_tick.to_i64(),
+            }
+            if now % 20i64 == 0i64 {
+                let pp = marrow.WorldRead.player_pos(pid)
+                let (cx, cy, cz) = growth_cube_center(pp.x, pp.y, pp.z)
+                let rng = st.rng
+                growth_cube_tick(st.cat, st.cfg, mut rng, dim, cx, cy, cz)
+                st.rng = rng
+            }
+        }
+    }
+
+    // Apply/revoke Flight
+    if want_flight && !ps.flight_granted {
+        let _: bool = marrow.WorldWrite.player_set_move(pid, marrow.MOVE_ALLOW_FLIGHT, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        ps.flight_granted = true
+    } else if !want_flight && ps.flight_granted {
+        if !creative_or_spec {
+            let _: bool = marrow.WorldWrite.player_set_move(pid, marrow.MOVE_UPDATE_FLIGHT, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        }
+        ps.flight_granted = false
+    }
+    if want_no_fall {
+        let _: bool = marrow.WorldWrite.player_set_move(pid, marrow.MOVE_NO_FALL_DAMAGE, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    }
+    // Step Assist (+1.0 step_height)
+    if want_step != ps.step_applied {
+        if want_step {
+            let _: bool = marrow.WorldWrite.entity_attr_modifier_set(eid, mc_hash("step_height"), "mysticalagriculture:step_assist_augment", 1.0, marrow.ATTR_OP_ADD_VALUE, false)
+        } else {
+            let _: bool = marrow.WorldWrite.entity_attr_modifier_remove(eid, mc_hash("step_height"), "mysticalagriculture:step_assist_augment")
+        }
+        ps.step_applied = want_step
+    }
+    // Health Boost (+4 * amp max_health)
+    if want_hp != ps.health_boost {
+        if want_hp > 0i32 {
+            let _: bool = marrow.WorldWrite.entity_attr_modifier_set(eid, mc_hash("max_health"), "mysticalagriculture:health_boost_augment", want_hp.to_f64(), marrow.ATTR_OP_ADD_VALUE, false)
+        } else {
+            let _: bool = marrow.WorldWrite.entity_attr_modifier_remove(eid, mc_hash("max_health"), "mysticalagriculture:health_boost_augment")
+            if v.health > 20.0f32 && alive {
+                let _: bool = marrow.WorldWrite.player_set_health(pid, 20.0f32)
+            }
+        }
+        ps.health_boost = want_hp
+    }
+    // Strength (+5 * amp attack_damage)
+    if want_str != ps.strength_boost {
+        if want_str > 0i32 {
+            let _: bool = marrow.WorldWrite.entity_attr_modifier_set(eid, mc_hash("attack_damage"), "mysticalagriculture:strength_augment", want_str.to_f64(), marrow.ATTR_OP_ADD_VALUE, false)
+        } else {
+            let _: bool = marrow.WorldWrite.entity_attr_modifier_remove(eid, mc_hash("attack_damage"), "mysticalagriculture:strength_augment")
+        }
+        ps.strength_boost = want_str
+    }
+    // Speed (+0.25 * amp multiplied base movement_speed)
+    if want_spd != ps.speed_amp {
+        if want_spd > 0u8 {
+            let _: bool = marrow.WorldWrite.entity_attr_modifier_set(eid, mc_hash("movement_speed"), "mysticalagriculture:speed_augment", want_spd.to_f64() * 0.25, marrow.ATTR_OP_ADD_MULTIPLIED_BASE, false)
+        } else {
+            let _: bool = marrow.WorldWrite.entity_attr_modifier_remove(eid, mc_hash("movement_speed"), "mysticalagriculture:speed_augment")
+        }
+        ps.speed_amp = want_spd
+    }
+    st.abilities[ai_idx] = ps
+}
+
+priv fn hk_refund_augments_on_break(mut st: MaLiveState, pid: u32, ad: AugmentData) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let fb: PosKey = pos_key(0i32, 0i32, 64i32, 0i32)
+    if ad.slot0.to_u64() < st.cat.augments.len() {
+        let h0: u64 = st.cat.augments[ad.slot0.to_u64()].item_hash
+        hk_give_or_queue(mut st, pid, fb, stack_new(h0, 1u32, 0u32))
+    }
+    if ad.slot1.to_u64() < st.cat.augments.len() {
+        let h1: u64 = st.cat.augments[ad.slot1.to_u64()].item_hash
+        hk_give_or_queue(mut st, pid, fb, stack_new(h1, 1u32, 0u32))
+    }
+}
+
+/// Combat damage hook (`HOOK_COMBAT_DAMAGE`): `NoFallDamage` and `AttackAOE` augments.
+pub fn on_combat_damage() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let ci: marrow.CombatEventInfo = marrow.Core.combat_info()
+    if (ci.flags & marrow.COMBAT_FLAG_ITEM_ENTITY) != 0u32 { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+
+    // NoFallDamage on boots
+    if (ci.flags & marrow.COMBAT_FLAG_IS_FALL) != 0u32 {
+        let tid: u32 = (ci.target_id & 0xFFFF_FFFFu64).to_u32()
+        if tid != 0u32 {
+            let boots: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(tid, SLOT_BOOTS))
+            if cat_find_tinkerable(sl[0u64].cat, boots.item_hash).is_some() {
+                let ad: AugmentData = read_augments(sl[0u64].cat, boots.meta_id)
+                let has_nf: bool = (ad.slot0.to_u64() < sl[0u64].cat.augments.len() && sl[0u64].cat.augments[ad.slot0.to_u64()].kind == AUG_NO_FALL)
+                    || (ad.slot1.to_u64() < sl[0u64].cat.augments.len() && sl[0u64].cat.augments[ad.slot1.to_u64()].kind == AUG_NO_FALL)
+                if has_nf {
+                    marrow.WorldWrite.set_damage_out(0.0f32)
+                    marrow.Core.cancel_event()
+                }
+            }
+        }
+        return
+    }
+
+    // Attack AOE checks the existing cooldown; a sweep does not add one.
+    if (ci.flags & marrow.COMBAT_FLAG_DIRECT) != 0u32 && ci.attacker_id != 0u64 {
+        let aid: u32 = (ci.attacker_id & 0xFFFF_FFFFu64).to_u32()
+        let sel: u32 = marrow.WorldRead.player_selected_slot(aid.to_u64())
+        if sel <= 8u32 {
+            let mh: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(aid, sel.to_u16()))
+            if cat_find_tinkerable(sl[0u64].cat, mh.item_hash).is_some() {
+                let ad = read_augments(sl[0u64].cat, mh.meta_id)
+                let cooldown = marrow.WorldRead.player_item_cooldown(aid, mh.item_hash)
+                attack_aoe_sweep(sl[0u64].cat, ad, aid, ai.EntityId { bits: ci.target_id }, cooldown)
+            }
+        }
+    }
+}

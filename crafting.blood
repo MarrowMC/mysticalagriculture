@@ -1,0 +1,175 @@
+namespace mysticalagriculture
+
+// ---- Custom crafting (`on_craft_eval`) ----
+
+/// Evaluates all `marrow:custom_crafting` recipes (8 crystal, 86 transfer, 7 farmland_till, soul_jar_empty, seed_crafting).
+pub fn eval_custom_craft(cat: MaCatalog, rb: MaRecipeBook, cfg: MaConfig, ci: marrow.CraftInput) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let w: u64 = ci.width.to_u64()
+    let h: u64 = ci.height.to_u64()
+    let total: u64 = w * h
+    if total == 0u64 || total > 9u64 || ci.slots.len() < total { return }
+    let empty_rem: [marrow.StackHandle; 0] = []
+
+    if ci.recipe_hash == ma_hash("essence_conversion") {
+        if conversion_result(cat, rb, ci) is .Some(out) {
+            let _ = marrow.WorldWrite.set_craft_output(stack_to_handle(out), empty_rem)
+        }
+        return
+    }
+
+    // 1. soul_jar_empty
+    if ci.recipe_hash == cat.h_rec_soul_jar_empty {
+        let found: u32 = 0u32
+        let ok: bool = true
+        let i: u64 = 0u64
+        while i < total {
+            let s: MaStack = stack_from_handle(ci.slots[i])
+            if !stack_is_empty(s) {
+                if s.item_hash == cat.h_soul_jar && read_soul_jar(cat, s.meta_id).milli > 0u32 {
+                    found += 1u32
+                } else {
+                    ok = false
+                }
+            }
+            i += 1u64
+        }
+        if ok && found == 1u32 {
+            let _: bool = marrow.WorldWrite.set_craft_output(stack_to_handle(stack_new(cat.h_soul_jar, 1u32, 0u32)), empty_rem)
+        }
+        return
+    }
+
+    // 2. seed_crafting (3x3, only when cfg.seed_crafting_recipes is true)
+    if ci.recipe_hash == cat.h_rec_seed_crafting {
+        if !cfg.seed_crafting_recipes || w != 3u64 || h != 3u64 { return }
+        if seed_grid_result(cat, rb, ci.slots.view_of()) is .Some(seed) {
+            let out: MaStack = stack_new(seed, 1u32, 0u32)
+            let _: bool = marrow.WorldWrite.set_craft_output(stack_to_handle(out), empty_rem)
+        }
+        return
+    }
+
+    // 3. farmland_till (7 shapeless recipes: hoe + dirt + optional essence; damages hoe by 1)
+    let fi: u64 = 0u64
+    while fi < rb.farmland_till.len() {
+        let ft: FarmlandTillSpec = rb.farmland_till[fi]
+        if ft.id_hash == ci.recipe_hash {
+            let hoe_idx: i32 = -1i32
+            let got_dirt: bool = false
+            let got_ess: bool = ft.essence_hash == 0u64
+            let bad: bool = false
+            let i: u64 = 0u64
+            while i < total {
+                let s: MaStack = stack_from_handle(ci.slots[i])
+                if !stack_is_empty(s) {
+                    if !got_dirt && s.item_hash == cat.h_mc_dirt {
+                        got_dirt = true
+                    } else if !got_ess && s.item_hash == ft.essence_hash {
+                        got_ess = true
+                    } else if hoe_idx < 0i32 && item_tag_matches(cat.h_tag_hoes, s.item_hash) {
+                        hoe_idx = i.to_i32()
+                    } else {
+                        bad = true
+                    }
+                }
+                i += 1u64
+            }
+            if !bad && got_dirt && got_ess && hoe_idx >= 0i32 {
+                let rems: [marrow.StackHandle; 9] = [marrow.stack_handle_empty(); 9]
+                let hs: MaStack = stack_from_handle(ci.slots[hoe_idx.to_u64()])
+                let keep_hoe: MaStack = match marrow.WorldRead.item_details_for(hs.item_hash, hs.meta_id) {
+                    .Some(det) => {
+                        if det.max_damage == 0u32 || (det.flags & marrow.ITEM_FLAG_UNBREAKABLE) != 0u32 {
+                            stack_new(hs.item_hash, 1u32, hs.meta_id)
+                        } else if det.damage + 1u32 >= det.max_damage {
+                            stack_empty()
+                        } else {
+                            stack_new(hs.item_hash, 1u32, write_item_damage(hs.meta_id, det.damage + 1u32))
+                        }
+                    },
+                    .None => stack_new(hs.item_hash, 1u32, hs.meta_id),
+                }
+                rems[hoe_idx.to_u64()] = stack_to_handle(keep_hoe)
+                let _: bool = marrow.WorldWrite.set_craft_output(
+                    stack_to_handle(stack_new(ft.result_hash, 1u32, 0u32)),
+                    rems[0u64..total],
+                )
+            }
+            return
+        }
+        fi += 1u64
+    }
+
+    // 4. Shaped custom (8 crystal + 86 transfer_damage / transfer_components)
+    let si: u64 = 0u64
+    while si < rb.shaped_custom.len() {
+        let r: view ShapedCustomRecipe = rb.shaped_custom[si]
+        if r.id_hash == ci.recipe_hash {
+            if r.width.to_u64() != w || r.height.to_u64() != h { return }
+            let ok: bool = true
+            let i: u64 = 0u64
+            while i < total {
+                if !ing_matches(cat, r.ings[i], stack_from_handle(ci.slots[i])) {
+                    ok = false
+                    break
+                }
+                i += 1u64
+            }
+            if !ok { return }
+            if r.mode == 0u8 {
+                // Infusion crystal recipe: keep master crystal forever, increment basic crystal uses (break at max).
+                let rems: [marrow.StackHandle; 9] = [marrow.stack_handle_empty(); 9]
+                let k: u64 = 0u64
+                while k < total {
+                    let s: MaStack = stack_from_handle(ci.slots[k])
+                    if s.item_hash == cat.h_master_crystal {
+                        rems[k] = stack_to_handle(stack_new(cat.h_master_crystal, 1u32, s.meta_id))
+                    } else if s.item_hash == cat.h_crystal {
+                        let used: u32 = read_crystal_uses(cat, s.meta_id)
+                        let next_used: u32 = used + 1u32
+                        if next_used < cfg.infusion_crystal_uses {
+                            let nm: u32 = write_crystal_uses(s.meta_id, next_used, cfg.infusion_crystal_uses)
+                            rems[k] = stack_to_handle(stack_new(cat.h_crystal, 1u32, nm))
+                        }
+                    }
+                    k += 1u64
+                }
+                let _: bool = marrow.WorldWrite.set_craft_output(
+                    stack_to_handle(stack_new(r.result_hash, r.result_count, 0u32)),
+                    rems[0u64..total],
+                )
+            } else {
+                // Transfer components (and damage/enchantments/augments) from the source gear/watering-can slot.
+                let src_meta: u32 = 0u32
+                if r.transfer_slot.to_u64() < total {
+                    src_meta = stack_from_handle(ci.slots[r.transfer_slot.to_u64()]).meta_id
+                } else {
+                    let k: u64 = 0u64
+                    while k < total {
+                        let s: MaStack = stack_from_handle(ci.slots[k])
+                        if cat_find_tinkerable(cat, s.item_hash).is_some() || cat_find_watering_can(cat, s.item_hash).is_some() || s.meta_id != 0u32 {
+                            src_meta = s.meta_id
+                            if cat_find_tinkerable(cat, s.item_hash).is_some() { break }
+                        }
+                        k += 1u64
+                    }
+                }
+                let _: bool = marrow.WorldWrite.set_craft_output(
+                    stack_to_handle(stack_new(r.result_hash, r.result_count, src_meta)),
+                    empty_rem,
+                )
+            }
+            return
+        }
+        si += 1u64
+    }
+}
+
+/// Extended `.CraftEval` hook for `marrow:custom_crafting` recipes.
+pub fn on_craft_eval() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let .Some(ci) = marrow.WorldWrite.craft_input() else { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    eval_custom_craft(sl[0u64].cat, sl[0u64].rb, sl[0u64].cfg, ci)
+}

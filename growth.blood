@@ -1,0 +1,305 @@
+namespace mysticalagriculture
+
+/// Computes exact `(essence_count, seed_count, fertilized_count)` for harvesting a mature MA crop.
+/// Matches upstream `MysticalCropBlock.getDrops` and `InferiumCropBlock.getDrops`.
+@budget(max_heap_allocs: 0)
+pub fn roll_crop_drops(
+    is_inferium: bool,
+    crop_tier_val: u8,
+    farmland_tier: u8,
+    cfg: MaConfig,
+    r0_bps: u32,
+    r1_bps: u32,
+    r2_bps: u32,
+) -> (u32, u32, u32) {
+    // Secondary chance: +10% on any essence farmland, +10% on effective farmland.
+    let sec_bps: u32 = if farmland_tier > 0u8 {
+        if crop_effective_farmland(crop_tier_val, farmland_tier) { 2000u32 } else { 1000u32 }
+    } else {
+        0u32
+    }
+    if is_inferium {
+        let ess: u32 = 1u32
+        if farmland_tier > 0u8 {
+            let t: u32 = farmland_tier.to_u32()
+            ess = (t + 1u32) / 2u32
+            if t > 1u32 && (t % 2u32) == 0u32 && r0_bps < 5000u32 {
+                ess += 1u32
+            }
+        }
+        let seeds: u32 = if cfg.secondary_seed_drops && r1_bps < sec_bps { 2u32 } else { 1u32 }
+        return (ess, seeds, 0u32)
+    }
+    let ess: u32 = if r0_bps < sec_bps { 2u32 } else { 1u32 }
+    let seeds: u32 = if cfg.secondary_seed_drops && r1_bps < sec_bps { 2u32 } else { 1u32 }
+    let fert: u32 = if r2_bps < cfg.fertilized_essence_bps { 1u32 } else { 0u32 }
+    (ess, seeds, fert)
+}
+
+/// Sets a Mystical Agriculture crop's `age` (`0..=7`) at `pos`.
+pub fn set_crop_age(cat: MaCatalog, crop_idx: u64, pos: PosKey, age: i32) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let a: i32 = std.num.clamp(age, 0i32, 7i32)
+    let name: str = "mysticalagriculture:${cat.crops[crop_idx].id}_crop[age=${a}]"
+    let .Some(sid) = marrow.WorldRead.block_state_id(name) else { return false }
+    marrow.WorldWrite.set_block(pos.dim, pos.x, pos.y, pos.z, sid)
+    true
+}
+
+/// Sets an infused farmland's `moisture` (`0..=7`) at `pos`.
+pub fn set_farmland_moisture(tier: u8, pos: PosKey, moisture: i32) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let m: i32 = std.num.clamp(moisture, 0i32, 7i32)
+    let name: str = if tier == 0u8 {
+        "minecraft:farmland[moisture=${m}]"
+    } else {
+        "mysticalagriculture:${tier_prefix(tier)}_farmland[moisture=${m}]"
+    }
+    let .Some(sid) = marrow.WorldRead.block_state_id(name) else { return false }
+    marrow.WorldWrite.set_block(pos.dim, pos.x, pos.y, pos.z, sid)
+    true
+}
+
+/// Returns `true` when `farmland_tier` (`1..=6`) is the effective farmland for crop tier
+/// `crop_tier_val`: the exact tier farmland or `#mysticalagriculture:always_effective_farmland`
+/// (`awakened_supremium_farmland`, tier `6`), matching upstream `CropTier.isEffectiveFarmland`.
+@budget(max_heap_allocs: 0)
+pub fn crop_effective_farmland(crop_tier_val: u8, farmland_tier: u8) -> bool {
+    farmland_tier > 0u8 && (farmland_tier == crop_tier_val || farmland_tier == 6u8)
+}
+
+/// Maps a soil `moisture` value (`-1` when the state has no `moisture` property) to its vanilla
+/// `CropBlock.getGrowthSpeed` contribution: `0` non-farmland, `1` dry farmland, `3` moist farmland.
+@budget(max_heap_allocs: 0)
+pub fn crop_soil_value(moisture: i32) -> u8 {
+    if moisture < 0i32 { 0u8 } else if moisture > 0i32 { 3u8 } else { 1u8 }
+}
+
+/// Computes the vanilla `CropBlock.randomTick` denominator `(int)(25.0 / growthSpeed) + 1`.
+/// `center_soil` is the `crop_soil_value` below the crop, `adj_soil_sum` the sum of the 8 adjacent
+/// `crop_soil_value`s, and the `same_*` flags whether a neighboring crop of the same block sits on
+/// the east/west axis, the north/south axis, or diagonally (vanilla halves speed when both axes or
+/// a diagonal match).
+@budget(max_heap_allocs: 0)
+pub fn crop_growth_denom(center_soil: u8, adj_soil_sum: u32, same_ew: bool, same_ns: bool, same_diag: bool) -> u32 {
+    // growthSpeed = (4 + 4 * center + sum(adjacent contributions)) / 4; same-crop halves it to / 8.
+    let units: u32 = 4u32 + center_soil.to_u32() * 4u32 + adj_soil_sum
+    let numerator: u32 = if (same_ew && same_ns) || same_diag { 200u32 } else { 100u32 }
+    (numerator / units) + 1u32
+}
+
+/// Returns `true` when a crop may grow on `farmland_tier` under the config: inferium is exempt
+/// from `requiresEffectiveFarmland`, and other crops need effective farmland.
+@budget(max_heap_allocs: 0)
+pub fn crop_farmland_allows(crop_id: str, crop_tier_val: u8, farmland_tier: u8, requires_effective: bool) -> bool {
+    if !requires_effective { return true }
+    if crop_id == "inferium" { return true }
+    crop_effective_farmland(crop_tier_val, farmland_tier)
+}
+
+/// Checks whether a Mystical Agriculture crop at `pos` is allowed to grow: inferium is exempt from
+/// `requiresEffectiveFarmland`, and other crops need their exact tier farmland (or awakened
+/// supremium farmland). Mirrors upstream `MysticalCropBlock.canGrow` farmland rules; no core crop
+/// defines a crux block or required biomes.
+pub fn crop_can_grow(cat: MaCatalog, cfg: MaConfig, crop_idx: u64, pos: PosKey) -> bool needs { marrow.WorldRead } {
+    if !cfg.requires_effective_farmland { return true }
+    let c: view CropSpec = cat.crops[crop_idx]
+    if c.id == "inferium" { return true }
+    let below_sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y - 1i32, pos.z)
+    let ft: u8 = cat_farmland_tier(cat, state_block_hash(below_sid))
+    crop_farmland_allows(c.id, c.tier_val, ft, true)
+}
+
+/// Performs one `randomTick` growth attempt on a Mystical Agriculture crop (returns `true` if grown).
+pub fn try_random_tick_ma_crop(
+    cat: MaCatalog,
+    cfg: MaConfig,
+    mut rng: prim.SplitMix64,
+    crop_idx: u64,
+    pos: PosKey,
+    sid: u32,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let age: i32 = state_int_prop(sid, "age")
+    if age < 0i32 || age >= 7i32 { return false }
+    if !crop_can_grow(cat, cfg, crop_idx, pos) { return false }
+    let (bl, sl) = marrow.WorldRead.light_at(pos.dim, pos.x, pos.y, pos.z)
+    let light: u8 = if bl > sl { bl } else { sl }
+    if light < 9u8 { return false }
+    let below_sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y - 1i32, pos.z)
+    let center_soil: u8 = crop_soil_value(state_int_prop(below_sid, "moisture"))
+    let crop_h: u64 = cat.crops[crop_idx].crop_hash
+    let adj_sum: u32 = 0u32
+    let same_ew: bool = false
+    let same_ns: bool = false
+    let same_diag: bool = false
+    let ndz: i32 = -1i32
+    while ndz <= 1i32 {
+        let ndx: i32 = -1i32
+        while ndx <= 1i32 {
+            if ndx != 0i32 || ndz != 0i32 {
+                let nsid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x + ndx, pos.y - 1i32, pos.z + ndz)
+                adj_sum += crop_soil_value(state_int_prop(nsid, "moisture")).to_u32()
+                if state_block_hash(nsid) == crop_h {
+                    if ndx == 0i32 { same_ns = true } else if ndz == 0i32 { same_ew = true } else { same_diag = true }
+                }
+            }
+            ndx += 1i32
+        }
+        ndz += 1i32
+    }
+    let denom: u32 = crop_growth_denom(center_soil, adj_sum, same_ew, same_ns, same_diag)
+    if rng_u32(mut rng, denom) == 0u32 {
+        return set_crop_age(cat, crop_idx, pos, age + 1i32)
+    }
+    false
+}
+
+/// Checks if water exists within `[-4..=4, 0..=1, -4..=4]` of farmland `pos` (vanilla `isNearWater`).
+pub fn farmland_near_water(pos: PosKey) -> bool needs { marrow.WorldRead } {
+    let dy: i32 = 0i32
+    while dy <= 1i32 {
+        let dz: i32 = -4i32
+        while dz <= 4i32 {
+            let dx: i32 = -4i32
+            while dx <= 4i32 {
+                if state_is_water(marrow.WorldRead.get_block(pos.dim, pos.x + dx, pos.y + dy, pos.z + dz), false) {
+                    return true
+                }
+                dx += 1i32
+            }
+            dz += 1i32
+        }
+        dy += 1i32
+    }
+    false
+}
+
+/// Sets a vanilla crop state's `age` to `max_age` by state name (`ns:path[age=N]`), returning its state ID.
+pub fn state_crop_max_age(sid: u32, max_age: u16) -> Option<u32> needs { marrow.WorldRead } {
+    if sid == 0u32 { return .None }
+    let buf: [u8; 160] = [0u8; 160]
+    let rc: i64 = marrow.WorldRead.block_state_name(sid, mut buf)
+    if rc <= 0i64 { return .None }
+    let n: u64 = if rc.to_u64() > 160u64 { 160u64 } else { rc.to_u64() }
+    let end: u64 = 0u64
+    while end < n && buf[end] != 91u8 {
+        end += 1u64
+    }
+    if (try std.text.from_utf8_slice(buf[0u64..end])) is .Ok { value } {
+        return marrow.WorldRead.block_state_id("${value}[age=${max_age}]")
+    }
+    .None
+}
+
+/// Applies `FertilizedEssence` (`instant = false`, `+2..5` stages) or `MysticalFertilizer` (`instant = true`, max age).
+pub fn apply_ma_fertilizer(
+    cat: MaCatalog,
+    cfg: MaConfig,
+    mut rng: prim.SplitMix64,
+    pos: PosKey,
+    instant: bool,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z)
+    if sid == 0u32 { return false }
+    let bh: u64 = state_block_hash(sid)
+    if cat_find_crop_by_block(cat, bh) is .Some(ci) {
+        let age: i32 = state_int_prop(sid, "age")
+        if age < 0i32 || age >= 7i32 { return false }
+        if !crop_can_grow(cat, cfg, ci, pos) { return false }
+        let next_age: i32 = if instant { 7i32 } else { std.num.min(7i32, age + rng_range(mut rng, 2i32, 5i32)) }
+        if set_crop_age(cat, ci, pos, next_age) {
+            let _: bool = marrow.WorldWrite.level_event(pos.dim, 1505u32, pos.x, pos.y, pos.z, 0u32)
+            return true
+        }
+        return false
+    }
+    // Vanilla and cross-mod CropBlock / SaplingBlock / BonemealableBlock via apply_bonemeal_ex.
+    if instant {
+        let crop_flags: u32 = marrow.BONEMEAL_FORCE_SUCCESS | marrow.BONEMEAL_ALLOW_MARROW
+        if marrow.WorldRead.block_plant_info(sid) is .Some(pi) {
+            if pi.kind == marrow.PLANT_CROP {
+                // Upstream `MysticalFertilizerItem` sets a `CropBlock` straight to its max age.
+                if pi.is_mature || pi.max_age == 0u16 { return false }
+                let grew: bool = false
+                if state_crop_max_age(sid, pi.max_age) is .Some(nsid) {
+                    grew = marrow.WorldWrite.set_block_flags(pos.dim, pos.x, pos.y, pos.z, nsid, marrow.SET_BLOCK_UPDATE_CLIENTS)
+                }
+                if !grew {
+                    grew = marrow.WorldWrite.apply_bonemeal_ex(pos.dim, pos.x, pos.y, pos.z, crop_flags)
+                }
+                if grew {
+                    let _: bool = marrow.WorldWrite.level_event(pos.dim, 1505u32, pos.x, pos.y, pos.z, 0u32)
+                    return true
+                }
+                return false
+            }
+        }
+        let tree_flags: u32 = marrow.BONEMEAL_FORCE_SUCCESS | marrow.BONEMEAL_GROW_TREE | marrow.BONEMEAL_ALLOW_MARROW
+        if marrow.WorldWrite.apply_bonemeal_ex(pos.dim, pos.x, pos.y, pos.z, tree_flags) {
+            let _: bool = marrow.WorldWrite.level_event(pos.dim, 1505u32, pos.x, pos.y, pos.z, 0u32)
+            return true
+        }
+        return false
+    }
+    if marrow.WorldWrite.apply_bonemeal_ex(pos.dim, pos.x, pos.y, pos.z, marrow.BONEMEAL_ALLOW_MARROW) {
+        let _: bool = marrow.WorldWrite.level_event(pos.dim, 1505u32, pos.x, pos.y, pos.z, 0u32)
+        return true
+    }
+    false
+}
+
+/// Extended `.BlockEvent` hook: crop `randomTick`, vanilla-bonemeal veto on MA crops, farmland hydration.
+pub fn on_block_event() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(ev) = marrow.WorldWrite.block_event() else { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let pos: PosKey = pos_key(ev.dim, ev.x, ev.y, ev.z)
+
+    if ev.kind == marrow.BEV_BONEMEAL_CHECK {
+        // Upstream MysticalCropBlock.isBonemealSuccess returns false (use Fertilized Essence / Mystical Fertilizer).
+        if cat_find_crop_by_block(sl[0u64].cat, ev.block_hash).is_some() {
+            let _: bool = marrow.WorldWrite.block_event_reply(marrow.BEV_REPLY_CANCEL, 0u32, 0u32)
+        }
+        return
+    }
+    if ev.kind == marrow.BEV_RANDOM_TICK {
+        if cat_find_crop_by_block(sl[0u64].cat, ev.block_hash) is .Some(ci) {
+            let rng_b: prim.SplitMix64 = sl[0u64].rng
+            let _: bool = try_random_tick_ma_crop(sl[0u64].cat, sl[0u64].cfg, mut rng_b, ci, pos, ev.state)
+            sl[0u64].rng = rng_b
+            return
+        }
+        let ft: u8 = cat_farmland_tier(sl[0u64].cat, ev.block_hash)
+        if ft > 0u8 {
+            let moist: i32 = std.num.max(0i32, state_int_prop(ev.state, "moisture"))
+            let raining: bool = match marrow.WorldRead.world_info(pos.dim) {
+                .Some(wi) => wi.rain > 0.2f32 && marrow.WorldRead.sees_sky(pos.dim, pos.x, pos.y + 1i32, pos.z),
+                .None => false,
+            }
+            if farmland_near_water(pos) || raining {
+                if moist < 7i32 { let _: bool = set_farmland_moisture(ft, pos, 7i32) }
+            } else if moist > 0i32 {
+                let _: bool = set_farmland_moisture(ft, pos, moist - 1i32)
+            }
+        }
+    }
+}
+
+/// Extended `.Dispense` hook: dispenses `FertilizedEssence` and `MysticalFertilizer` onto crops.
+pub fn on_dispense(ev: marrow.DispenseEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    if ev.is_dropper || ev.count == 0u32 { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    if ev.item_hash != sl[0u64].cat.h_fert_essence && ev.item_hash != sl[0u64].cat.h_myst_fert { return }
+    let (dx, dy, dz) = face_offset(ev.facing)
+    let tp: PosKey = pos_key(ev.dim, ev.x + dx, ev.y + dy, ev.z + dz)
+    let instant: bool = ev.item_hash == sl[0u64].cat.h_myst_fert
+    let rng_d: prim.SplitMix64 = sl[0u64].rng
+    let grew_d: bool = apply_ma_fertilizer(sl[0u64].cat, sl[0u64].cfg, mut rng_d, tp, instant)
+    sl[0u64].rng = rng_d
+    if grew_d {
+        let _: bool = marrow.WorldWrite.dispense_set_result(ev.item_hash, ev.meta_id, ev.count - 1u32)
+    } else {
+        let _: bool = marrow.WorldWrite.dispense_set_result(ev.item_hash, ev.meta_id, ev.count)
+    }
+}

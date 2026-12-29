@@ -1,5 +1,21 @@
 namespace mysticalagriculture
 
+/// Infusion Altar 8 pedestal relative `(dx, dz)` offsets.
+pub const INFUSION_OFFSETS: [(i32, i32); 8] = [
+    (3i32, 0i32), (0i32, 3i32), (-3i32, 0i32), (0i32, -3i32),
+    (2i32, 2i32), (2i32, -2i32), (-2i32, 2i32), (-2i32, -2i32),
+]
+
+/// Awakening Altar 4 cardinal pedestal relative `(dx, dz)` offsets.
+pub const AWAKENING_PED_OFFSETS: [(i32, i32); 4] = [
+    (-3i32, 0i32), (3i32, 0i32), (0i32, -3i32), (0i32, 3i32),
+]
+
+/// Awakening Altar 4 diagonal Essence Vessel relative `(dx, dz)` offsets.
+pub const AWAKENING_VESSEL_OFFSETS: [(i32, i32); 4] = [
+    (2i32, 2i32), (-2i32, -2i32), (2i32, -2i32), (-2i32, 2i32),
+]
+
 // An altar craft is a single transaction: first resolve every participant and
 // recipe, then compute all slot remainders before changing the world.
 priv struct AltarCraft {

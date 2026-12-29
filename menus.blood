@@ -1,5 +1,17 @@
 namespace mysticalagriculture
 
+pub const MAX_REACH_SQ: f64 = 64.0
+pub const SLOT_GUARD_TICKS: u64 = 6u64
+
+/// Pending `set_player_slot` guard to ignore stale host-mirror echoes.
+@derive(Copy, Eq)
+pub struct SlotGuard {
+    /// Expected stack written to the host.
+    pub expected: MaStack
+    /// Server tick until which stale mirror values are ignored.
+    pub until_tick: u64
+}
+
 // Sessions are keyed by the server-supplied player ID. The block inventory is
 // always read from MaWorld, never restored from a viewer's snapshot.
 @derive(Copy, Eq)

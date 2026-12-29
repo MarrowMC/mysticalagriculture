@@ -1,0 +1,172 @@
+namespace mysticalagriculture
+
+priv const MAX_C2S_PER_TICK: u32 = 32u32
+
+priv fn hk_send_c2s(mut st: MaLiveState, pkt: MaC2s) needs { marrow.Net } {
+    if st.has_local_server && st.client_pid != 0u32 {
+        if st.pending_c2s.len() < 64u64 {
+            st.pending_c2s.push(LocalAction { pid: st.client_pid, serial: st.client_menu.serial, pkt })
+        }
+        return
+    }
+    let buf: [u8; 32] = [0u8; 32]
+    let n = encode_menu_action(st.client_menu.serial, pkt, mut buf)
+    if n > 0u64 {
+        let _: bool = marrow.Net.send_server(st.cat.chan_c2s, buf[0u64..n])
+    }
+}
+
+// Server-side config transitions invalidate both the prototypes and client snapshots.
+priv fn hk_update_config(mut st: MaLiveState, cfg: MaConfig) {
+    st.cfg = cfg
+    st.default_comps_dirty = true
+    st.default_comps_next_tick = 0u64
+    st.creative_tab_dirty = true
+    st.creative_tab_next_tick = 0u64
+    st.config_sync_pending = true
+}
+
+priv fn hk_save_config(mut st: MaLiveState, cfg: MaConfig) needs { marrow.Save } {
+    config_save(cfg)
+    hk_update_config(mut st, cfg)
+}
+
+priv fn hk_send_config(st: MaLiveState, pid: u32) -> bool needs { marrow.Net } {
+    let buf: [u8; 25] = [0u8; 25]
+    buf[0u64] = S2C_CONFIG
+    config_encode(st.cfg, mut buf[1u64..25u64]) && marrow.Net.send_player(pid, st.cat.chan_s2c, buf)
+}
+
+priv fn hk_handle_c2s(mut st: MaLiveState, sender_id: u32, pkt: MaC2s) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    if sender_id == 0u32 { return }
+    match pkt {
+        .Close => { close_player_menu(mut st, sender_id) },
+        .SaveConfig { cfg } => {
+            if marrow.WorldRead.player_perm_level(sender_id) >= 2u8 {
+                hk_save_config(mut st, cfg)
+            }
+        },
+        .AoeOffset { dh, dv } => {
+            let (alive, _) = hk_player_alive_creative(sender_id)
+            if !alive { return }
+            let sel: u32 = marrow.WorldRead.player_selected_slot(sender_id.to_u64())
+            if sel > 8u32 { return }
+            let hs: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(sender_id, sel.to_u16()))
+            if cat_find_tinkerable(st.cat, hs.item_hash).is_none() { return }
+            let ad: AugmentData = read_augments(st.cat, hs.meta_id)
+            let mr: i32 = max_aoe_range(st.cat, ad).to_i32()
+            if mr <= 0i32 { return }
+            let nh: i8 = std.num.clamp(ad.off_h.to_i32() + dh.to_i32(), -mr, mr).to_i8()
+            let nv: i8 = std.num.clamp(ad.off_v.to_i32() + dv.to_i32(), -mr, mr).to_i8()
+            if nh != ad.off_h || nv != ad.off_v {
+                ad.off_h = nh
+                ad.off_v = nv
+                if try_write_augments(hs.meta_id, ad) is .Some(nm) {
+                    if marrow.WorldWrite.set_player_slot(sender_id, sel.to_u16(), stack_to_handle(stack_new(hs.item_hash, 1u32, nm))) {
+                        let _: bool = marrow.WorldWrite.send_player_message(sender_id, marrow.MSG_KIND_ACTIONBAR, "AOE Offset: (${nh}, ${nv})")
+                    }
+                }
+            }
+        },
+        .Click { screen_id, vslot, act, arg } => {
+            let .Some(mi) = menu_index(st.menus.view_of(), sender_id) else { return }
+            if st.menus[mi].screen != screen_id { return }
+            let .Some(ni) = menu_node(st, mi) else {
+                close_player_menu(mut st, sender_id)
+                return
+            }
+            let (_, creative) = hk_player_alive_creative(sender_id)
+            if !st.unmirrored_meta.is_empty() {
+                if hk_flush_unmirrored_meta(mut st) { marrow.Save.mark_dirty() }
+                if hk_node_has_unmirrored(st, st.world.nodes[ni]) || hk_meta_is_unmirrored(st, st.menus[mi].carried.meta_id) {
+                    return
+                }
+            }
+            let menu = st.menus[mi]
+            hk_click_menu(mut st, mut menu, ni, vslot, act, arg, creative)
+            st.menus[mi] = menu
+        },
+    }
+}
+
+/// Server-bound network hook (`HOOK_NET_C2S`).
+pub fn on_net_c2s() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Net, marrow.Save } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let ch: u64 = sl[0u64].cat.chan_c2s
+    while sl[0u64].c2s_this_tick < MAX_C2S_PER_TICK {
+        let .Some((sender_id, plen)) = marrow.Net.recv(ch, mut sl[0u64].c2s_buf.view_of_mut()) else { break }
+        sl[0u64].c2s_this_tick += 1u32
+        if sender_id == 0u32 || plen == 0u32 || plen.to_u64() > 64u64 { continue }
+        let .Some(pkt) = decode_client_action(sl[0u64], sender_id, sl[0u64].c2s_buf.view_of()[0u64..plen.to_u64()]) else { continue }
+        hk_handle_c2s(mut sl[0u64], sender_id, pkt)
+    }
+}
+
+/// Client-bound network hook (`HOOK_NET_S2C`).
+pub fn on_net_s2c() needs { marrow.Core, marrow.Net, marrow.Ui } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let ch: u64 = sl[0u64].cat.chan_s2c
+    let n: u32 = 0u32
+    while n < 32u32 {
+        let .Some((_s, plen)) = marrow.Net.recv(ch, mut sl[0u64].s2c_buf.view_of_mut()) else { break }
+        n += 1u32
+        if plen == 0u32 || plen.to_u64() > MENU_PACKET_LIMIT { continue }
+        let tag = sl[0u64].s2c_buf[0u64]
+        if tag == S2C_DISPLAY {
+            if !sl[0u64].has_local_server {
+                let display = std.mem.replace<MaDisplayClient>(mut sl[0u64].display, MaDisplayClient.new())
+                let _ = apply_display_packet(mut display, sl[0u64].s2c_buf.view_of()[0u64..plen.to_u64()], false)
+                sl[0u64].display = move display
+            }
+        } else if tag == S2C_MENU {
+            if !sl[0u64].has_local_server {
+                if decode_menu(sl[0u64].s2c_buf.view_of()[0u64..plen.to_u64()]) is .Some(viewer) {
+                    show_menu(mut sl[0u64], viewer)
+                }
+            }
+        } else if tag == S2C_CONFIG && plen == 25u32 {
+            if config_decode(sl[0u64].s2c_buf.view_of()[1u64..25u64]) is .Some(c) {
+                sl[0u64].cfg = c
+                sl[0u64].creative_tab_dirty = true
+                sl[0u64].creative_tab_next_tick = 0u64
+            }
+        } else if tag == S2C_OPEN_CONFIG && plen == 1u32 {
+            sl[0u64].pending_cfg_open = 2u8
+        } else if tag == S2C_XP_PICKUP && plen == 1u32 {
+            let _: bool = marrow.Ui.play_client_sound(mc_hash("entity.experience_orb.pickup"), 0u8, 0.2f32, 1.0f32, true, marrow.Vec3d { x: 0.0, y: 0.0, z: 0.0 })
+        }
+    }
+}
+
+/// Server command hook (`HOOK_COMMAND_EXEC`) for `/mysticalagriculture`.
+pub fn on_command_exec() needs { marrow.Core, marrow.Save, marrow.WorldWrite, marrow.Net } {
+    let ev: marrow.CommandEvent = marrow.current_command_event()
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let cfg: MaConfig = sl[0u64].cfg
+    let rep: MaCmdReply = eval_ma_command(mut cfg, ev.text, ev.perm_level)
+    if !rep.matched { return }
+    marrow.Core.cancel_event()
+    if rep.reload || rep.changed {
+        if rep.reload { hk_update_config(mut sl[0u64], config_load()) }
+        else { hk_save_config(mut sl[0u64], cfg) }
+        sl[0u64].default_comps_dirty = !hk_apply_default_components(sl[0u64].cfg)
+        sl[0u64].default_comps_next_tick = sl[0u64].server_tick + 20u64
+    }
+    if rep.open_config {
+        if ev.sender_id == 0u32 || ev.sender_id == sl[0u64].client_pid {
+            sl[0u64].pending_cfg_open = 2u8
+        } else {
+            let pkt: [u8; 1] = [S2C_OPEN_CONFIG]
+            let _: bool = marrow.Net.send_player(ev.sender_id, sl[0u64].cat.chan_s2c, pkt)
+        }
+    }
+    if !rep.message.is_empty() && ev.sender_id != 0u32 {
+        let _: bool = marrow.WorldWrite.send_player_message(ev.sender_id, marrow.MSG_KIND_SYSTEM, rep.message)
+    }
+}

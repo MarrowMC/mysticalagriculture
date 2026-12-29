@@ -50,8 +50,8 @@ The baseline is `769e646`. A tick-local `ProcessingTick` shares successful smelt
 ## Where parity rules live
 
 - `cultivation.blood` separates mod availability from live ingredient tags. `essence_recipes.blood` resolves optional outputs. A missing target must never create an unregistered item.
-- `altars.blood` resolves all remainders before mutating any slot; `processing.blood` checks capacity and energy before advancing a machine. `sim.blood` owns persistent state, container transactions and codecs.
-- `watering.blood` owns manual and active watering. `area_harvest.blood` queues secondary breaks through the host. `hooks.blood` connects these operations to world, player, save and UI events.
+- `altars.blood` resolves all remainders before mutating any slot; `processing.blood` checks capacity and energy before advancing a machine. `world.blood` owns node and accelerator storage. `inventory.blood` and `quick_move.blood` solve transactions; `menu_clicks.blood` commits them. `save_codec.blood` and `metadata.blood` own persisted bytes and component remapping.
+- `watering.blood` owns manual and active watering. `area_harvest.blood` queues secondary breaks through the host. `hooks.blood` coordinates world lifecycle and server ticks. `block_events.blood`, `item_actions.blood`, `network.blood` and `client.blood` handle their respective SDK events.
 
 ## 1. Blocks (210 total: 74 with block items + 136 crops)
 
