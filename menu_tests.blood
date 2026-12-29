@@ -152,7 +152,7 @@ test "remote menus re-intern component patches and reject partial state" {
         m.carried = stack_new(ma_hash("supremium_watering_can"), 1u32, meta)
         encode_menu(m)
     }
-    // Captured from 361dc9f: changing both halves of a codec must not hide format drift.
+    // Captured from 5d2ce7b: changing both halves of a codec must not hide format drift.
     assert std.hash.xxh64(bytes.view_of(), 0u64) == 11924317666296606861u64
     provide { marrow.SimHost(client) } {
         on_init()
