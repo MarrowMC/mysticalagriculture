@@ -133,7 +133,8 @@ priv fn collect_armor_effects(cat: MaCatalog, pid: u32, sneaking: bool, tick: u6
         let armor = stack_from_handle(marrow.WorldRead.player_slot_get(pid, slots[i]))
         if armor.item_hash == cat.h_awk_armor[i] { awakened += 1u8 }
         i += 1u64
-        if cat_find_tinkerable(cat, armor.item_hash).is_none() { continue }
+        // Plain gear still counts toward the set bonus but cannot hold augments.
+        if !meta_id_is_valid(armor.meta_id) || cat_find_tinkerable(cat, armor.item_hash).is_none() { continue }
         let equipped = read_augments(cat, armor.meta_id)
         let pair = [equipped.slot0, equipped.slot1]
         let j = 0u64
@@ -171,11 +172,13 @@ priv fn tick_player_augments(mut st: MaLiveState, pid: u32) needs { marrow.World
         let selected = marrow.WorldRead.player_selected_slot(pid.to_u64())
         if selected <= 8u32 {
             let held = stack_from_handle(marrow.WorldRead.player_slot_get(pid, selected.to_u16()))
-            if cat_find_tinkerable(st.cat, held.item_hash).is_some() {
-                let augments = read_augments(st.cat, held.meta_id)
-                desired.strength_boost = 5i32 * augment_amp(st.cat, augments, AUG_STRENGTH)
-            } else {
-                auto_water(mut st, pid, held)
+            if meta_id_is_valid(held.meta_id) {
+                if cat_find_tinkerable(st.cat, held.item_hash).is_some() {
+                    let augments = read_augments(st.cat, held.meta_id)
+                    desired.strength_boost = 5i32 * augment_amp(st.cat, augments, AUG_STRENGTH)
+                } else {
+                    auto_water(mut st, pid, held)
+                }
             }
         }
         if awakened == 4u8 && st.cfg.awakened_supremium_set_bonus { apply_set_bonus(mut st, pid) }

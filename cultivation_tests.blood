@@ -293,3 +293,41 @@ test "every crop maps back to its catalog entry and reprocesses into two matchin
     assert cat_find_crop_by_seed(cat, cat.crops[0u64].crop_hash).is_none()
     assert cat_find_crop_by_block(cat, cat.crops[0u64].seed_hash).is_none()
 }
+
+test "a stale accelerator revisits its replacement without advancing an unloaded or cooling one" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 401u32, "mysticalagriculture:inferium_growth_accelerator", true, 0u32, 1.0f32, [])
+    marrow.sim_register_block_state(sim, 402u32, "mysticalagriculture:prudentium_growth_accelerator", true, 0u32, 1.0f32, [])
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let cold = pos_key(0i32, 1i32, 64i32, 1i32)
+        let stale = pos_key(0i32, 2i32, 64i32, 1i32)
+        let unloaded = pos_key(0i32, 16i32, 64i32, 1i32)
+        let upgraded = pos_key(0i32, 3i32, 64i32, 1i32)
+        let live = pos_key(0i32, 4i32, 64i32, 1i32)
+        world_upsert_accel(mut sl[0u64].world, cold, 1u8, 2u32)
+        world_upsert_accel(mut sl[0u64].world, stale, 1u8, 1u32)
+        world_upsert_accel(mut sl[0u64].world, unloaded, 1u8, 1u32)
+        world_upsert_accel(mut sl[0u64].world, upgraded, 1u8, 1u32)
+        world_upsert_accel(mut sl[0u64].world, live, 1u8, 1u32)
+        marrow.WorldWrite.set_block(0i32, 3i32, 64i32, 1i32, 402u32)
+        marrow.WorldWrite.set_block(0i32, 4i32, 64i32, 1i32, 401u32)
+        sl[0u64].cfg.growth_accelerator_cooldown = 100u32
+        let expected = prim.SplitMix64.new(71u64)
+        sl[0u64].rng = expected
+        tick_accelerators(mut sl[0u64])
+        let entries = sl[0u64].world.accels.view_of()
+        assert entries.len() == 4u64
+        assert entries[0u64].pos == cold && entries[0u64].cooldown == 1u32
+        assert entries[1u64].pos == live && entries[1u64].cooldown == accelerator_delay(100u32, mut expected)
+        assert entries[2u64].pos == unloaded && entries[2u64].cooldown == 1u32
+        assert entries[3u64].pos == upgraded && entries[3u64].tier == 2u8
+        assert entries[3u64].cooldown == accelerator_delay(100u32, mut expected)
+        assert sl[0u64].rng.next_u64() == expected.next_u64()
+    }
+}

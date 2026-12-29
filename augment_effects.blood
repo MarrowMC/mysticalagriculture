@@ -333,6 +333,7 @@ pub fn growth_cube_cell_enabled(roll100: u32) -> bool {
 /// skip. MA crops use the mod's random tick; other plants must be in `#minecraft:crops`
 /// (`state.is(BlockTags.CROPS)`) and use `WorldWrite.random_tick_block`.
 pub fn growth_cube_tick(cat: MaCatalog, cfg: MaConfig, mut rng: prim.SplitMix64, dim: i32, cx: i32, cy: i32, cz: i32) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let ids = block_identities()
     let crops_tag: u64 = mc_hash("crops")
     let dy: i32 = -GROWTH_CUBE_RANGE
     while dy <= GROWTH_CUBE_RANGE {
@@ -344,7 +345,7 @@ pub fn growth_cube_tick(cat: MaCatalog, cfg: MaConfig, mut rng: prim.SplitMix64,
                     let p: PosKey = pos_key(dim, cx + dx, cy + dy, cz + dz)
                     let sid: u32 = marrow.WorldRead.get_block(dim, p.x, p.y, p.z)
                     if sid != 0u32 {
-                        let bh: u64 = state_block_hash(sid)
+                        let bh = scan_block_hash(mut ids, sid)
                         if bh != 0u64 {
                             if cat_find_crop_by_block(cat, bh) is .Some(ci) {
                                 let rng_sb: prim.SplitMix64 = rng

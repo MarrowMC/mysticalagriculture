@@ -165,10 +165,10 @@ priv fn fill_soul_jars(cat: MaCatalog, player: u32, soul: u8, capacity: u32, amo
 }
 
 priv fn drop_boss_rewards(mut st: MaLiveState, ev: marrow.LivingDeathEvent, player: u32, slot: u16, held: MaStack) needs { marrow.WorldRead, marrow.WorldWrite } {
-    let .Some(gear) = cat_find_tinkerable(st.cat, held.item_hash) else { return }
     let wither = ev.entity_type_hash == st.cat.h_ent_wither
     let dragon = ev.entity_type_hash == st.cat.h_ent_dragon
     if !wither && !dragon { return }
+    let .Some(gear) = cat_find_tinkerable(st.cat, held.item_hash) else { return }
     let velocity = marrow.Vec3d { x: 0.0, y: 0.1, z: 0.0 }
     let essence = if wither { st.cfg.wither_drops_essence } else { st.cfg.dragon_drops_essence }
     if essence {

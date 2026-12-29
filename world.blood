@@ -1,7 +1,7 @@
 namespace mysticalagriculture
 
 /// Integer block position with dimension ID.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Hash)
 pub struct PosKey {
     /// Dimension ID (`0` Overworld, `-1` Nether, `1` End).
     pub dim: i32
@@ -81,24 +81,37 @@ pub struct GrowthAccel {
 pub struct MaWorld {
     /// All placed block entities.
     pub nodes: Vec<MaNode>
+    // Derived only; iteration, save order and swap removal stay vector-based.
+    node_index: Map<PosKey, u64>
     /// All placed growth accelerators.
     pub accels: Vec<GrowthAccel>
 }
 
 /// Creates an empty `MaWorld`.
 pub fn MaWorld.new() -> MaWorld {
-    MaWorld { nodes: Vec.new<MaNode>(), accels: Vec.new<GrowthAccel>() }
+    MaWorld { nodes: Vec.new<MaNode>(), node_index: Map.new<PosKey, u64>(), accels: Vec.new<GrowthAccel>() }
 }
 
 /// Clears all nodes and accelerators.
 pub fn MaWorld.clear(mut w: MaWorld) {
     w.nodes.clear()
+    w.node_index.clear()
     w.accels.clear()
+}
+
+priv fn index_loaded_nodes(mut w: MaWorld) {
+    let i = 0u64
+    while i < w.nodes.len() {
+        w.node_index.insert(w.nodes[i].pos, i)
+        i += 1u64
+    }
 }
 
 /// Finds a node index by `pos`, or `.None`.
 @budget(max_heap_allocs: 0)
 pub fn world_find_node(w: MaWorld, pos: PosKey) -> Option<u64> {
+    if w.node_index.len() == w.nodes.len() { return w.node_index.lookup(pos) }
+    // Legacy saves with duplicate positions still use the first record.
     let i: u64 = 0u64
     while i < w.nodes.len() {
         if w.nodes[i].pos == pos { return .Some(i) }
@@ -119,6 +132,7 @@ pub fn world_upsert_node(mut w: MaWorld, pos: PosKey, kind: u8, facing: u8) -> u
     }
     let idx: u64 = w.nodes.len()
     w.nodes.push(MaNode.new(pos, kind, facing))
+    w.node_index.insert(pos, idx)
     idx
 }
 
@@ -127,8 +141,12 @@ pub fn world_remove_node(mut w: MaWorld, pos: PosKey) -> Option<MaNode> {
     let .Some(i) = world_find_node(w, pos) else { return .None }
     let removed: MaNode = w.nodes[i]
     let last: u64 = w.nodes.len() - 1u64
+    let indexed = w.node_index.len() == w.nodes.len()
+    if indexed { let _ = w.node_index.remove(pos) }
+    else { w.node_index.clear() }
     if i != last {
         w.nodes[i] = w.nodes[last]
+        if indexed { w.node_index.insert(w.nodes[i].pos, i) }
     }
     let _ = try w.nodes.pop()
     .Some(removed)
@@ -150,14 +168,17 @@ pub fn world_upsert_accel(mut w: MaWorld, pos: PosKey, tier: u8, cd_ticks: u32) 
     }
 }
 
-/// Removes a Growth Accelerator at `pos`.
+priv fn remove_accelerator_at(mut w: MaWorld, i: u64) {
+    let last = w.accels.len() - 1u64
+    if i != last { w.accels[i] = w.accels[last] }
+    let _ = try w.accels.pop()
+}
+
 pub fn world_remove_accel(mut w: MaWorld, pos: PosKey) {
-    let i: u64 = 0u64
+    let i = 0u64
     while i < w.accels.len() {
         if w.accels[i].pos == pos {
-            let last: u64 = w.accels.len() - 1u64
-            if i != last { w.accels[i] = w.accels[last] }
-            let _ = try w.accels.pop()
+            remove_accelerator_at(mut w, i)
             return
         }
         i += 1u64

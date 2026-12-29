@@ -132,3 +132,71 @@ test "growth uses the current soil state of each neighbor, including mixed rows"
         assert growth_denominator_at(pos, crop) == 4u32
     }
 }
+
+// Keep the two read paths independent: a complete snapshot needs no cell
+// queries, and a partial snapshot is never mixed with scalar results.
+priv layer SoilSnapshotOnly: marrow.WorldRead needs { marrow.WorldRead } {
+    fn get_block(_dim: i32, _x: i32, _y: i32, _z: i32) -> u32 {
+        assert false
+        0u32
+    }
+    ..
+}
+
+priv layer TruncatedSoilSnapshot: marrow.WorldRead needs { marrow.WorldRead } {
+    fn get_blocks(_dim: i32, _x: i32, _y: i32, _z: i32, _sx: u32, _sy: u32, _sz: u32, mut out: [u32]) -> u32 {
+        out[0u64] = 802u32
+        1u32
+    }
+    ..
+}
+
+test "soil reads one complete 3x3 footprint and retries incomplete replies at the original positions" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, -1i32, -1i32, 0i32, true)
+    marrow.sim_set_chunk_loaded(sim, -1i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 801u32, "minecraft:farmland[moisture=7]", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, 802u32, "mysticalagriculture:diamond_crop[age=2]", false, 0u32, 0.5f32, [])
+    provide { marrow.SimHost(sim) } {
+        let pos = pos_key(-1i32, 0i32, 64i32, 3i32)
+        let crop = ma_hash("diamond_crop")
+        marrow.WorldWrite.set_block(-1i32, 0i32, 63i32, 3i32, 801u32)
+        marrow.WorldWrite.set_block(-1i32, -1i32, 63i32, 3i32, 802u32)
+        provide { TruncatedSoilSnapshot } {
+            assert growth_denominator_at(pos, crop) == 7u32
+        }
+        provide { SoilSnapshotOnly } {
+            assert growth_denominator_at(pos, crop) == 7u32
+        }
+        marrow.WorldWrite.set_block(-1i32, 0i32, 63i32, 4i32, 802u32)
+        provide { SoilSnapshotOnly } {
+            assert growth_denominator_at(pos, crop) == 13u32
+        }
+    }
+}
+
+priv layer NoStateNameQuery: marrow.WorldRead needs { marrow.WorldRead } {
+    fn block_state_name(_state: u32, mut _out: [u8]) -> i64 {
+        assert false
+        -1i64
+    }
+    ..
+}
+
+test "a scan shares known state names, retries unknown states and handles collisions" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let ids = block_identities()
+    provide { marrow.SimHost(sim) } {
+        assert scan_block_hash(mut ids, 901u32) == 0u64
+        marrow.sim_register_block_state(sim, 901u32, "minecraft:farmland[moisture=1]", false, 0u32, 0.5f32, [])
+        marrow.sim_register_block_state(sim, 917u32, "minecraft:stone", false, 0u32, 1.5f32, [])
+        assert scan_block_hash(mut ids, 901u32) == mc_hash("farmland")
+        provide { NoStateNameQuery } {
+            assert scan_block_hash(mut ids, 901u32) == mc_hash("farmland")
+        }
+        assert scan_block_hash(mut ids, 917u32) == mc_hash("stone")
+        assert scan_block_hash(mut ids, 901u32) == mc_hash("farmland")
+    }
+}

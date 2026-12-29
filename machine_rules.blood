@@ -51,10 +51,10 @@ pub fn node_machine_stats(cat: MaCatalog, n: MaNode) -> MachineRates {
     machine_rates(n.kind, node_upgrade_tier(cat, n))
 }
 
-/// Never query fuel metadata while an existing burn is in progress.
+/// Query the host only when there is space to start a new burn.
 pub fn refuel_machine(mut n: MaNode, rates: MachineRates) -> bool needs { marrow.WorldRead } {
     let fuel = n.slots[rates.fuel_slot]
-    if n.fuel_left <= 0i32 && !stack_is_empty(fuel) {
+    if n.energy < rates.capacity && n.fuel_left <= 0i32 && !stack_is_empty(fuel) {
         let (burn_ticks, item, meta) = lookup_fuel(n.pos.dim, fuel.item_hash, fuel.meta_id)
         return node_step_fuel(mut n, rates, burn_ticks, stack_new(item, 1u32, meta))
     }

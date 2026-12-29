@@ -167,7 +167,7 @@ test "MAS1 v2 and MAPD v2 MCP1 round-trip, v1 compat, META_ID_INVALID, and corru
         assert false
         return
     }
-    // Captured from 361dc9f: changing both halves of a codec must not hide format drift.
+    // Captured from 5d2ce7b: changing both halves of a codec must not hide format drift.
     assert std.hash.xxh64(blob.view_of(), 0u64) == 16084057043196765239u64
     let .Some(dec) = world_decode_with_meta(blob.view_of()) else {
         assert false
@@ -388,4 +388,20 @@ test "MaMetaCache O(1) lifecycle, alloc_blood_meta_id wrap, and raw item_hash pr
     assert world_remap_meta_ids(mut w, remap, mut ws)
     assert w.nodes[ni].slots[0u64].meta_id == 2u32 && w.nodes[ni].slots[1u64].meta_id == 1u32
     assert w.nodes[ni].slots[0u64].item_hash == tricky_hash
+}
+
+test "legacy duplicate positions retain first-match lookup after removal" {
+    let world = MaWorld.new()
+    let pos = pos_key(0i32, -3i32, 80i32, 2i32)
+    let last = pos_key(1i32, -3i32, 80i32, 2i32)
+    world.nodes.push(MaNode.new(pos, BE_FURNACE, 2u8))
+    world.nodes.push(MaNode.new(pos, BE_HARVESTER, 2u8))
+    world.nodes.push(MaNode.new(last, BE_ENCHANTER, 2u8))
+    let saved = world_encode(world)
+    let .Some(restored) = world_decode(saved.view_of()) else { assert false; return }
+    assert world_find_node(restored, pos) == .Some(0u64)
+    let .Some(first) = world_remove_node(mut restored, pos) else { assert false; return }
+    assert first.kind == BE_FURNACE
+    assert world_find_node(restored, pos) == .Some(1u64)
+    assert world_find_node(restored, last) == .Some(0u64)
 }

@@ -105,6 +105,7 @@ pub fn do_water_area(
 ) needs { marrow.WorldRead, marrow.WorldWrite } {
     let half: i32 = watering_half(range)
     let dim: i32 = center.dim
+    let ids = block_identities()
     // Hydrate every vanilla or infused farmland block in the 3D cube.
     let dy: i32 = -half
     while dy <= half {
@@ -115,7 +116,7 @@ pub fn do_water_area(
                 let p: PosKey = pos_key(dim, center.x + dx, center.y + dy, center.z + dz)
                 let sid: u32 = marrow.WorldRead.get_block(p.dim, p.x, p.y, p.z)
                 if sid != 0u32 {
-                    let bh: u64 = state_block_hash(sid)
+                    let bh = scan_block_hash(mut ids, sid)
                     let is_vanilla: bool = bh == cat.h_mc_farmland
                     let ft: u8 = if is_vanilla { 0u8 } else { cat_farmland_tier(cat, bh) }
                     if (is_vanilla || ft > 0u8) && state_int_prop(sid, "moisture") < 7i32 {
@@ -153,7 +154,7 @@ pub fn do_water_area(
                 let p: PosKey = pos_key(dim, center.x + gdx, center.y + gdy, center.z + gdz)
                 let sid: u32 = marrow.WorldRead.get_block(p.dim, p.x, p.y, p.z)
                 if sid != 0u32 {
-                    let bh: u64 = state_block_hash(sid)
+                    let bh = scan_block_hash(mut ids, sid)
                     if cat_find_crop_by_block(cat, bh) is .Some(ci) {
                         let _: bool = try_random_tick_ma_crop(cat, cfg, mut rng, ci, p, sid)
                     } else if state_is_bonemealable(sid) || bh == mycelium_h || bh == chorus_h {

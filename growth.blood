@@ -107,12 +107,27 @@ pub fn crop_can_grow(cat: MaCatalog, cfg: MaConfig, crop_idx: u64, pos: PosKey) 
     crop_effective_farmland(c.tier_val, ft)
 }
 
-// Keep reading each position. Only the immutable properties of a repeated
-// block state can be reused; a missing host reply must be retried.
-priv fn growth_denominator_at(pos: PosKey, crop_hash: u64) -> u32 needs { marrow.WorldRead } {
+// The mirror returns X-fastest rows. A short read is not a snapshot; retry
+// the whole footprint. A missing section still gets the ordinary cell lookup.
+priv fn read_soil_bed(pos: PosKey) -> [u32; 9] needs { marrow.WorldRead } {
+    let bed = [0u32; 9]
+    let x = pos.x - 1i32
     let y = pos.y - 1i32
-    let below = marrow.WorldRead.get_block(pos.dim, pos.x, y, pos.z)
-    let center = crop_soil_value(state_int_prop(below, "moisture"))
+    let z = pos.z - 1i32
+    let complete = marrow.WorldRead.get_blocks(pos.dim, x, y, z, 3u32, 1u32, 3u32, mut bed) == 9u32
+    let i = 0u64
+    while i < bed.len() {
+        if !complete || bed[i] == marrow.BLOCK_UNLOADED {
+            bed[i] = marrow.WorldRead.get_block(pos.dim, x + (i % 3u64).to_i32(), y, z + (i / 3u64).to_i32())
+        }
+        i += 1u64
+    }
+    bed
+}
+
+priv fn growth_denominator_at(pos: PosKey, crop_hash: u64) -> u32 needs { marrow.WorldRead } {
+    let bed = read_soil_bed(pos)
+    let center = crop_soil_value(state_int_prop(bed[4u64], "moisture"))
     let previous = 0u32
     let contribution = 0u8
     let matches = false
@@ -120,28 +135,25 @@ priv fn growth_denominator_at(pos: PosKey, crop_hash: u64) -> u32 needs { marrow
     let east_west = false
     let north_south = false
     let diagonal = false
-    let dz = -1i32
-    while dz <= 1i32 {
-        let dx = -1i32
-        while dx <= 1i32 {
-            if dx != 0i32 || dz != 0i32 {
-                let state = marrow.WorldRead.get_block(pos.dim, pos.x + dx, y, pos.z + dz)
-                if state != previous || state == 0u32 {
-                    contribution = crop_soil_value(state_int_prop(state, "moisture"))
-                    let hash = state_block_hash(state)
-                    matches = hash == crop_hash
-                    previous = if contribution > 0u8 && hash != 0u64 { state } else { 0u32 }
-                }
-                adjacent += contribution.to_u32()
-                if matches {
-                    if dx == 0i32 { north_south = true }
-                    else if dz == 0i32 { east_west = true }
-                    else { diagonal = true }
-                }
-            }
-            dx += 1i32
+    let i = 0u64
+    while i < bed.len() {
+        let state = bed[i]
+        let slot = i
+        i += 1u64
+        if slot == 4u64 || state == 0u32 { continue }
+        if state != previous {
+            contribution = crop_soil_value(state_int_prop(state, "moisture"))
+            let hash = state_block_hash(state)
+            matches = hash == crop_hash
+            // Only successful property lookups are safe to reuse.
+            previous = if contribution > 0u8 && hash != 0u64 { state } else { 0u32 }
         }
-        dz += 1i32
+        adjacent += contribution.to_u32()
+        if matches {
+            if slot == 1u64 || slot == 7u64 { north_south = true }
+            else if slot == 3u64 || slot == 5u64 { east_west = true }
+            else { diagonal = true }
+        }
     }
     crop_growth_denom(center, adjacent, east_west, north_south, diagonal)
 }

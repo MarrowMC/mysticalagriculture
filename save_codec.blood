@@ -323,7 +323,11 @@ pub fn world_decode_with_meta(src: [u8]) -> Option<MaWorldSave> {
         if off != body_len { return .None }
         Vec.new<MaMetaEntry>()
     }
-    .Some(MaWorldSave { world: MaWorld { nodes, accels }, metas: move metas, version: ver })
+    let world = MaWorld.new()
+    world.nodes = move nodes
+    world.accels = move accels
+    index_loaded_nodes(mut world)
+    .Some(MaWorldSave { world: move world, metas: move metas, version: ver })
 }
 
 /// Decodes and strictly validates a `MAS1` v1 or v2 blob, returning only `MaWorld`.

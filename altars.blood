@@ -34,30 +34,30 @@ priv fn altar_loaded(pos: PosKey) -> bool needs { marrow.WorldRead } {
 /// Every required participant position and the altar itself must be in a loaded
 /// chunk before any slot is read or rewritten.
 priv fn altar_participants_loaded(n: MaNode) -> bool needs { marrow.WorldRead } {
-    if !altar_loaded(n.pos) { return false }
+    // tick_altar has just checked the center. The mirror is stable during the walk.
+    let loaded: Option<(i32, i32, i32)> = .Some((n.pos.dim, n.pos.x >> 4i32, n.pos.z >> 4i32))
     let i: u64 = 0u64
     if n.kind == BE_INFUSION_ALTAR {
         while i < 8u64 {
             let (dx, dz) = INFUSION_OFFSETS[i]
-            if !altar_loaded(pos_key(n.pos.dim, n.pos.x + dx, n.pos.y, n.pos.z + dz)) { return false }
+            if !loaded_column(mut loaded, pos_key(n.pos.dim, n.pos.x + dx, n.pos.y, n.pos.z + dz)) { return false }
             i += 1u64
         }
     } else {
         while i < 4u64 {
             let (dx, dz) = AWAKENING_PED_OFFSETS[i]
-            if !altar_loaded(pos_key(n.pos.dim, n.pos.x + dx, n.pos.y, n.pos.z + dz)) { return false }
+            if !loaded_column(mut loaded, pos_key(n.pos.dim, n.pos.x + dx, n.pos.y, n.pos.z + dz)) { return false }
             let (vx, vz) = AWAKENING_VESSEL_OFFSETS[i]
-            if !altar_loaded(pos_key(n.pos.dim, n.pos.x + vx, n.pos.y, n.pos.z + vz)) { return false }
+            if !loaded_column(mut loaded, pos_key(n.pos.dim, n.pos.x + vx, n.pos.y, n.pos.z + vz)) { return false }
             i += 1u64
         }
     }
     true
 }
 
-priv fn participant(world: MaWorld, center: PosKey, offset: (i32, i32), kind: u8) -> (i64, MaStack) needs { marrow.WorldRead } {
+priv fn participant(world: MaWorld, center: PosKey, offset: (i32, i32), kind: u8) -> (i64, MaStack) {
     let (dx, dz) = offset
     let pos = pos_key(center.dim, center.x + dx, center.y, center.z + dz)
-    if !altar_loaded(pos) { return (-1i64, stack_empty()) }
     if world_find_node(world, pos) is .Some(i) {
         if world.nodes[i].kind == kind { return (i.to_i64(), world.nodes[i].slots[0u64]) }
     }

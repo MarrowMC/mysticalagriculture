@@ -154,6 +154,7 @@ test "itm_12_vanilla_sickles_scythes_match_upstream" {
 }
 
 test "itm_13_14_16_essence_tool_tiers_match_upstream" {
+    let catalog = MaCatalog.new()
     let raw: Vec<u8> = build_content_defs()
     let r: [u8] = raw.view_of()
     let .Ok(v) = content.ContentPackView.open(r) else { assert false; return }
@@ -210,7 +211,11 @@ test "itm_13_14_16_essence_tool_tiers_match_upstream" {
         let .Some(sye) = gt_item_extras(r, v, "${p}_scythe") else { assert false; return }
         assert sye.repair_id == rep && sye.mineable_tag.is_empty()
 
-        let .Some(st) = content.find_item(r, ma_hash("${p}_staff")) else { assert false; return }
+        // ModItems gives every staff one slot, including awakened supremium.
+        let staff = ma_hash("${p}_staff")
+        let .Some(spec) = cat_find_tinkerable(catalog, staff) else { assert false; return }
+        assert spec.slots == 1u8
+        let .Some(st) = content.find_item(r, staff) else { assert false; return }
         assert st.category == content.ITEM_PLAIN && st.max_stack == 1u16 && st.durability == 0u32
         assert st.attack_dmg == 0.0f32 && st.enchantability == 0u16
         t += 1u8
@@ -496,4 +501,34 @@ priv fn assert_player_flight(pid: u32, expected: bool) needs { marrow.Core } {
     assert state[0u64].abilities.len() == 1u64
     assert state[0u64].abilities[0u64].player_id == pid
     assert state[0u64].abilities[0u64].flight_granted == expected
+}
+
+priv layer NoIdleWaterCheck: marrow.WorldRead needs { marrow.WorldRead } {
+    fn player_item_cooldown(_pid: u32, _item: u64) -> f32 {
+        assert false
+        0.0f32
+    }
+    ..
+}
+
+test "plain equipment skips activation checks while removing previously applied effects" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let prior = ability_state_new(1u32)
+        prior.flight_granted = true
+        sl[0u64].abilities.push(prior)
+        let can = sl[0u64].cat.watering_cans[1u64]
+        assert can.tier > 0u8
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(can.item_hash, 1u32, 0u32)))
+        provide { NoIdleWaterCheck } {
+            tick_player_augments(mut sl[0u64], 1u32)
+        }
+        assert sl[0u64].abilities[0u64] == ability_state_new(1u32)
+    }
 }

@@ -74,13 +74,13 @@ pub fn accelerator_delay(seconds: u32, mut rng: prim.SplitMix64) -> u32 {
     std.num.clamp(ticks, 1u64, 4294967295u64).to_u32()
 }
 
-priv fn accelerate_column(mut st: MaLiveState, a: GrowthAccel) needs { marrow.WorldRead, marrow.WorldWrite } {
+priv fn accelerate_column(mut st: MaLiveState, a: GrowthAccel, mut ids: BlockIdentities) needs { marrow.WorldRead, marrow.WorldWrite } {
     let dy: i32 = 2i32
     while dy <= a.tier.to_i32() * 9i32 + 2i32 {
         let pos: PosKey = pos_key(a.pos.dim, a.pos.x, a.pos.y + dy, a.pos.z)
         let sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z)
         if sid != 0u32 {
-            if cat_find_crop_by_block(st.cat, state_block_hash(sid)) is .Some(ci) {
+            if cat_find_crop_by_block(st.cat, scan_block_hash(mut ids, sid)) is .Some(ci) {
                 let rng: prim.SplitMix64 = st.rng
                 let _: bool = try_random_tick_ma_crop(st.cat, st.cfg, mut rng, ci, pos, sid)
                 st.rng = rng
@@ -96,24 +96,30 @@ priv fn accelerate_column(mut st: MaLiveState, a: GrowthAccel) needs { marrow.Wo
 }
 
 pub fn tick_accelerators(mut st: MaLiveState) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
-    let i: u64 = 0u64
+    let ids = block_identities()
+    let loaded: Option<(i32, i32, i32)> = .None
+    let repaired = false
+    let i = 0u64
     while i < st.world.accels.len() {
         let a: GrowthAccel = st.world.accels[i]
         if a.cooldown > 1u32 {
             st.world.accels[i].cooldown = a.cooldown - 1u32
-        } else if marrow.WorldRead.is_loaded(a.pos.dim, a.pos.x >> 4i32, a.pos.z >> 4i32) {
+        } else if loaded_column(mut loaded, a.pos) {
             // A command or explosion can replace a block without a player break.
             // Validate only when due. Revisit the swapped-in entry after removal.
             let sid = marrow.WorldRead.get_block(a.pos.dim, a.pos.x, a.pos.y, a.pos.z)
-            let tier = cat_accelerator_tier(st.cat, state_block_hash(sid))
+            let tier = cat_accelerator_tier(st.cat, scan_block_hash(mut ids, sid))
             if tier != a.tier {
-                if tier == 0u8 { world_remove_accel(mut st.world, a.pos) }
+                if tier == 0u8 { remove_accelerator_at(mut st.world, i) }
                 else { st.world.accels[i].tier = tier }
-                st.dirty = true
-                marrow.Save.mark_dirty()
+                if !repaired {
+                    st.dirty = true
+                    marrow.Save.mark_dirty()
+                    repaired = true
+                }
                 continue
             }
-            accelerate_column(mut st, a)
+            accelerate_column(mut st, a, mut ids)
             let delay: u32 = accelerator_delay(st.cfg.growth_accelerator_cooldown, mut st.rng)
             st.world.accels[i].cooldown = delay
         }

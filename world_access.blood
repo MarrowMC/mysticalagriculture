@@ -21,6 +21,27 @@ pub fn rng_range(mut rng: prim.SplitMix64, lo: i32, hi: i32) -> i32 {
     lo + rng_u32(mut rng, span).to_i32()
 }
 
+// State IDs name immutable registry entries, not positions. Keep a small
+// direct-mapped table only for the current scan: blocks still change under us.
+priv struct BlockIdentities {
+    entries: [Option<(u32, u64)>; 16]
+}
+
+priv fn block_identities() -> BlockIdentities {
+    BlockIdentities { entries: [.None; 16] }
+}
+
+priv fn scan_block_hash(mut ids: BlockIdentities, state: u32) -> u64 needs { marrow.WorldRead } {
+    if state == 0u32 { return 0u64 }
+    let slot = (state & 15u32).to_u64()
+    if ids.entries[slot] is .Some((known, hash)) {
+        if known == state { return hash }
+    }
+    let hash = state_block_hash(state)
+    if hash != 0u64 { ids.entries[slot] = .Some((state, hash)) }
+    hash
+}
+
 /// Hashes the block identifier before the optional state properties.
 pub fn state_block_hash(sid: u32) -> u64 needs { marrow.WorldRead } {
     if sid == 0u32 { return 0u64 }

@@ -548,3 +548,65 @@ test "a machine tick respects dimension, signed chunk boundaries and next-tick u
         assert sl[0u64].world.nodes[2u64].energy == 40i32
     }
 }
+
+priv layer NoFuelQuery: marrow.WorldRead needs { marrow.WorldRead } {
+    fn item_fuel_info(_dim: i32, _item_hash: u64, _meta_id: u32) -> Option<marrow.FuelInfo> {
+        assert false
+        .None
+    }
+    ..
+}
+
+test "full buffers clamp after a downgrade without asking the host to burn fuel" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let coal = mc_hash("coal")
+    marrow.sim_set_item_fuel(sim, coal, marrow.FuelInfo {
+        burn_ticks: 1600i32, speed_mult: 1.0f32, remainder_hash: 0u64, remainder_meta_id: 0u32,
+    })
+    let rates = machine_rates(BE_FURNACE, 0u8)
+    let node = MaNode.new(pos_key(0i32, 2i32, 64i32, 1i32), BE_FURNACE, 2u8)
+    node.slots[rates.fuel_slot] = stack_new(coal, 2u32, 0u32)
+    node.energy = rates.capacity + 40i32
+    provide { marrow.SimHost(sim) } {
+        provide { NoFuelQuery } {
+            assert refuel_machine(mut node, rates)
+            assert node.energy == rates.capacity
+            assert !refuel_machine(mut node, rates)
+            assert node.slots[rates.fuel_slot].count == 2u32 && node.fuel_left == 0i32
+        }
+        node.energy -= 1i32
+        assert refuel_machine(mut node, rates)
+        assert node.slots[rates.fuel_slot].count == 1u32
+        assert node.energy == rates.capacity && node.fuel_left == 31999i32
+        assert node.fuel_item_value == 32000i32
+    }
+}
+
+test "world lookup follows replacements, swap removal and reload across dimensions" {
+    let world = MaWorld.new()
+    let a = pos_key(-1i32, -31i32, 64i32, 25i32)
+    let b = pos_key(0i32, -31i32, 64i32, 25i32)
+    let c = pos_key(0i32, -31i32, 65i32, 25i32)
+    assert world_upsert_node(mut world, a, BE_FURNACE, 3u8) == 0u64
+    assert world_upsert_node(mut world, b, BE_FURNACE, 2u8) == 1u64
+    assert world_upsert_node(mut world, c, BE_HARVESTER, 2u8) == 2u64
+    assert world_upsert_node(mut world, b, BE_REPROCESSOR, 4u8) == 1u64
+    assert world.nodes.len() == 3u64
+    let .Some(removed) = world_remove_node(mut world, b) else { assert false; return }
+    assert removed.kind == BE_REPROCESSOR
+    assert world_find_node(world, b).is_none()
+    assert world_find_node(world, c) == .Some(1u64)
+    let bytes = world_encode(world)
+    let .Some(restored) = world_decode(bytes.view_of()) else { assert false; return }
+    assert world_find_node(restored, a) == .Some(0u64)
+    assert world_find_node(restored, c) == .Some(1u64)
+    assert world_remove_node(mut restored, a).is_some()
+    assert world_find_node(restored, c) == .Some(0u64)
+    assert world_upsert_node(mut restored, a, BE_FURNACE, 5u8) == 1u64
+    MaWorld.clear(mut restored)
+    assert world_find_node(restored, a).is_none()
+    assert world_find_node(restored, c).is_none()
+    assert world_upsert_node(mut restored, b, BE_FURNACE, 2u8) == 0u64
+    assert world_find_node(restored, b) == .Some(0u64)
+}

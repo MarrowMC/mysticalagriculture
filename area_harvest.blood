@@ -3,8 +3,9 @@ namespace mysticalagriculture
 // Queue ordinary player breaks: the host handles protection, loot, experience,
 // durability and stopping on a changed tool. Never replace a denied block with air.
 priv fn harvest_sickle(pid: u32, pos: PosKey, origin: u32, range: i32) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let ids = block_identities()
     let tag = ma_hash("mineable/sickle")
-    if !marrow.Data.tag_has(tag, resource.key_from_bits(state_block_hash(origin))) { return }
+    if !marrow.Data.tag_has(tag, resource.key_from_bits(scan_block_hash(mut ids, origin))) { return }
     let hardness = state_hardness(origin)
     if hardness < 0.0f32 { return }
     let queued: u32 = 0u32
@@ -19,7 +20,7 @@ priv fn harvest_sickle(pid: u32, pos: PosKey, origin: u32, range: i32) needs { m
                     let y = pos.y + dy
                     let z = pos.z + dz
                     let sid = marrow.WorldRead.get_block(pos.dim, x, y, z)
-                    if sid != 0u32 && marrow.Data.tag_has(tag, resource.key_from_bits(state_block_hash(sid))) {
+                    if sid != 0u32 && marrow.Data.tag_has(tag, resource.key_from_bits(scan_block_hash(mut ids, sid))) {
                         let target = state_hardness(sid)
                         if target >= 0.0f32 && target <= hardness + 5.0f32 && marrow.WorldWrite.player_break_block_later(pid, pos.dim, x, y, z) {
                             queued += 1u32
