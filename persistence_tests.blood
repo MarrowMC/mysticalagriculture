@@ -516,7 +516,7 @@ test "simhost_shutdown_after_host_teardown_preserves_components" {
     assert pdec.drops.len() == 1u64 && pdec.metas.len() == 1u64
     assert std.bytes.eq(pdec.metas[0u64].bytes.view_of(), pb.view_of())
 
-    // C: dirty shutdown with cleared meta_cache backfills from same-session saved blob.
+    // C: both ordinary saves and shutdown can recover bytes from a same-session blob.
     provide { marrow.SimHost(sim) } {
         let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
@@ -524,6 +524,21 @@ test "simhost_shutdown_after_host_teardown_preserves_components" {
         let _ = world_upsert_node(mut sl[0u64].world, pos_key(0i32, 9i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
         sl[0u64].dirty = true
         marrow.state_release<MaStateAnchor>(move lease)
+        provide { StTeardownWorldRead } {
+            on_world_save()
+        }
+        let .Some(checkpoint) = read_test_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
+        let .Some(saved) = world_decode_with_meta(checkpoint.view_of()) else { assert false; return }
+        assert saved.world.nodes.len() == 2u64
+        assert saved.metas.len() == 1u64
+        assert std.bytes.eq(saved.metas[0u64].bytes.view_of(), pa.view_of())
+        let .Some(pending) = read_test_save_blob(sim, MA_SAVE_KEY_PENDING_DROPS) else { assert false; return }
+        assert std.bytes.eq(pending.view_of(), after_b_p.view_of())
+        let .Some(next) = claim_live_state() else { assert false; return }
+        let current = std.Box.view_of_mut<MaLiveState>(mut next.value.inner)
+        MaMetaCache.clear(mut current[0u64].meta_cache)
+        current[0u64].dirty = true
+        marrow.state_release<MaStateAnchor>(move next)
         provide { StTeardownWorldRead } {
             on_shutdown()
         }
@@ -533,14 +548,20 @@ test "simhost_shutdown_after_host_teardown_preserves_components" {
     assert cdec.world.nodes.len() == 2u64 && cdec.metas.len() == 1u64
     assert std.bytes.eq(cdec.metas[0u64].bytes.view_of(), pa.view_of())
 
-    // D: dirty shutdown with an uncached, never-saved meta_id after teardown refuses to clobber clean blob.
+    // D: neither path may overwrite the good blob with a never-saved ID.
     provide { marrow.SimHost(sim) } {
         let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         sl[0u64].world.nodes[1u64].slots[0u64] = stack_new(h_pick, 1u32, 999u32)
+        sl[0u64].pending_drops[0u64].stack.meta_id = 998u32
         sl[0u64].dirty = true
         marrow.state_release<MaStateAnchor>(move lease)
         provide { StTeardownWorldRead } {
+            on_world_save()
+            let .Some(unchanged) = read_test_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
+            assert std.bytes.eq(unchanged.view_of(), after_c_w.view_of())
+            let .Some(pending) = read_test_save_blob(sim, MA_SAVE_KEY_PENDING_DROPS) else { assert false; return }
+            assert std.bytes.eq(pending.view_of(), after_b_p.view_of())
             on_shutdown()
         }
         let .Some(lease2) = claim_live_state() else { assert false; return }

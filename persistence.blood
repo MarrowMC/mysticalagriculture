@@ -157,7 +157,7 @@ priv fn collect_save_metas(
 
     let had_missing: bool = false
     if !missing.is_empty() {
-        if pass.mode != .WorldSave && (st.saved_world_this_session || st.saved_pending_this_session) {
+        if st.saved_world_this_session || st.saved_pending_this_session {
             pass.load_backfill(st)
             let mi: u64 = 0u64
             while mi < missing.len() {
@@ -358,8 +358,8 @@ pub fn save_if_dirty(mut st: MaLiveState, mode: SaveMode) needs { marrow.WorldRe
         let w_seen: Set<u32> = Set.new<u32>()
         let _: bool = world_remap_meta_ids(mut st.world, none, mut w_seen)
         let (w_metas, w_same, w_missing) = collect_save_metas(mut st, w_seen, mut pass)
-        if mode != .WorldSave && w_missing && save_blob_may_exist(MA_SAVE_KEY_WORLD) {
-            // Do not overwrite a clean saved world blob with stripped meta_ids after host teardown.
+        if w_missing && save_blob_may_exist(MA_SAVE_KEY_WORLD) {
+            // A transient host miss must not overwrite the last complete component table.
             false
         } else {
             if !w_same.is_empty() {
@@ -384,7 +384,7 @@ pub fn save_if_dirty(mut st: MaLiveState, mode: SaveMode) needs { marrow.WorldRe
         let p_seen: Set<u32> = Set.new<u32>()
         let _: bool = pending_drops_remap_meta_ids(mut st.pending_drops, none, mut p_seen)
         let (p_metas, p_same, p_missing) = collect_save_metas(mut st, p_seen, mut pass)
-        if mode != .WorldSave && p_missing && save_blob_may_exist(MA_SAVE_KEY_PENDING_DROPS) {
+        if p_missing && save_blob_may_exist(MA_SAVE_KEY_PENDING_DROPS) {
             false
         } else {
             if !p_same.is_empty() {
