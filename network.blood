@@ -1,0 +1,209 @@
+namespace mysticalagriculture
+
+priv const MAX_C2S_PER_TICK: u32 = 32u32
+
+priv fn send_client_action(mut st: MaLiveState, pkt: MaC2s) needs { marrow.Net } {
+    if st.has_local_server && st.client_pid != 0u32 {
+        if st.pending_c2s.len() < 64u64 {
+            st.pending_c2s.push(LocalAction { pid: st.client_pid, serial: st.client_menu.serial, pkt })
+        }
+        return
+    }
+    let buf: [u8; 32] = [0u8; 32]
+    let n = encode_menu_action(st.client_menu.serial, pkt, mut buf)
+    if n > 0u64 {
+        let _: bool = marrow.Net.send_server(st.cat.chan_c2s, buf[0u64..n])
+    }
+}
+
+// Both snapshot types use the same position and stack layout. Metadata is
+// canonical MCP1, never a process-local handle. Only displays cap it at 512 B.
+priv fn write_packet_pos(mut w: prim.ByteWriter, pos: PosKey) {
+    w.push_i32_le(pos.dim)
+    w.push_i32_le(pos.x)
+    w.push_i32_le(pos.y)
+    w.push_i32_le(pos.z)
+}
+
+priv fn read_packet_pos(mut r: prim.ByteReader) -> Option<PosKey> {
+    let .Some(dim) = r.read_i32_le() else { return .None }
+    let .Some(x) = r.read_i32_le() else { return .None }
+    let .Some(y) = r.read_i32_le() else { return .None }
+    let .Some(z) = r.read_i32_le() else { return .None }
+    .Some(pos_key(dim, x, y, z))
+}
+
+priv fn write_packet_stack(mut w: prim.ByteWriter, s: MaStack, packet: u8) needs { marrow.WorldRead } {
+    w.push_u64_le(s.item_hash)
+    w.push_u32_le(s.count)
+    let display = packet == S2C_DISPLAY
+    if meta_id_is_valid(s.meta_id) && (!display || !stack_is_empty(s)) {
+        if hk_read_host_mcp1(s.meta_id) is .Some(raw) {
+            let limit = if display { DISPLAY_PACKET_LIMIT } else { MENU_PACKET_LIMIT }
+            // Leave room for the remaining slots even when the patch is large.
+            if (!display || raw.len() <= DISPLAY_STACK_META_LIMIT) && w.len() + raw.len() + 1024u64 <= limit {
+                w.push_u16_le(raw.len().to_u16())
+                w.push_bytes(raw.view_of())
+                return
+            }
+        }
+    }
+    w.push_u16_le(0u16)
+}
+
+priv fn read_packet_stack(mut r: prim.ByteReader, packet: u8) -> Option<MaStack> needs { marrow.Ui } {
+    let .Some(hash) = r.read_u64_le() else { return .None }
+    let .Some(count) = r.read_u32_le() else { return .None }
+    let .Some(size) = r.read_u16_le() else { return .None }
+    if count > 512u32 || (count == 0u32) != (hash == 0u64) { return .None }
+    if size == 0u16 { return .Some(stack_new(hash, count, 0u32)) }
+    if count == 0u32 || (packet == S2C_DISPLAY && size.to_u64() > DISPLAY_STACK_META_LIMIT) { return .None }
+    let .Some(raw) = r.take(size.to_u64()) else { return .None }
+    if !is_persistable_mcp1(raw) { return .None }
+    let meta = marrow.Ui.component_intern_client(raw)
+    if meta == META_ID_INVALID { return .None }
+    .Some(stack_new(hash, count, meta))
+}
+
+priv fn send_config(st: MaLiveState, pid: u32) -> bool needs { marrow.Net } {
+    let buf: [u8; 25] = [0u8; 25]
+    buf[0u64] = S2C_CONFIG
+    config_encode(st.cfg, mut buf[1u64..25u64]) && marrow.Net.send_player(pid, st.cat.chan_s2c, buf)
+}
+
+priv fn handle_client_action(mut st: MaLiveState, sender_id: u32, pkt: MaC2s) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    if sender_id == 0u32 { return }
+    match pkt {
+        .Close => { close_player_menu(mut st, sender_id) },
+        .SaveConfig { cfg } => {
+            if marrow.WorldRead.player_perm_level(sender_id) >= 2u8 {
+                persist_config(mut st, cfg)
+            }
+        },
+        .AoeOffset { dh, dv } => {
+            let (alive, _) = hk_player_alive_creative(sender_id)
+            if !alive { return }
+            let sel: u32 = marrow.WorldRead.player_selected_slot(sender_id.to_u64())
+            if sel > 8u32 { return }
+            let hs: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(sender_id, sel.to_u16()))
+            if cat_find_tinkerable(st.cat, hs.item_hash).is_none() { return }
+            let ad: AugmentData = read_augments(st.cat, hs.meta_id)
+            let mr: i32 = max_aoe_range(st.cat, ad).to_i32()
+            if mr <= 0i32 { return }
+            let nh: i8 = std.num.clamp(ad.off_h.to_i32() + dh.to_i32(), -mr, mr).to_i8()
+            let nv: i8 = std.num.clamp(ad.off_v.to_i32() + dv.to_i32(), -mr, mr).to_i8()
+            if nh != ad.off_h || nv != ad.off_v {
+                ad.off_h = nh
+                ad.off_v = nv
+                if try_write_augments(hs.meta_id, ad) is .Some(nm) {
+                    if marrow.WorldWrite.set_player_slot(sender_id, sel.to_u16(), stack_to_handle(stack_new(hs.item_hash, 1u32, nm))) {
+                        let _: bool = marrow.WorldWrite.send_player_message(sender_id, marrow.MSG_KIND_ACTIONBAR, "AOE Offset: (${nh}, ${nv})")
+                    }
+                }
+            }
+        },
+        .Click { screen_id, vslot, act, arg } => {
+            handle_menu_click(mut st, sender_id, screen_id, MenuClick { vslot, act, arg })
+        },
+    }
+}
+
+/// Server-bound network hook (`HOOK_NET_C2S`).
+pub fn on_net_c2s() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Net, marrow.Save } {
+    let .Some(lease) = claim_live_state() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let ch: u64 = sl[0u64].cat.chan_c2s
+    while sl[0u64].c2s_this_tick < MAX_C2S_PER_TICK {
+        let .Some((sender_id, plen)) = marrow.Net.recv(ch, mut sl[0u64].c2s_buf.view_of_mut()) else { break }
+        sl[0u64].c2s_this_tick += 1u32
+        if sender_id == 0u32 || plen == 0u32 || plen.to_u64() > 64u64 { continue }
+        let .Some(pkt) = decode_client_action(sl[0u64], sender_id, sl[0u64].c2s_buf.view_of()[0u64..plen.to_u64()]) else { continue }
+        handle_client_action(mut sl[0u64], sender_id, pkt)
+    }
+}
+
+/// Client-bound network hook (`HOOK_NET_S2C`).
+pub fn on_net_s2c() needs { marrow.Core, marrow.Net, marrow.Ui } {
+    let .Some(lease) = claim_live_state() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let ch: u64 = sl[0u64].cat.chan_s2c
+    let n: u32 = 0u32
+    while n < 32u32 {
+        let .Some((_s, plen)) = marrow.Net.recv(ch, mut sl[0u64].s2c_buf.view_of_mut()) else { break }
+        n += 1u32
+        if plen == 0u32 || plen.to_u64() > MENU_PACKET_LIMIT { continue }
+        let tag = sl[0u64].s2c_buf[0u64]
+        if tag == S2C_DISPLAY {
+            if !sl[0u64].has_local_server {
+                let display = std.mem.replace<MaDisplayClient>(mut sl[0u64].display, MaDisplayClient.new())
+                let _ = apply_display_packet(mut display, sl[0u64].s2c_buf.view_of()[0u64..plen.to_u64()], false)
+                sl[0u64].display = move display
+            }
+        } else if tag == S2C_MENU {
+            if !sl[0u64].has_local_server {
+                if decode_menu(sl[0u64].s2c_buf.view_of()[0u64..plen.to_u64()]) is .Some(viewer) {
+                    show_menu(mut sl[0u64], viewer)
+                }
+            }
+        } else if tag == S2C_VESSEL_COLORS && !sl[0u64].has_local_server {
+            if decode_vessel_colors(sl[0u64].s2c_buf.view_of()[0u64..plen.to_u64()]) is .Some(colors) {
+                sl[0u64].cat.vessel_colors = colors
+            }
+        } else if tag == S2C_CONFIG && plen == 25u32 {
+            if config_decode(sl[0u64].s2c_buf.view_of()[1u64..25u64]) is .Some(c) {
+                sl[0u64].cfg = c
+                invalidate_creative_tab(mut sl[0u64])
+            }
+        } else if tag == S2C_OPEN_CONFIG && plen == 1u32 {
+            sl[0u64].pending_cfg_open = 2u8
+        } else if tag == S2C_XP_PICKUP && plen == 1u32 {
+            let _: bool = marrow.Ui.play_client_sound(mc_hash("entity.experience_orb.pickup"), 0u8, 0.2f32, 1.0f32, true, marrow.Vec3d { x: 0.0, y: 0.0, z: 0.0 })
+        }
+    }
+}
+
+/// Server command hook (`HOOK_COMMAND_EXEC`) for `/mysticalagriculture`.
+pub fn on_command_exec() needs { marrow.Core, marrow.Save, marrow.WorldWrite, marrow.Net } {
+    let ev: marrow.CommandEvent = marrow.current_command_event()
+    let .Some(lease) = claim_live_state() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let cfg: MaConfig = sl[0u64].cfg
+    let rep: MaCmdReply = eval_ma_command(mut cfg, ev.text, ev.perm_level)
+    if !rep.matched { return }
+    marrow.Core.cancel_event()
+    if rep.reload || rep.changed {
+        if rep.reload { apply_runtime_config(mut sl[0u64], config_load()) }
+        else { persist_config(mut sl[0u64], cfg) }
+        sl[0u64].default_comps_dirty = !apply_default_components(sl[0u64].cfg)
+        sl[0u64].default_comps_next_tick = sl[0u64].server_tick + 20u64
+    }
+    if rep.open_config {
+        if ev.sender_id == 0u32 || ev.sender_id == sl[0u64].client_pid {
+            sl[0u64].pending_cfg_open = 2u8
+        } else {
+            let pkt: [u8; 1] = [S2C_OPEN_CONFIG]
+            let _: bool = marrow.Net.send_player(ev.sender_id, sl[0u64].cat.chan_s2c, pkt)
+        }
+    }
+    if !rep.message.is_empty() && ev.sender_id != 0u32 {
+        let _: bool = marrow.WorldWrite.send_player_message(ev.sender_id, marrow.MSG_KIND_SYSTEM, rep.message)
+    }
+}
+
+/// Integrated clients queue actions instead of sending them through the wire.
+/// Validate the session at execution time, including when the menu was replaced.
+pub fn drain_local_actions(mut st: MaLiveState) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    if st.pending_c2s.is_empty() { return }
+    let pending = std.mem.replace<Vec<LocalAction>>(mut st.pending_c2s, Vec.new<LocalAction>())
+    let i = 0u64
+    while i < pending.len() {
+        let action = pending[i]
+        if current_menu_action(st, action.pid, action.serial, action.pkt) {
+            handle_client_action(mut st, action.pid, action.pkt)
+        }
+        i += 1u64
+    }
+}

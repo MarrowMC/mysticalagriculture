@@ -1,0 +1,229 @@
+namespace mysticalagriculture
+
+test "simhost_mcp1_components_and_custom_crafting" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    let cat: MaCatalog = MaCatalog.new()
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+
+        let jm: u32 = write_soul_jar(cat, 0u32, SoulJarData { soul_idx: 0u8, milli: 4500u32 })
+        let jd: SoulJarData = read_soul_jar(cat, jm)
+        assert jd.soul_idx == 0u8 && jd.milli == 4500u32
+
+        let xm: u32 = write_xp_capsule(0u32, 750i32)
+        assert read_xp_capsule(cat, xm) == 750i32
+
+        let wm: u32 = write_watering_can(0u32, true, true)
+        let (wf, wa) = read_watering_can(cat, wm)
+        assert wf && wa
+
+        // Infusion crystal crafting: 4 inferium_essence + crystal -> prudentium_essence + crystal(used=1)
+        let h_inf: u64 = ma_hash("inferium_essence")
+        let h_cry: u64 = ma_hash("infusion_crystal")
+        let slots: Vec<marrow.StackHandle> = Vec.new<marrow.StackHandle>()
+        slots.push(marrow.stack_handle_empty())
+        slots.push(stack_to_handle(stack_new(h_inf, 1u32, 0u32)))
+        slots.push(marrow.stack_handle_empty())
+        slots.push(stack_to_handle(stack_new(h_inf, 1u32, 0u32)))
+        slots.push(stack_to_handle(stack_new(h_cry, 1u32, 0u32)))
+        slots.push(stack_to_handle(stack_new(h_inf, 1u32, 0u32)))
+        slots.push(marrow.stack_handle_empty())
+        slots.push(stack_to_handle(stack_new(h_inf, 1u32, 0u32)))
+        slots.push(marrow.stack_handle_empty())
+        marrow.sim_set_craft_input(sim, .Some(marrow.CraftInput {
+            recipe_hash: ma_hash("prudentium_essence"),
+            width: 3u8, height: 3u8, slots,
+        }))
+        on_craft_eval()
+        let .Some(co) = marrow.sim_take_craft_output(sim) else {
+            assert false
+            return
+        }
+        assert co.result.key.bits == ma_hash("prudentium_essence")
+        let rem_c: MaStack = stack_from_handle(co.remainders[4u64])
+        assert rem_c.item_hash == h_cry && read_crystal_uses(cat, rem_c.meta_id) == 1u32
+
+        // Final use (999 -> 1000) breaks the basic Infusion Crystal.
+        let m999: u32 = write_crystal_uses(0u32, 999u32, 1000u32)
+        let s2: Vec<marrow.StackHandle> = Vec.new<marrow.StackHandle>()
+        s2.push(marrow.stack_handle_empty())
+        s2.push(stack_to_handle(stack_new(h_inf, 1u32, 0u32)))
+        s2.push(marrow.stack_handle_empty())
+        s2.push(stack_to_handle(stack_new(h_inf, 1u32, 0u32)))
+        s2.push(stack_to_handle(stack_new(h_cry, 1u32, m999)))
+        s2.push(stack_to_handle(stack_new(h_inf, 1u32, 0u32)))
+        s2.push(marrow.stack_handle_empty())
+        s2.push(stack_to_handle(stack_new(h_inf, 1u32, 0u32)))
+        s2.push(marrow.stack_handle_empty())
+        marrow.sim_set_craft_input(sim, .Some(marrow.CraftInput {
+            recipe_hash: ma_hash("prudentium_essence"),
+            width: 3u8, height: 3u8, slots: s2,
+        }))
+        on_craft_eval()
+        let .Some(co2) = marrow.sim_take_craft_output(sim) else {
+            assert false
+            return
+        }
+        assert marrow.stack_handle_is_empty(co2.remainders[4u64])
+    }
+}
+
+test "soul jar fixed-point conservation, fill stages, and codec" {
+    let d: SoulJarData = soul_jar_empty()
+    let left0: u32 = soul_jar_add(mut d, 0u8, 8000u32, 1500u32)
+    assert left0 == 0u32 && d.soul_idx == 0u8 && d.milli == 1500u32
+    // Wrong soul type is rejected with zero loss.
+    let left_wrong: u32 = soul_jar_add(mut d, 1u8, 8000u32, 1000u32)
+    assert left_wrong == 1000u32 && d.milli == 1500u32
+    // Overflow returns exact remainder.
+    let left1: u32 = soul_jar_add(mut d, 0u8, 8000u32, 10000u32)
+    assert left1 == 3500u32 && d.milli == 8000u32
+    assert soul_jar_fill_stage(0u32, 8000u32) == 0u32
+    assert soul_jar_fill_stage(100u32, 8000u32) == 1u32
+    assert soul_jar_fill_stage(8000u32, 8000u32) == 9u32
+    let enc: [u8; 8] = encode_soul_jar_bytes(d)
+    assert decode_soul_jar_bytes(enc) == d
+    // Corrupt soul index fails closed.
+    let bad: [u8; 8] = [99u8, 0u8, 0u8, 0u8, 10u8, 0u8, 0u8, 0u8]
+    assert decode_soul_jar_bytes(bad) == soul_jar_empty()
+    assert format_milli_souls(8000u32) == "8"
+    assert format_milli_souls(1500u32) == "1.5"
+    assert format_milli_souls(1250u32) == "1.25"
+}
+
+test "augment codec, compatibility, and duplicate-kind rejection" {
+    let cat: MaCatalog = MaCatalog.new()
+    let ad: AugmentData = AugmentData { slot0: 0u8, slot1: 50u8, off_h: -3i8, off_v: 4i8 }
+    let raw: [u8; 4] = encode_augment_bytes(ad)
+    assert decode_augment_bytes(raw) == ad
+    let bad: [u8; 4] = [200u8, 55u8, 0u8, 255u8]
+    assert decode_augment_bytes(bad) == augment_data_empty()
+
+    let .Some(sup_chest) = cat_find_tinkerable(cat, ma_hash("supremium_chestplate")) else {
+        assert false
+        return
+    }
+    let .Some(inf_chest) = cat_find_tinkerable(cat, ma_hash("inferium_chestplate")) else {
+        assert false
+        return
+    }
+    let .Some(awk_chest) = cat_find_tinkerable(cat, ma_hash("awakened_supremium_chestplate")) else {
+        assert false
+        return
+    }
+    let .Some(flight) = cat_find_augment(cat, ma_hash("flight_augment")) else {
+        assert false
+        return
+    }
+    let .Some(hb1) = cat_find_augment(cat, ma_hash("health_boost_i_augment")) else {
+        assert false
+        return
+    }
+    let .Some(hb2) = cat_find_augment(cat, ma_hash("health_boost_ii_augment")) else {
+        assert false
+        return
+    }
+    assert cat_can_apply_augment(cat, sup_chest, flight, AUG_SLOT_EMPTY)
+    assert !cat_can_apply_augment(cat, inf_chest, flight, AUG_SLOT_EMPTY)
+    assert awk_chest.slots == 2u8
+    assert cat_can_apply_augment(cat, awk_chest, hb1, flight)
+    assert !cat_can_apply_augment(cat, awk_chest, hb2, hb1)
+}
+
+test "XP Capsule uses rounded tenths only to choose the deposit branch" {
+    assert xp_to_take_from_player(0i32, 0.0f32) == 0i32
+    assert xp_to_take_from_player(0i32, 1.0f32 / 7.0f32) == 1i32
+    assert xp_to_take_from_player(10i32, 0.0f32) == 25i32
+    assert xp_to_take_from_player(10i32, 1.0f32 / 27.0f32) == 25i32
+    assert xp_to_take_from_player(10i32, 2.0f32 / 27.0f32) == 2i32
+    // Level 28 has a 102-point bar; just below 5% takes level 27's 97 XP.
+    assert xp_to_take_from_player(28i32, 0.04999f32) == 97i32
+    assert xp_to_take_from_player(28i32, 0.05f32) == 5i32
+    assert xp_to_give_to_player(10i32, 1.0f32 / 27.0f32) == 26i32
+}
+
+test "crystal tint, XP math, and upgrade multipliers" {
+    assert crystal_tint_rgb(0u32, 1000u32) == 0x00D9D9u32
+    assert crystal_tint_rgb(1000u32, 1000u32) == 0xD9D9D9u32
+    assert rgb_to_signed_argb(0xFFFFFFu32) == -1i32
+    assert rgb_to_signed_argb(0x000000u32) == -16777216i32
+    assert xp_needed_for_next_level(0i32) == 7i32
+    assert xp_needed_for_next_level(15i32) == 37i32
+    assert xp_needed_for_next_level(30i32) == 112i32
+    assert xp_capsule_fill_stage(0i32) == 0u32
+    assert xp_capsule_fill_stage(600i32) == 5u32
+    assert xp_capsule_fill_stage(1200i32) == 10u32
+    assert upgrade_op_time(200i32, 0u8) == 200i32
+    assert upgrade_op_time(200i32, 5u8) == 5i32
+    assert upgrade_op_time(200i32, 6u8) == 1i32
+    assert upgrade_fuel_usage(20i32, 6u8) == 1920i32
+    assert upgrade_fuel_cap(80000i32, 6u8) == 560000i32
+}
+
+test "capsule deposits the previous level at one point and withdraws only its remaining balance" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    let cat = MaCatalog.new()
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let _ = marrow.WorldWrite.player_add_xp(1u32, 161i32)
+        let (level, _, _) = marrow.WorldRead.player_xp(1u32)
+        assert level == 10i32
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(cat.h_xp_capsule, 1u32, 0u32)))
+        let ev = marrow.event_context_empty()
+        ev.player_id = 1u32
+        ev.item_hash = cat.h_xp_capsule
+        ev.hook_id = 35u16
+        ev.face = 255u8
+        marrow.sim_set_event_context(sim, ev)
+        on_item_action()
+        let filled = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        assert read_xp_capsule(cat, filled.meta_id) == 25i32
+        let _ = marrow.WorldWrite.player_add_xp(1u32, 24i32)
+        ev.meta_id = filled.meta_id
+        ev.flags = EV_SNEAKING
+        marrow.sim_set_event_context(sim, ev)
+        on_item_action()
+        let empty = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        assert empty.item_hash == cat.h_xp_capsule
+        assert read_xp_capsule(cat, empty.meta_id) == 0i32
+        let (_, _, total) = marrow.WorldRead.player_xp(1u32)
+        assert total == 185i32
+    }
+}
+
+priv layer NoModelData: marrow.WorldWrite needs { marrow.WorldWrite } {
+    fn component_intern_snbt(_base: u32, _kind: u8, _snbt: str) -> u32 { META_ID_INVALID }
+    ..
+}
+
+test "item progress survives missing model data but never claims a failed component merge" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let jar = SoulJarData { soul_idx: 0u8, milli: 4500u32 }
+    provide { marrow.SimHost(sim) } {
+        let base = write_watering_can(0u32, true, false)
+        assert meta_id_is_valid(base)
+        provide { NoModelData } {
+            let soul = write_soul_jar(cat, base, jar)
+            assert read_soul_jar(cat, soul).milli == 4500u32
+            let capsule = write_xp_capsule(base, 750i32)
+            assert read_xp_capsule(cat, capsule) == 750i32
+            let crystal = write_crystal_uses(base, 17u32, 100u32)
+            assert read_crystal_uses(cat, crystal) == 17u32
+            assert read_watering_can(cat, crystal) == (true, false)
+        }
+        provide { StNoMergeWorldWrite } {
+            assert try_write_soul_jar(cat, base, jar).is_none()
+            assert try_write_xp_capsule(base, 750i32).is_none()
+            assert write_crystal_uses(base, 17u32, 100u32) == base
+        }
+    }
+}

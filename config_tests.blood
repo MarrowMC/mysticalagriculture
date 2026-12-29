@@ -1,0 +1,82 @@
+namespace mysticalagriculture
+
+test "upstream config limits round-trip through commands, saves and the wire" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        let cfg = MaConfig.default()
+        assert config_set_key(mut cfg, "infusionCrystalUses", "2147483647")
+        assert config_set_key(mut cfg, "growthAcceleratorCooldown", "2147483647")
+        assert !config_set_key(mut cfg, "growthAcceleratorCooldown", "2147483648")
+        assert !config_set_key(mut cfg, "infusionCrystalUses", "9")
+        config_save(cfg)
+        assert config_load() == cfg
+        let bytes: [u8; 24] = [0u8; 24]
+        assert config_encode(cfg, mut bytes)
+        // Captured from 5d2ce7b: changing both halves of a codec must not hide format drift.
+        assert std.hash.xxh64(bytes, 0u64) == 12375314198033719529u64
+        assert config_decode(bytes) == .Some(cfg)
+        wire.put_u32_le(mut bytes, 8u64, 2147483648u32)
+        assert config_decode(bytes).is_none()
+        let rng = prim.SplitMix64.new(1u64)
+        assert accelerator_delay(cfg.growth_accelerator_cooldown, mut rng) == 4294967295u32
+    }
+}
+
+test "an authorized config edit reaches both connected players, not just the next join" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let pos = marrow.Vec3d { x: 0.0, y: 64.0, z: 0.0 }
+    let _ = marrow.sim_add_player(sim, 1u32, 0i32, pos)
+    let _ = marrow.sim_add_player(sim, 2u32, 0i32, pos)
+    marrow.sim_set_player_perm_level(sim, 1u32, 2u8)
+    marrow.sim_set_player_perm_level(sim, 2u32, 0u8)
+    let cat = MaCatalog.new()
+    let cfg = MaConfig.default()
+    cfg.seed_crafting_recipes = true
+    let payload: [u8; 25] = [0u8; 25]
+    assert encode_c2s(.SaveConfig { cfg }, mut payload) == 25u64
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        marrow.sim_push_packet(sim, cat.chan_c2s, 2u32, payload)
+        on_net_c2s()
+        on_server_tick()
+        assert config_load() == MaConfig.default()
+        marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, payload)
+        on_net_c2s()
+        on_server_tick()
+        assert config_load() == cfg
+    }
+    let channel = cat.chan_s2c
+    let recipients: u32 = std.sync.Shared.with_mutex<marrow.SimState, u32>(sim, |mut host: marrow.SimState| -> u32 {
+        let mask: u32 = 0u32
+        let i: u64 = 0u64
+        while i < host.sent.len() {
+            let pkt: view marrow.SentPacket = host.sent[i]
+            if pkt.channel == channel && pkt.payload.len() == 25u64 && pkt.payload[0u64] == S2C_CONFIG {
+                assert config_decode(pkt.payload.view_of()[1u64..25u64]) == .Some(cfg)
+                if pkt.target is .Player { player_id } {
+                    mask = mask | (1u32 << player_id)
+                }
+            }
+            i += 1u64
+        }
+        mask
+    })
+    assert recipients == 6u32
+}
+
+test "config command permissions and bounds" {
+    let cfg: MaConfig = MaConfig.default()
+    let denied: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture set seedCraftingRecipes true", 0u8)
+    assert denied.matched && !denied.changed && !cfg.seed_crafting_recipes
+    let ok: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture set seedCraftingRecipes true", 2u8)
+    assert ok.matched && ok.changed && cfg.seed_crafting_recipes
+    let bad: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture set inferiumDropChance 2.5", 2u8)
+    assert bad.matched && !bad.changed
+    let ok2: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture set inferiumDropChance 0.75", 2u8)
+    assert ok2.changed && cfg.inferium_drop_bps == 7500u32
+    let rst: MaCmdReply = eval_ma_command(mut cfg, "/mysticalagriculture reset", 2u8)
+    assert rst.changed && cfg == MaConfig.default()
+}

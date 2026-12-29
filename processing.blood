@@ -1,0 +1,237 @@
+namespace mysticalagriculture
+
+// Tag lookup returns the total size even when only the first member is requested.
+// Never manufacture a particular provider's ore from a common material tag.
+priv fn ore_output(cat: MaCatalog, r: OreInfusionRecipe) -> Option<u64> needs { marrow.WorldRead, marrow.Data } {
+    let .Some(idx) = cat_find_crop_by_essence(cat, r.essence) else { return .None }
+    let crop: view CropSpec = cat.crops[idx]
+    if !crop.enabled { return .None }
+    if r.result.kind == ING_TAG {
+        return first_tag_item(cat, r.result.hash)
+    }
+    if !crop.core_vanilla && marrow.WorldRead.item_to_block(r.result.hash).is_none() { return .None }
+    .Some(r.result.hash)
+}
+
+priv fn ore_infuser_is_input(cat: MaCatalog, rb: MaRecipeBook, item_hash: u64) -> bool needs { marrow.WorldRead, marrow.Data } {
+    let i: u64 = 0u64
+    while i < rb.ore_infusion.len() {
+        let r = rb.ore_infusion[i]
+        if (item_hash == r.base || item_hash == r.essence) && ore_output(cat, r).is_some() { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// The same recipe rules govern automation and shift-click. The host decides
+/// furnace recipes only for shift-click; sided insertion has its own policy.
+priv fn matches_machine_input(cat: MaCatalog, rb: MaRecipeBook, kind: u8, input: MaStack) -> bool needs { marrow.WorldRead, marrow.Data } {
+    match kind {
+        BE_REPROCESSOR => match_reprocessor(cat, rb, input.item_hash).is_some(),
+        BE_SOUL_EXTRACTOR => match_soul_extraction(cat, rb, input).is_some(),
+        BE_SPAWNER => match_spawner(cat, rb, input).is_some(),
+        BE_ORE_INFUSER => ore_infuser_is_input(cat, rb, input.item_hash),
+        _ => false,
+    }
+}
+
+pub fn machine_accepts_input(cat: MaCatalog, rb: MaRecipeBook, kind: u8, face: u8, input: MaStack, fuel: bool) -> bool needs { marrow.WorldRead, marrow.Data } {
+    if kind == BE_ORE_INFUSER {
+        if face >= 2u8 && fuel { return true }
+    } else if face != 1u8 || (kind != BE_REPROCESSOR && kind != BE_SOUL_EXTRACTOR && kind != BE_SPAWNER) {
+        return true
+    }
+    matches_machine_input(cat, rb, kind, input)
+}
+
+pub fn machine_quick_input_valid(cat: MaCatalog, rb: MaRecipeBook, kind: u8, dim: i32, input: MaStack) -> bool needs { marrow.WorldRead, marrow.Data } {
+    if stack_is_empty(input) { return false }
+    if kind == BE_FURNACE {
+        return marrow.WorldRead.match_cooking(dim, marrow.COOKING_SMELTING, input.item_hash, input.meta_id).is_some()
+    }
+    matches_machine_input(cat, rb, kind, input)
+}
+
+/// A player can remove a partial jar manually; automation must wait for a full jar.
+pub fn machine_extract(cat: MaCatalog, mut n: MaNode, face: u8, item: u64, meta: u32, amount: u32, simulate: bool) -> u32 needs { marrow.WorldRead } {
+    if face > 5u8 || amount == 0u32 { return 0u32 }
+    if be_is_powered(n.kind) {
+        let slot = machine_fuel_slot(n.kind)
+        let fuel = n.slots[slot]
+        if !stack_is_empty(fuel) && (item == 0u64 || (item == fuel.item_hash && meta == fuel.meta_id)) && lookup_fuel(n.pos.dim, fuel.item_hash, fuel.meta_id).0 <= 0i32 {
+            let moved = std.num.min(amount, fuel.count)
+            if !simulate { n.slots[slot] = stack_new(fuel.item_hash, fuel.count - moved, fuel.meta_id) }
+            return moved
+        }
+    }
+    if n.kind == BE_SOUL_EXTRACTOR {
+        let jar = n.slots[2u64]
+        if jar.item_hash != cat.h_soul_jar { return 0u32 }
+        let souls = read_soul_jar(cat, jar.meta_id)
+        let idx = souls.soul_idx.to_u64()
+        if idx >= cat.souls.len() || souls.milli < cat.souls[idx].req_milli { return 0u32 }
+    }
+    node_port_extract_item(mut n, face, item, meta, amount, simulate)
+}
+
+// These three machines consume one or two inputs and append to a single output.
+// Keep the recipe, cost and duration together so a datapack result cannot be
+// processed with the default furnace time or lose its component patch.
+@derive(Copy)
+priv struct ProcessingJob {
+    output: MaStack
+    take_first: u32
+    take_second: u32
+    ticks: i32
+}
+
+// Each server tick has one bounded, stack-local set of host replies.
+// Smelting answers are furnace-only; all processors share the larger limit
+// table. Neither table retains mutable inventory, energy or upgrade state.
+@derive(Copy)
+priv struct SmeltingEntry {
+    dim: i32
+    input: MaStack
+    recipe: marrow.CookingMatch
+}
+
+@derive(Copy)
+priv struct LimitEntry {
+    output: MaStack
+    limit: u32
+}
+
+pub struct ProcessingTick {
+    smelting: [Option<SmeltingEntry>; 32]
+    limits: [Option<LimitEntry>; 64]
+    save_notified: bool
+}
+
+pub fn ProcessingTick.new() -> ProcessingTick {
+    ProcessingTick { smelting: [.None; 32], limits: [.None; 64], save_notified: false }
+}
+
+// A mixed row of machines can alternate inputs and outputs with identical
+// low hash bits. Probe to the first free slot or wrap once and replace the
+// home entry. A failed host lookup must leave the whole table intact.
+priv fn ProcessingTick.smelt(mut batch: ProcessingTick, n: MaNode) -> Option<marrow.CookingMatch> needs { marrow.WorldRead } {
+    let input = n.slots[0u64]
+    let home = input.item_hash % batch.smelting.len()
+    let slot = home
+    while true {
+        let .Some(entry) = batch.smelting[slot] else { break }
+        if entry.dim == n.pos.dim && stack_same(entry.input, input) { return .Some(entry.recipe) }
+        slot = (slot + 1u64) % batch.smelting.len()
+        if slot == home { break }
+    }
+    let .Some(recipe) = furnace_recipe(n) else { return .None }
+    batch.smelting[slot] = .Some(SmeltingEntry { dim: n.pos.dim, input, recipe })
+    .Some(recipe)
+}
+
+priv fn ProcessingTick.output_limit(mut batch: ProcessingTick, cat: MaCatalog, output: MaStack) -> u32 needs { marrow.WorldRead } {
+    let home = output.item_hash % batch.limits.len()
+    let slot = home
+    while true {
+        let .Some(entry) = batch.limits[slot] else { break }
+        if stack_same(entry.output, output) { return entry.limit }
+        slot = (slot + 1u64) % batch.limits.len()
+        if slot == home { break }
+    }
+    let .Some(limit) = known_stack_limit(cat, output.item_hash, output.meta_id) else { return 64u32 }
+    batch.limits[slot] = .Some(LimitEntry { output, limit })
+    limit
+}
+
+priv fn furnace_recipe(n: MaNode) -> Option<marrow.CookingMatch> needs { marrow.WorldRead } {
+    let input = n.slots[0u64]
+    if stack_is_empty(input) { return .None }
+    marrow.WorldRead.match_cooking(n.pos.dim, marrow.COOKING_SMELTING, input.item_hash, input.meta_id)
+}
+
+priv fn furnace_time(cat: MaCatalog, n: MaNode, recipe: marrow.CookingMatch) -> i32 {
+    let ticks: u32 = std.num.min(recipe.cooking_time, 2147483647u32)
+    node_machine_op_time(n.kind, node_upgrade_tier(cat, n), ticks.to_i32())
+}
+
+/// Live operation time for the progress bar and machine tooltip.
+pub fn processing_time(cat: MaCatalog, n: MaNode) -> i32 needs { marrow.WorldRead } {
+    if n.kind == BE_FURNACE {
+        if furnace_recipe(n) is .Some(recipe) { return furnace_time(cat, n, recipe) }
+    }
+    node_machine_op_time(n.kind, node_upgrade_tier(cat, n), 0i32)
+}
+
+priv fn processing_job(mut batch: ProcessingTick, cat: MaCatalog, rb: MaRecipeBook, n: MaNode, ticks: i32) -> Option<ProcessingJob> needs { marrow.WorldRead, marrow.Data } {
+    let input = n.slots[0u64]
+    if stack_is_empty(input) { return .None }
+    if n.kind == BE_FURNACE {
+        let .Some(recipe) = batch.smelt(n) else { return .None }
+        let output = stack_from_handle(recipe.result)
+        if stack_is_empty(output) { return .None }
+        return .Some(ProcessingJob { output, take_first: 1u32, take_second: 0u32, ticks: furnace_time(cat, n, recipe) })
+    }
+    if n.kind == BE_REPROCESSOR {
+        let .Some(r) = match_reprocessor(cat, rb, input.item_hash) else { return .None }
+        return .Some(ProcessingJob { output: stack_new(r.result_hash, r.result_count, 0u32), take_first: 1u32, take_second: 0u32, ticks })
+    }
+    if n.kind != BE_ORE_INFUSER { return .None }
+    let other = n.slots[1u64]
+    if stack_is_empty(other) { return .None }
+    let i: u64 = 0u64
+    while i < rb.ore_infusion.len() {
+        let r = rb.ore_infusion[i]
+        let normal = input.item_hash == r.base && other.item_hash == r.essence && other.count >= r.cost
+        let swapped = other.item_hash == r.base && input.item_hash == r.essence && input.count >= r.cost
+        if normal || swapped {
+            let .Some(result) = ore_output(cat, r) else { return .None }
+            return .Some(ProcessingJob {
+                output: stack_new(result, 1u32, 0u32),
+                take_first: if swapped { r.cost } else { 1u32 },
+                take_second: if swapped { 1u32 } else { r.cost }, ticks,
+            })
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Advance one paid tick. Output congestion pauses a job; missing ingredients reset it.
+/// Upstream gates the whole step on `energy >= fuelUsage` before touching progress: the
+/// Essence Furnace and Seed Reprocessor only clear progress when the input slot is empty
+/// (a non-empty non-matching input keeps progress), while the Ore Infuser clears on any miss.
+pub fn process_items(mut batch: ProcessingTick, cat: MaCatalog, rb: MaRecipeBook, mut n: MaNode, ticks: i32, cost: i32) -> bool needs { marrow.WorldRead, marrow.Data } {
+    if n.energy < cost { return false }
+    let .Some(job) = processing_job(mut batch, cat, rb, n, ticks) else {
+        let reset: bool = if n.kind == BE_ORE_INFUSER {
+            n.progress != 0i32
+        } else {
+            stack_is_empty(n.slots[0u64]) && n.progress != 0i32
+        }
+        if reset {
+            n.progress = 0i32
+            return true
+        }
+        return false
+    }
+    let slot: u64 = if n.kind == BE_ORE_INFUSER { 3u64 } else { 2u64 }
+    let prev = n.slots[slot]
+    let out = job.output
+    if !stack_is_empty(prev) && (prev.item_hash != out.item_hash || prev.meta_id != out.meta_id) { return false }
+    let limit = batch.output_limit(cat, out)
+    if prev.count > limit || out.count > limit - prev.count { return false }
+    n.active = true
+    n.energy -= cost
+    n.progress += 1i32
+    if n.progress >= job.ticks {
+        n.progress = 0i32
+        let first = n.slots[0u64]
+        n.slots[0u64] = stack_new(first.item_hash, first.count - job.take_first, first.meta_id)
+        if job.take_second > 0u32 {
+            let second = n.slots[1u64]
+            n.slots[1u64] = stack_new(second.item_hash, second.count - job.take_second, second.meta_id)
+        }
+        n.slots[slot] = stack_new(out.item_hash, prev.count + out.count, out.meta_id)
+    }
+    true
+}

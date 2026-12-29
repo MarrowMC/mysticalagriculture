@@ -1,0 +1,170 @@
+namespace mysticalagriculture
+
+// Vanilla handles Overworld ores and biome modifiers; the live worldgen
+// scenario exercises those registrations as well as this custom feature.
+const WGT_STONE: u32 = 10u32
+const WGT_NETHERRACK: u32 = 20u32
+const WGT_DEF_SOULSTONE: u32 = 11u32
+const WGT_DEF_SOULIUM: u32 = 12u32
+
+priv fn wgt_blocks_register(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    let world = marrow.world_info_empty()
+    world.min_y = 0i32
+    world.height = 256i32
+    marrow.sim_set_world_info(sim, -1i32, world)
+    marrow.sim_set_chunk_loaded(sim, -1i32, -1i32, -1i32, true)
+    marrow.sim_set_chunk_loaded(sim, -1i32, -1i32, 0i32, true)
+    marrow.sim_set_chunk_loaded(sim, -1i32, 0i32, -1i32, true)
+    marrow.sim_set_chunk_loaded(sim, -1i32, 0i32, 0i32, true)
+    let boxes: [f32; 0] = []
+    marrow.sim_register_block_state(sim, WGT_STONE, "minecraft:stone", true, 0u32, 1.5f32, boxes)
+    marrow.sim_register_block_state(sim, WGT_NETHERRACK, "minecraft:netherrack", true, 0u32, 0.4f32, boxes)
+    marrow.sim_register_def(sim, content.TBL_BLOCK.to_u8(), ma_hash("soulstone"), WGT_DEF_SOULSTONE)
+    marrow.sim_register_def(sim, content.TBL_BLOCK.to_u8(), ma_hash("soulium_ore"), WGT_DEF_SOULIUM)
+}
+
+// Captured from Minecraft 26.1.2 WorldgenRandom(XoroshiroRandomSource)
+// at chunk (-1, 2), step RAW_GENERATION, feature 0. Keep draw order explicit.
+test "Nether decoration reproduces Java's seed and ordered placement draws" {
+    let seed = wg_decoration_seed(0x6D6172726F77u64, -16i32, 32i32)
+    assert seed == 0xc7e9430ead98c1e7u64
+    let rng = WgRandom.new(seed)
+    assert rng.next_int(16u32) == 8u32
+    assert rng.next_int(16u32) == 6u32
+    assert rng.next_int(129u32) == 116u32
+    assert rng.next_float() == 0.168658912182f32
+    assert rng.next_int(3u32) == 0u32
+    assert rng.next_int(3u32) == 2u32
+    assert rng.next_double() == 0.6728245503053638f64
+}
+
+test "Soulstone radius waves use the double precision Minecraft table index" {
+    // Entry 15 rounds down to 7679 if the index calculation stays in f32.
+    let v = 3.1415927f32 * (15.0f32 / 64.0f32)
+    assert wg_mc_sin(v) == 0.671559f32
+    assert wg_mc_cos(v) == 0.7409511f32
+    let angle = 0.168658912182f32 * 3.1415927f32
+    assert wg_mc_sin(angle) == 0.5053596f32
+    assert wg_mc_cos(angle) == 0.86290884f32
+}
+
+priv fn wgt_event() -> marrow.FeaturePlaceEvent {
+    marrow.FeaturePlaceEvent {
+        feature_hash: ma_hash("soulstone"), dim: -1i32,
+        origin_x: 0i32, origin_y: 64i32, origin_z: 0i32,
+        seed: 0x1234u64, min_y: 0i32, max_y: 255i32, variant: 0i32,
+        flags: 0u32,
+        params_hash: 0u64, params_len: 0u16, params_bytes: [0u8; 128],
+    }
+}
+
+priv fn wgt_count_id(dim: i32, cx: i32, cz: i32, y0: i32, y1: i32, sid: u32) -> u32 needs { marrow.WorldRead } {
+    let bx: i32 = cx * 16i32
+    let bz: i32 = cz * 16i32
+    let n: u32 = 0u32
+    let x: i32 = 0i32
+    while x < 16i32 {
+        let z: i32 = 0i32
+        while z < 16i32 {
+            let y: i32 = y0
+            while y <= y1 {
+                if marrow.WorldRead.get_block(dim, bx + x, y, bz + z) == sid {
+                    n += 1u32
+                }
+                y += 1i32
+            }
+            z += 1i32
+        }
+        x += 1i32
+    }
+    n
+}
+
+@overflow(wrap)
+priv fn wgt_chunk_checksum(dim: i32, cx: i32, cz: i32, y0: i32, y1: i32) -> u64 needs { marrow.WorldRead } {
+    let bx: i32 = cx * 16i32
+    let bz: i32 = cz * 16i32
+    let h: u64 = 0x9E37_79B9_7F4A_7C15u64
+    let x: i32 = 0i32
+    while x < 16i32 {
+        let z: i32 = 0i32
+        while z < 16i32 {
+            let y: i32 = y0
+            while y <= y1 {
+                let sid: u32 = marrow.WorldRead.get_block(dim, bx + x, y, bz + z)
+                h = h * 1_000_003u64 + sid.to_u64()
+                y += 1i32
+            }
+            z += 1i32
+        }
+        x += 1i32
+    }
+    h
+}
+
+priv fn wgt_vein(bps: u32) -> (u32, u32, u64) {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    wgt_blocks_register(sim)
+    let ev = wgt_event()
+    let soul = 0u32
+    let ore = 0u32
+    let checksum = 0u64
+    provide { marrow.SimHost(sim) } {
+        let c = WgStateCache.empty()
+        wg_ensure_cache(mut c)
+        assert c.ready && c.netherrack == WGT_NETHERRACK
+        assert c.soulstone == marrow.mod_block_state(WGT_DEF_SOULSTONE)
+        assert c.soulium_ore == marrow.mod_block_state(WGT_DEF_SOULIUM)
+        marrow.WorldWrite.fill_box(-1i32, -13i32, 57i32, -13i32, 13i32, 71i32, 13i32, WGT_NETHERRACK)
+        let placed = wg_place_soulstone(c, bps, ev)
+        assert placed > 0u32
+        let x = -1i32
+        while x <= 0i32 {
+            let z = -1i32
+            while z <= 0i32 {
+                soul += wgt_count_id(-1i32, x, z, 57i32, 71i32, c.soulstone)
+                ore += wgt_count_id(-1i32, x, z, 57i32, 71i32, c.soulium_ore)
+                checksum = checksum ^ wgt_chunk_checksum(-1i32, x, z, 57i32, 71i32)
+                z += 1i32
+            }
+            if x == -1i32 { assert soul + ore > 0u32 && soul + ore < placed }
+            x += 1i32
+        }
+        assert placed == soul + ore
+        assert wg_place_soulstone(c, bps, ev) == 0u32
+    }
+    (soul, ore, checksum)
+}
+
+test "Soulstone feature preserves the same cross-border vein at both chance extremes" {
+    let (s, o, _) = wgt_vein(0u32)
+    let (s2, o2, _) = wgt_vein(10000u32)
+    assert o == 0u32 && s2 == 0u32 && s == o2
+}
+
+test "Soulstone and Soulium selection is repeatable for the feature seed" {
+    let (s, o, hash) = wgt_vein(500u32)
+    let (s2, o2, hash2) = wgt_vein(500u32)
+    assert s > 0u32 && o > 0u32 && hash == hash2 && s == s2 && o == o2
+}
+
+test "Soulstone ignores non-target blocks and respects the inclusive build range" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    wgt_blocks_register(sim)
+    provide { marrow.SimHost(sim) } {
+        let c = WgStateCache.empty()
+        let ev = wgt_event()
+        assert wg_place_soulstone(c, 500u32, ev) == 0u32
+        wg_ensure_cache(mut c)
+        marrow.WorldWrite.fill_box(-1i32, -13i32, 57i32, -13i32, 13i32, 71i32, 13i32, WGT_STONE)
+        assert wg_place_soulstone(c, 500u32, ev) == 0u32
+        marrow.WorldWrite.fill_box(-1i32, -13i32, 57i32, -13i32, 13i32, 71i32, 13i32, WGT_NETHERRACK)
+        ev.min_y = 63i32
+        ev.max_y = 63i32
+        assert wg_place_soulstone(c, 0u32, ev) > 0u32
+        assert wgt_count_id(-1i32, 0i32, 0i32, 57i32, 62i32, c.soulstone) == 0u32
+        assert wgt_count_id(-1i32, 0i32, 0i32, 64i32, 71i32, c.soulstone) == 0u32
+    }
+}

@@ -1,0 +1,186 @@
+namespace mysticalagriculture
+
+/// Converts a Minecraft numeric entity ID into a live Marrow `ai.EntityId`.
+@budget(max_heap_allocs: 0)
+pub fn live_entity_id(mc_id: u32) -> ai.EntityId {
+    if mc_id == 0u32 { ai.ENTITY_NULL } else { ai.EntityId { bits: (1u64 << 32u64) | mc_id.to_u64() } }
+}
+
+/// Returns a random `u32` in `[0, bound)` (or `0` when `bound == 0`).
+@budget(max_heap_allocs: 0)
+pub fn rng_u32(mut rng: prim.SplitMix64, bound: u32) -> u32 {
+    if bound == 0u32 { return 0u32 }
+    (rng.next_u64() % bound.to_u64()).to_u32()
+}
+
+/// Returns a random `i32` in `[lo, hi]` inclusive.
+@budget(max_heap_allocs: 0)
+pub fn rng_range(mut rng: prim.SplitMix64, lo: i32, hi: i32) -> i32 {
+    if hi <= lo { return lo }
+    let span: u32 = (hi - lo + 1i32).to_u32()
+    lo + rng_u32(mut rng, span).to_i32()
+}
+
+// State IDs name immutable registry entries, not positions. Keep a small
+// direct-mapped table only for the current scan: blocks still change under us.
+priv struct BlockIdentities {
+    entries: [Option<(u32, u64)>; 16]
+}
+
+priv fn block_identities() -> BlockIdentities {
+    BlockIdentities { entries: [.None; 16] }
+}
+
+priv fn scan_block_hash(mut ids: BlockIdentities, state: u32) -> u64 needs { marrow.WorldRead } {
+    if state == 0u32 { return 0u64 }
+    let slot = (state & 15u32).to_u64()
+    if ids.entries[slot] is .Some((known, hash)) {
+        if known == state { return hash }
+    }
+    let hash = state_block_hash(state)
+    if hash != 0u64 { ids.entries[slot] = .Some((state, hash)) }
+    hash
+}
+
+/// Hashes the block identifier before the optional state properties.
+pub fn state_block_hash(sid: u32) -> u64 needs { marrow.WorldRead } {
+    if sid == 0u32 { return 0u64 }
+    let buf: [u8; 160] = [0u8; 160]
+    let rc: i64 = marrow.WorldRead.block_state_name(sid, mut buf)
+    if rc <= 0i64 { return 0u64 }
+    let n: u64 = if rc.to_u64() > 160u64 { 160u64 } else { rc.to_u64() }
+    let end: u64 = 0u64
+    while end < n && buf[end] != 91u8 { // '['
+        end += 1u64
+    }
+    if (try std.text.from_utf8_slice(buf[0u64..end])) is .Ok { value } {
+        return prim.id_hash_full(value)
+    }
+    0u64
+}
+
+/// Reads an integer block-state property (`age`, `moisture`), returning `-1` if absent.
+pub fn state_int_prop(sid: u32, prop: str) -> i32 needs { marrow.WorldRead } {
+    if sid == 0u32 { return -1i32 }
+    let buf: [u8; 16] = [0u8; 16]
+    let rc: i32 = marrow.WorldRead.block_state_prop(sid, prop, mut buf)
+    if rc <= 0i32 || rc > 16i32 { return -1i32 }
+    if (try std.text.from_utf8_slice(buf[0u64..rc.to_u64()])) is .Ok { value } {
+        let v_opt: Option<u64> = try std.num.parse_u64(value)
+        if v_opt is .Some(v) {
+            if v <= 1000u64 { return v.to_i32() }
+        }
+    }
+    -1i32
+}
+
+/// Reads horizontal `facing` (`2` N, `3` S, `4` W, `5` E) from `sid`, defaulting to `2`.
+pub fn state_facing(sid: u32) -> u8 needs { marrow.WorldRead } {
+    let buf: [u8; 16] = [0u8; 16]
+    let rc: i32 = marrow.WorldRead.block_state_prop(sid, "facing", mut buf)
+    if rc <= 0i32 || rc > 16i32 { return 2u8 }
+    let b0: u8 = buf[0u64]
+    if b0 == 110u8 { return 2u8 } // 'n'
+    if b0 == 115u8 { return 3u8 } // 's'
+    if b0 == 119u8 { return 4u8 } // 'w'
+    if b0 == 101u8 { return 5u8 } // 'e'
+    2u8
+}
+
+/// Converts horizontal facing `2..=5` to its string name.
+@budget(max_heap_allocs: 0)
+pub fn facing_name(f: u8) -> str {
+    match f {
+        2u8 => "north",
+        3u8 => "south",
+        4u8 => "west",
+        5u8 => "east",
+        _ => "north",
+    }
+}
+
+/// Computes `(dx, dy, dz)` unit offset for face `0..=5` (D, U, N, S, W, E).
+@budget(max_heap_allocs: 0)
+pub fn face_offset(face: u8) -> (i32, i32, i32) {
+    match face {
+        0u8 => (0i32, -1i32, 0i32),
+        1u8 => (0i32, 1i32, 0i32),
+        2u8 => (0i32, 0i32, -1i32),
+        3u8 => (0i32, 0i32, 1i32),
+        4u8 => (-1i32, 0i32, 0i32),
+        5u8 => (1i32, 0i32, 0i32),
+        _ => (0i32, 0i32, 0i32),
+    }
+}
+
+/// Computes player look unit vector from Minecraft `(yaw, pitch)` in degrees.
+@budget(max_heap_allocs: 0)
+pub fn look_dir(yaw_deg: f32, pitch_deg: f32) -> marrow.Vec3d {
+    let rad: f64 = 0.017453292519943295
+    let y: f64 = yaw_deg.to_f64() * rad
+    let p: f64 = pitch_deg.to_f64() * rad
+    let cp: f64 = std.f64.cos(p)
+    marrow.Vec3d {
+        x: -std.f64.sin(y) * cp
+        y: -std.f64.sin(p)
+        z: std.f64.cos(y) * cp
+    }
+}
+
+/// Returns `true` when `sid` is a water block (or waterlogged).
+pub fn state_is_water(sid: u32, source_only: bool) -> bool needs { marrow.WorldRead } {
+    if sid == 0u32 { return false }
+    let ss: [u32; 1] = [sid]
+    let out: [marrow.BlockFacts; 1] = [marrow.BlockFacts { flags: 0u32, hardness: 0.0f32, first_box: 0u32, box_count: 0u32 }]
+    if marrow.WorldRead.block_facts(ss, mut out) == 0u32 { return false }
+    let fl: u32 = out[0u64].flags
+    if (fl & marrow.BLOCK_FLUID_WATER) == 0u32 { return false }
+    if source_only { (fl & marrow.BLOCK_FLUID_SOURCE) != 0u32 } else { true }
+}
+
+/// Returns `true` when `sid` is air.
+pub fn state_is_air(sid: u32) -> bool needs { marrow.WorldRead } {
+    if sid == 0u32 { return true }
+    let ss: [u32; 1] = [sid]
+    let out: [marrow.BlockFacts; 1] = [marrow.BlockFacts { flags: 0u32, hardness: 0.0f32, first_box: 0u32, box_count: 0u32 }]
+    if marrow.WorldRead.block_facts(ss, mut out) == 0u32 { return false }
+    (out[0u64].flags & marrow.BLOCK_AIR) != 0u32
+}
+
+/// Returns `true` when `sid` implements `BonemealableBlock`.
+pub fn state_is_bonemealable(sid: u32) -> bool needs { marrow.WorldRead } {
+    if sid == 0u32 { return false }
+    match marrow.WorldRead.block_meta(sid) {
+        .Some(bm) => (bm.flags & marrow.BLOCK_META_BONEMEALABLE) != 0u8,
+        .None => false,
+    }
+}
+
+/// Returns block hardness for `sid`.
+pub fn state_hardness(sid: u32) -> f32 needs { marrow.WorldRead } {
+    let ss: [u32; 1] = [sid]
+    let out: [marrow.BlockFacts; 1] = [marrow.BlockFacts { flags: 0u32, hardness: -1.0f32, first_box: 0u32, box_count: 0u32 }]
+    if marrow.WorldRead.block_facts(ss, mut out) == 0u32 { return -1.0f32 }
+    out[0u64].hardness
+}
+
+pub fn hk_player_alive_creative(pid: u32) -> (bool, bool) needs { marrow.WorldRead } {
+    match marrow.WorldRead.player_vitals(pid) {
+        .Some(v) => ((v.flags & marrow.PLAYER_FLAG_DEAD) == 0u32 && v.health > 0.0f32, v.game_mode == marrow.GAME_MODE_CREATIVE),
+        .None => (false, false),
+    }
+}
+
+priv fn event_hand_slot(pid: u32, flags: u32, hand: u8) -> Option<u16> needs { marrow.WorldRead } {
+    if (flags & EV_OFFHAND) != 0u32 || hand == 1u8 { return .Some(SLOT_OFFHAND) }
+    let sel: u32 = marrow.WorldRead.player_selected_slot(pid.to_u64())
+    if sel > 8u32 { .None } else { .Some(sel.to_u16()) }
+}
+
+pub fn event_block_hash(ev: marrow.EventContext) -> u64 needs { marrow.WorldRead } {
+    if ev.block_hash != 0u64 { ev.block_hash } else { state_block_hash(ev.block_state_id) }
+}
+
+priv fn block_center(pos: PosKey) -> marrow.Vec3d {
+    marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }
+}

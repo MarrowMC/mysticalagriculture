@@ -1,0 +1,51 @@
+namespace mysticalagriculture
+
+test "simhost_fault_injection_break_cancel_and_pending_drop_retry" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    let h_ped: u64 = ma_hash("infusion_pedestal")
+    let h_dia: u64 = mc_hash("diamond")
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        place_test_block(sim, 2i32, 64i32, 0i32, h_ped)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_dia, 1u32, 0u32)))
+
+        // Failed set_player_slot on insert must not dupe into the pedestal.
+        marrow.sim_set_faults(sim, marrow.SimFaultConfig { mask: marrow.SIM_FAULT_SET_PLAYER_SLOT, skip: 0u16, count: marrow.SIM_FAULT_COUNT_ALL })
+        interact_with_test_block(sim, 1u32, 2i32, 64i32, 0i32, h_ped, false)
+        marrow.sim_clear_faults(sim)
+        assert stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16)).count == 1u32
+
+        // Clean insert succeeds.
+        interact_with_test_block(sim, 1u32, 2i32, 64i32, 0i32, h_ped, false)
+        assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
+
+        // Cancellable break under DROP_ITEM fault cancels and keeps the diamond.
+        marrow.sim_set_faults(sim, marrow.SimFaultConfig { mask: marrow.SIM_FAULT_DROP_ITEM, skip: 0u16, count: marrow.SIM_FAULT_COUNT_ALL })
+        let ev: marrow.EventContext = marrow.event_context_empty()
+        ev.dim = 0i32; ev.x = 2i32; ev.y = 64i32; ev.z = 0i32; ev.player_id = 1u32; ev.block_hash = h_ped
+        marrow.sim_set_event_cancelled(sim, false)
+        marrow.sim_set_event_context(sim, ev)
+        on_block_break()
+        assert marrow.sim_event_cancelled(sim)
+        assert marrow.sim_dropped_items_ex(sim).is_empty()
+
+        // Committed break under DROP_ITEM fault queues into MAPD, survives save/load, and flushes on tick.
+        ev.flags = EV_COMMITTED
+        marrow.sim_set_event_cancelled(sim, false)
+        marrow.sim_set_event_context(sim, ev)
+        on_block_break()
+        assert marrow.sim_dropped_items_ex(sim).is_empty()
+        on_world_save()
+        on_world_load()
+        marrow.sim_clear_faults(sim)
+        on_server_tick()
+        let drops = marrow.sim_dropped_items_ex(sim)
+        assert drops.len() == 1u64
+        let ds: MaStack = stack_from_handle(drops[0u64].stack)
+        assert ds.item_hash == h_dia && ds.count == 1u32
+    }
+}

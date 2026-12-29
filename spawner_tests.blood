@@ -1,0 +1,416 @@
+namespace mysticalagriculture
+
+priv fn spawner_load_chunks(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    marrow.sim_set_chunk_loaded(sim, 0i32, -1i32, -1i32, true)
+    marrow.sim_set_chunk_loaded(sim, 0i32, -1i32, 0i32, true)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, -1i32, true)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+}
+
+// The initial pick hits the centre. Choose a second integer position whose
+// hitbox cannot overlap the spawner block at [0,1] on both horizontal axes.
+priv fn spawner_retry_seed() -> u64 {
+    let probe = 0u64
+    while probe < 4096u64 {
+        let r = prim.SplitMix64.new(probe)
+        let _ = rng_u32(mut r, 1u32)
+        if spawner_spawn_index(mut r) == 24u32 {
+            let (dx, dz) = spawner_offset(spawner_spawn_index(mut r))
+            if dx < 0i32 || dx > 1i32 || dz < 0i32 || dz > 1i32 { return probe }
+        }
+        probe += 1u64
+    }
+    assert false
+    0u64
+}
+
+test "spawner draws the seven by seven square and Java’s inclusive extra column" {
+    assert SPAWNER_SPAWN_RADIUS == 3i32 && SPAWNER_MAX_NEARBY == 32u32 && SPAWNER_MAX_ATTEMPTS == 20i32
+    let i: u32 = 0u32
+    while i < 49u32 {
+        let (dx, dz) = spawner_offset(i)
+        assert dx == (i % 7u32).to_i32() - 3i32 && dz == (i / 7u32).to_i32() - 3i32
+        i += 1u32
+    }
+    let (last_x, last_z) = spawner_offset(49u32)
+    assert last_x == -3i32 && last_z == 4i32
+    let rng = prim.SplitMix64.new(35u64)
+    let expected = prim.SplitMix64.new(35u64)
+    let saw_extra = false
+    i = 0u32
+    while i < 1024u32 {
+        let index = spawner_spawn_index(mut rng)
+        assert index == rng_u32(mut expected, 50u32)
+        if index == 49u32 { saw_extra = true }
+        i += 1u32
+    }
+    assert saw_extra
+}
+
+test "spawner tick retries the centre, enforces the density cap and keeps or clears progress" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let stone: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    spawner_load_chunks(sim)
+    marrow.sim_register_block_state(sim, 701u32, "minecraft:stone", true, 0u32, 1.5f32, stone)
+    let seed = spawner_retry_seed()
+    provide { marrow.SimHost(sim) } {
+        marrow.WorldWrite.set_block(0i32, 0i32, 64i32, 0i32, 701u32)
+        // Positive: the centre pick is blocked, one retry succeeds and consumes 12 essence.
+        let n = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_SPAWNER, 2u8)
+        n.slots[0u64] = stack_new(ma_hash("cow_essence"), 24u32, 0u32)
+        n.progress = 199i32
+        n.energy = 1000i32
+        let rng: prim.SplitMix64 = prim.SplitMix64.new(seed)
+        let out: SpawnerTick = spawner_tick(cat, rb, mut n, 200i32, 20i32, mut rng)
+        assert out.spawned && out.active && out.changed
+        assert n.progress == 0i32 && n.energy == 980i32 && n.slots[0u64].count == 12u32
+        // One weighted roll + two column draws (initial centre + retry).
+        let expect: prim.SplitMix64 = prim.SplitMix64.new(seed)
+        let _ = rng_u32(mut expect, 1u32)
+        let _ = spawner_spawn_index(mut expect)
+        let _ = spawner_spawn_index(mut expect)
+        assert rng_u32(mut rng, 1000u32) == rng_u32(mut expect, 1000u32)
+
+        // Negative: an invalid input item keeps progress and spends nothing.
+        n.slots[0u64] = stack_new(mc_hash("apple"), 24u32, 0u32)
+        n.progress = 150i32
+        n.energy = 1000i32
+        let rng2: prim.SplitMix64 = prim.SplitMix64.new(seed)
+        let o2: SpawnerTick = spawner_tick(cat, rb, mut n, 200i32, 20i32, mut rng2)
+        // Stopping a running spawner changes its active state, not its stored energy or progress.
+        assert o2.changed && !o2.active && n.progress == 150i32 && n.energy == 1000i32
+
+        // Negative: insufficient energy keeps progress for a valid recipe.
+        n.slots[0u64] = stack_new(ma_hash("cow_essence"), 24u32, 0u32)
+        n.progress = 150i32
+        n.energy = 10i32
+        let rng3: prim.SplitMix64 = prim.SplitMix64.new(seed)
+        let o3: SpawnerTick = spawner_tick(cat, rb, mut n, 200i32, 20i32, mut rng3)
+        assert !o3.changed && !o3.active && n.progress == 150i32 && n.energy == 10i32
+
+        // Empty input with enough energy clears progress and spends nothing.
+        n.slots[0u64] = stack_empty()
+        n.progress = 150i32
+        n.energy = 1000i32
+        let rng4: prim.SplitMix64 = prim.SplitMix64.new(seed)
+        let o4: SpawnerTick = spawner_tick(cat, rb, mut n, 200i32, 20i32, mut rng4)
+        assert o4.changed && !o4.active && n.progress == 0i32 && n.energy == 1000i32
+
+        // Density cap: 32 living cows in the box refuse the spawn; energy is still spent and
+        // the input is kept.
+        let c: u32 = 0u32
+        while c < 32u32 {
+            let _e: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:cow", 0i32, marrow.Vec3d { x: 0.5, y: 64.5, z: 0.5 }, 0.45f32, 1.4f32, 10.0f32)
+            c += 1u32
+        }
+        n.slots[0u64] = stack_new(ma_hash("cow_essence"), 24u32, 0u32)
+        n.progress = 199i32
+        n.energy = 1000i32
+        let rng5: prim.SplitMix64 = prim.SplitMix64.new(seed)
+        let o5: SpawnerTick = spawner_tick(cat, rb, mut n, 200i32, 20i32, mut rng5)
+        assert !o5.spawned && o5.active && o5.changed
+        assert n.progress == 0i32 && n.energy == 980i32 && n.slots[0u64].count == 24u32
+    }
+}
+
+test "spawner treats 31 nearby mobs as under the cap and fails when every column is blocked" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let stone: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    spawner_load_chunks(sim)
+    marrow.sim_register_block_state(sim, 701u32, "minecraft:stone", true, 0u32, 1.5f32, stone)
+    provide { marrow.SimHost(sim) } {
+        let n = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_SPAWNER, 2u8)
+        // Block the full square and the extra Java column.
+        let bx: i32 = -3i32
+        while bx <= 3i32 {
+            let bz: i32 = -3i32
+            while bz <= 3i32 {
+                marrow.WorldWrite.set_block(0i32, bx, 64i32, bz, 701u32)
+                bz += 1i32
+            }
+            bx += 1i32
+        }
+        marrow.WorldWrite.set_block(0i32, -3i32, 64i32, 4i32, 701u32)
+        n.slots[0u64] = stack_new(ma_hash("cow_essence"), 24u32, 0u32)
+        n.progress = 199i32
+        n.energy = 1000i32
+        let seed: u64 = 12345u64
+        let rng: prim.SplitMix64 = prim.SplitMix64.new(seed)
+        let out: SpawnerTick = spawner_tick(cat, rb, mut n, 200i32, 20i32, mut rng)
+        assert !out.spawned && out.active && n.progress == 0i32 && n.energy == 980i32 && n.slots[0u64].count == 24u32
+        // One weighted roll plus one draw per checked column.
+        let expect: prim.SplitMix64 = prim.SplitMix64.new(seed)
+        let _ = rng_u32(mut expect, 1u32)
+        let k: u32 = 0u32
+        while k < SPAWNER_MAX_ATTEMPTS.to_u32() {
+            let _ = spawner_spawn_index(mut expect)
+            k += 1u32
+        }
+        assert rng_u32(mut rng, 1000u32) == rng_u32(mut expect, 1000u32)
+
+        // Clear the columns, fill the box with 31 cows and spawn once; the next tick sees 32.
+        let cx: i32 = -3i32
+        while cx <= 3i32 {
+            let cz: i32 = -3i32
+            while cz <= 3i32 {
+                marrow.WorldWrite.set_block(0i32, cx, 64i32, cz, 0u32)
+                cz += 1i32
+            }
+            cx += 1i32
+        }
+        marrow.WorldWrite.set_block(0i32, -3i32, 64i32, 4i32, 0u32)
+        let c: u32 = 0u32
+        while c < 31u32 {
+            let _e: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:cow", 0i32, marrow.Vec3d { x: 0.5, y: 64.5, z: 0.5 }, 0.45f32, 1.4f32, 10.0f32)
+            c += 1u32
+        }
+        n.slots[0u64] = stack_new(ma_hash("cow_essence"), 24u32, 0u32)
+        n.progress = 199i32
+        n.energy = 1000i32
+        let rng2: prim.SplitMix64 = prim.SplitMix64.new(7u64)
+        let out2: SpawnerTick = spawner_tick(cat, rb, mut n, 200i32, 20i32, mut rng2)
+        assert out2.spawned && out2.active && n.slots[0u64].count == 12u32
+        // Add one more cow so the box holds at least 32 and the cap refuses the next spawn.
+        let _e2: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:cow", 0i32, marrow.Vec3d { x: 0.5, y: 64.5, z: 0.5 }, 0.45f32, 1.4f32, 10.0f32)
+        n.slots[0u64] = stack_new(ma_hash("cow_essence"), 24u32, 0u32)
+        n.progress = 199i32
+        n.energy = 1000i32
+        let rng3: prim.SplitMix64 = prim.SplitMix64.new(7u64)
+        let out3: SpawnerTick = spawner_tick(cat, rb, mut n, 200i32, 20i32, mut rng3)
+        assert !out3.spawned && out3.active && n.slots[0u64].count == 24u32
+        // Cap hits after the weighted roll and consume no column draw.
+        let expect3: prim.SplitMix64 = prim.SplitMix64.new(7u64)
+        let _ = rng_u32(mut expect3, 1u32)
+        assert rng_u32(mut rng3, 1000u32) == rng_u32(mut expect3, 1000u32)
+    }
+}
+
+test "spawner mob sizes match the 26.1 entity hitboxes and fall back to the builder default" {
+    let (cw, ch): (f32, f32) = spawner_mob_size(mc_hash("cow"))
+    assert cw == 0.9f32 && ch == 1.4f32
+    let (kw, kh): (f32, f32) = spawner_mob_size(mc_hash("chicken"))
+    assert kw == 0.4f32 && kh == 0.7f32
+    let (ew, eh): (f32, f32) = spawner_mob_size(mc_hash("enderman"))
+    assert ew == 0.6f32 && eh == 2.9f32
+    let (gw, gh): (f32, f32) = spawner_mob_size(mc_hash("ghast"))
+    assert gw == 4.0f32 && gh == 4.0f32
+    let (sw, sh): (f32, f32) = spawner_mob_size(mc_hash("slime"))
+    assert sw == 0.52f32 && sh == 0.52f32
+    let (aw, ah): (f32, f32) = spawner_mob_size(mc_hash("armadillo"))
+    assert aw == 0.7f32 && ah == 0.65f32
+    let (rw, rh): (f32, f32) = spawner_mob_size(mc_hash("rabbit"))
+    assert rw == 0.49f32 && rh == 0.6f32
+    let (ww, wh): (f32, f32) = spawner_mob_size(mc_hash("wither_skeleton"))
+    assert ww == 0.7f32 && wh == 2.4f32
+    // Pool types outside the table use the vanilla `EntityType.Builder` default box.
+    let (dw, dh): (f32, f32) = spawner_mob_size(ma_hash("soulium_golem"))
+    assert dw == SPAWNER_MOB_DEFAULT_WIDTH && dh == SPAWNER_MOB_DEFAULT_HEIGHT
+    assert SPAWNER_MOB_DEFAULT_WIDTH == 0.6f32 && SPAWNER_MOB_DEFAULT_HEIGHT == 1.8f32
+    let cat = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let i: u64 = 0u64
+    while i < rb.spawn_pool.len() {
+        let (pw, ph): (f32, f32) = spawner_mob_size(rb.spawn_pool[i].entity_hash)
+        assert pw >= 0.4f32 && pw <= 4.0f32 && ph >= 0.3f32 && ph <= 4.0f32
+        i += 1u64
+    }
+}
+
+test "spawner collision follows the mob box against real block collision shapes" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    spawner_load_chunks(sim)
+    let stone: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    let pot: [f32; 6] = [0.3125f32, 0.0f32, 0.3125f32, 0.6875f32, 0.375f32, 0.6875f32]
+    let fence: [f32; 6] = [0.375f32, 0.0f32, 0.375f32, 0.625f32, 1.5f32, 0.625f32]
+    let empty: [f32; 0] = []
+    marrow.sim_register_block_state(sim, 701u32, "minecraft:stone", true, 0u32, 1.5f32, stone)
+    marrow.sim_register_block_state(sim, 702u32, "minecraft:flower_pot", true, 0u32, 0.0f32, pot)
+    marrow.sim_register_block_state(sim, 703u32, "minecraft:oak_fence", true, 0u32, 2.0f32, fence)
+    marrow.sim_register_block_state(sim, 704u32, "minecraft:short_grass", true, marrow.BLOCK_REPLACEABLE, 0.0f32, empty)
+    provide { marrow.SimHost(sim) } {
+        // A centred pot: a chicken beside it fits, a cow box reaches the pot.
+        marrow.WorldWrite.set_block(0i32, 2i32, 64i32, 2i32, 702u32)
+        assert spawner_space_free(0i32, 2i32, 64i32, 2i32, 0.4f32, 0.7f32)
+        assert !spawner_space_free(0i32, 2i32, 64i32, 2i32, 0.9f32, 1.4f32)
+        // Low ceiling at y+2: tall mobs reach it, short ones stop underneath.
+        marrow.WorldWrite.set_block(0i32, 4i32, 66i32, 4i32, 701u32)
+        assert spawner_space_free(0i32, 4i32, 64i32, 4i32, 0.9f32, 1.4f32)
+        assert spawner_space_free(0i32, 4i32, 64i32, 4i32, 0.6f32, 1.95f32)
+        assert !spawner_space_free(0i32, 4i32, 64i32, 4i32, 0.6f32, 2.9f32)
+        assert !spawner_space_free(0i32, 4i32, 64i32, 4i32, 0.7f32, 2.4f32)
+        // A ceiling at y+1 still admits a chicken (0.7 tall) but blocks a cow.
+        marrow.WorldWrite.set_block(0i32, 6i32, 65i32, 6i32, 701u32)
+        assert spawner_space_free(0i32, 6i32, 64i32, 6i32, 0.4f32, 0.7f32)
+        assert !spawner_space_free(0i32, 6i32, 64i32, 6i32, 0.6f32, 1.4f32)
+        // A zero-shape plant stays passable; a full cube in the same cell blocks.
+        marrow.WorldWrite.set_block(0i32, 8i32, 64i32, 8i32, 704u32)
+        assert spawner_space_free(0i32, 8i32, 64i32, 8i32, 0.9f32, 1.4f32)
+        marrow.WorldWrite.set_block(0i32, 8i32, 64i32, 8i32, 701u32)
+        assert !spawner_space_free(0i32, 8i32, 64i32, 8i32, 0.9f32, 1.4f32)
+        // A fence post blocks the column its post shape overlaps.
+        marrow.WorldWrite.set_block(0i32, 10i32, 63i32, 10i32, 703u32)
+        assert spawner_space_free(0i32, 10i32, 64i32, 10i32, 0.4f32, 0.7f32)
+        assert !spawner_space_free(0i32, 10i32, 64i32, 10i32, 0.9f32, 1.4f32)
+        // Degenerate boxes fail closed.
+        assert !spawner_space_free(0i32, 12i32, 64i32, 12i32, 0.0f32, 1.0f32)
+        assert !spawner_space_free(0i32, 12i32, 64i32, 12i32, 0.6f32, -1.0f32)
+    }
+}
+
+test "spawner checks the actual spawned box, discards a blocked variant and keeps its essence" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    spawner_load_chunks(sim)
+    let cat = MaCatalog.new()
+    let rb = build_recipe_book(cat.crops.view_of())
+    let stone: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    marrow.sim_register_block_state(sim, 701u32, "minecraft:stone", true, 0u32, 1.5f32, stone)
+    provide { marrow.SimHost(sim) } {
+        // SimHost's empty registry creates 0.6 x 1.8 entities. That is taller
+        // than the slime type's minimum, so only a post-spawn check rejects it.
+        let n = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_SPAWNER, 2u8)
+        n.slots[0u64] = stack_new(ma_hash("slime_essence"), 24u32, 0u32)
+        n.energy = 1000i32
+        let rng = prim.SplitMix64.new(spawner_retry_seed())
+        let lo = marrow.Vec3d { x: -5.0, y: 63.0, z: -5.0 }
+        let hi = marrow.Vec3d { x: 5.0, y: 68.0, z: 6.0 }
+        let ids: [ai.EntityId; 2] = [ai.ENTITY_NULL; 2]
+        marrow.WorldWrite.fill_box(0i32, -4i32, 65i32, -4i32, 4i32, 65i32, 4i32, 701u32)
+        assert spawner_space_free(0i32, -3i32, 64i32, 4i32, 0.52f32, 0.52f32)
+        let blocked = spawner_tick(cat, rb, mut n, 1i32, 20i32, mut rng)
+        assert !blocked.spawned && n.slots[0u64].count == 24u32
+        assert marrow.WorldRead.entity_query_box(0i32, lo, hi, mut ids) == 0u32
+        marrow.WorldWrite.fill_box(0i32, -4i32, 65i32, -4i32, 4i32, 65i32, 4i32, 0u32)
+        let open = spawner_tick(cat, rb, mut n, 1i32, 20i32, mut rng)
+        assert open.spawned && n.slots[0u64].count == 12u32
+        assert marrow.WorldRead.entity_query_box(0i32, lo, hi, mut ids) == 1u32
+    }
+}
+
+test "spawner tick refuses a tall mob under a ceiling that admits a short one" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let stone: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    spawner_load_chunks(sim)
+    marrow.sim_register_block_state(sim, 701u32, "minecraft:stone", true, 0u32, 1.5f32, stone)
+    let seed = spawner_retry_seed()
+    provide { marrow.SimHost(sim) } {
+        marrow.WorldWrite.set_block(0i32, 0i32, 64i32, 0i32, 701u32)
+        let bx: i32 = -3i32
+        while bx <= 3i32 {
+            let bz: i32 = -3i32
+            while bz <= 3i32 {
+                marrow.WorldWrite.set_block(0i32, bx, 66i32, bz, 701u32)
+                bz += 1i32
+            }
+            bx += 1i32
+        }
+        marrow.WorldWrite.set_block(0i32, -3i32, 66i32, 4i32, 701u32)
+        // An enderman is 2.9 tall: every column reaches the y=66 ceiling, so all 20 retries fail.
+        let n = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_SPAWNER, 2u8)
+        n.slots[0u64] = stack_new(ma_hash("enderman_essence"), 24u32, 0u32)
+        n.progress = 199i32
+        n.energy = 1000i32
+        let rng: prim.SplitMix64 = prim.SplitMix64.new(seed)
+        let out: SpawnerTick = spawner_tick(cat, rb, mut n, 200i32, 20i32, mut rng)
+        assert !out.spawned && out.active && n.progress == 0i32 && n.energy == 980i32 && n.slots[0u64].count == 24u32
+        let expect: prim.SplitMix64 = prim.SplitMix64.new(seed)
+        let _ = rng_u32(mut expect, 1u32)
+        let k: u32 = 0u32
+        while k < SPAWNER_MAX_ATTEMPTS.to_u32() {
+            let _ = spawner_spawn_index(mut expect)
+            k += 1u32
+        }
+        assert rng_u32(mut rng, 1000u32) == rng_u32(mut expect, 1000u32)
+        // A cow is 1.4 tall and fits under the same ceiling: one retry past the centre spawns.
+        n.slots[0u64] = stack_new(ma_hash("cow_essence"), 24u32, 0u32)
+        n.progress = 199i32
+        n.energy = 1000i32
+        let rng2: prim.SplitMix64 = prim.SplitMix64.new(seed)
+        let out2: SpawnerTick = spawner_tick(cat, rb, mut n, 200i32, 20i32, mut rng2)
+        assert out2.spawned && out2.active && n.slots[0u64].count == 12u32
+    }
+}
+
+test "spawner density cap counts only alive mobs of the chosen type in the 6x6x6 box" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    spawner_load_chunks(sim)
+    let spawn_pos: PosKey = pos_key(0i32, 0i32, 64i32, 0i32)
+    let far_pos: PosKey = pos_key(0i32, 12i32, 64i32, 12i32)
+    let here: marrow.Vec3d = marrow.Vec3d { x: 0.5, y: 64.5, z: 0.5 }
+    let far: marrow.Vec3d = marrow.Vec3d { x: 12.5, y: 64.5, z: 12.5 }
+    provide { marrow.SimHost(sim) } {
+        // Nothing near: under the cap. Mobs of another type do not count towards cows.
+        assert spawner_density_ok(0i32, spawn_pos, mc_hash("cow"))
+        let p: u32 = 0u32
+        while p < 40u32 {
+            let pe: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:pig", 0i32, here, 0.45f32, 0.9f32, 10.0f32)
+            marrow.sim_set_entity_flags(sim, pe, marrow.ENTITY_FLAG_LIVING)
+            p += 1u32
+        }
+        assert spawner_density_ok(0i32, spawn_pos, mc_hash("cow"))
+        // Subclass checks run in one direction, as with Class.isInstance.
+        assert spawner_same_class(mc_hash("zombie"), mc_hash("husk"))
+        assert !spawner_same_class(mc_hash("husk"), mc_hash("zombie"))
+        assert spawner_same_class(mc_hash("slime"), mc_hash("magma_cube"))
+        assert !spawner_same_class(mc_hash("skeleton"), mc_hash("bogged"))
+        // Cows far outside the box do not count either.
+        let f: u32 = 0u32
+        while f < 40u32 {
+            let fe: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:cow", 0i32, far, 0.45f32, 1.4f32, 10.0f32)
+            marrow.sim_set_entity_flags(sim, fe, marrow.ENTITY_FLAG_LIVING)
+            f += 1u32
+        }
+        assert spawner_density_ok(0i32, spawn_pos, mc_hash("cow"))
+        assert !spawner_density_ok(0i32, far_pos, mc_hash("cow"))
+        // 80 living-flagged cows that already died (health 0) do not fill the cap.
+        let d: u32 = 0u32
+        while d < 80u32 {
+            let de: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:cow", 0i32, here, 0.45f32, 1.4f32, 0.0f32)
+            marrow.sim_set_entity_flags(sim, de, marrow.ENTITY_FLAG_LIVING)
+            d += 1u32
+        }
+        assert spawner_density_ok(0i32, spawn_pos, mc_hash("cow"))
+        // 31 alive cows still fit; the 32nd alive cow reaches the cap.
+        let a: u32 = 0u32
+        while a < 31u32 {
+            let ae: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:cow", 0i32, here, 0.45f32, 1.4f32, 10.0f32)
+            marrow.sim_set_entity_flags(sim, ae, marrow.ENTITY_FLAG_LIVING)
+            a += 1u32
+        }
+        assert spawner_density_ok(0i32, spawn_pos, mc_hash("cow"))
+        let last: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:cow", 0i32, here, 0.45f32, 1.4f32, 10.0f32)
+        marrow.sim_set_entity_flags(sim, last, marrow.ENTITY_FLAG_LIVING)
+        assert !spawner_density_ok(0i32, spawn_pos, mc_hash("cow"))
+    }
+}
+
+test "spawner display entity cycles every 2 seconds and fuel remainder preserves meta" {
+    let cat: MaCatalog = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    assert spawner_display_entity(rb, 0u64, 0u64) == 0u64
+    assert spawner_display_entity(rb, mc_hash("cobblestone"), 0u64) == 0u64
+    assert spawner_display_entity(rb, ma_hash("cow_essence"), 0u64) == mc_hash("cow")
+    let z0: u64 = spawner_display_entity(rb, ma_hash("zombie_essence"), 0u64)
+    let z1: u64 = spawner_display_entity(rb, ma_hash("zombie_essence"), 2_000_000_000u64)
+    let z3: u64 = spawner_display_entity(rb, ma_hash("zombie_essence"), 6_000_000_000u64)
+    assert z0 != 0u64 && z1 != 0u64 && z0 != z1 && z3 == z0
+
+    let n: MaNode = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_FURNACE, 2u8)
+    let h_fuel: u64 = content.id_hash("othermod", "super_cell")
+    let h_rem: u64 = content.id_hash("othermod", "empty_cell")
+    n.slots[1u64] = stack_new(h_fuel, 1u32, 3u32)
+    assert node_step_fuel(mut n, machine_rates(BE_FURNACE, 0u8), 200_000_000i32, stack_new(h_rem, 1u32, 9u32))
+    assert n.slots[1u64].item_hash == h_rem && n.slots[1u64].meta_id == 9u32
+    assert n.fuel_item_value == 1_000_000_000i32
+}

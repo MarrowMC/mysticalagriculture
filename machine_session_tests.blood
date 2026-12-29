@@ -1,0 +1,208 @@
+namespace mysticalagriculture
+
+test "upgraded seed reprocessor and soul extractor accept inputs through menu packets" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let cat: MaCatalog = MaCatalog.new()
+    let h_coal: u64 = mc_hash("coal")
+    marrow.sim_set_item_fuel(sim, h_coal, marrow.FuelInfo {
+        burn_ticks: 1600i32, speed_mult: 1.0f32, remainder_hash: 0u64, remainder_meta_id: 0u32,
+    })
+    let h_upg: u64 = ma_hash("supremium_upgrade") // 200 * 0.025 = 5t, 100 * 0.025 = 2t
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+
+        // Seed Reprocessor at (2, 64, 0) with Supremium Upgrade: iron_seeds -> 2 iron_essence
+        let h_rep: u64 = ma_hash("seed_reprocessor")
+        place_test_block(sim, 2i32, 64i32, 0i32, h_rep)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_upg, 1u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 1u16, stack_to_handle(stack_new(h_coal, 4u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 2u16, stack_to_handle(stack_new(ma_hash("iron_seeds"), 2u32, 0u32)))
+        interact_with_test_block(sim, 1u32, 2i32, 64i32, 0i32, h_rep, false)
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_REPROCESSOR, 200i32, ACT_QUICK_MOVE)
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_REPROCESSOR, 201i32, ACT_QUICK_MOVE)
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_REPROCESSOR, 202i32, ACT_QUICK_MOVE)
+        on_net_c2s()
+
+        let t: i32 = 0i32
+        while t < 12i32 {
+            on_server_tick()
+            t += 1i32
+        }
+        // Shift-click output slot 2 back to player inventory -> 4 iron_essence (2 seeds * 2)!
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_REPROCESSOR, 2i32, ACT_QUICK_MOVE)
+        on_net_c2s()
+        let got: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        assert got.item_hash == ma_hash("iron_essence") && got.count == 4u32
+
+        // Soul Extractor at (3, 64, 0): armadillo_scute (0.5 souls) into empty Soul Jar
+        let h_se: u64 = ma_hash("soul_extractor")
+        place_test_block(sim, 3i32, 64i32, 0i32, h_se)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_upg, 1u32, 0u32)))
+        // Coal is also a valid soul ingredient and therefore goes into slot 0.
+        // Charcoal is unambiguously fuel; verify both routes explicitly.
+        let fuel = mc_hash("charcoal")
+        marrow.sim_set_item_fuel(sim, fuel, marrow.FuelInfo {
+            burn_ticks: 1600i32, speed_mult: 1.0f32, remainder_hash: 0u64, remainder_meta_id: 0u32,
+        })
+        assert machine_quick_input_valid(cat, build_recipe_book(cat.crops.view_of()), BE_SOUL_EXTRACTOR, 0i32, stack_new(h_coal, 1u32, 0u32))
+        assert marrow.WorldWrite.set_player_slot(1u32, 1u16, stack_to_handle(stack_new(fuel, 4u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 2u16, stack_to_handle(stack_new(mc_hash("armadillo_scute"), 2u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 3u16, stack_to_handle(stack_new(cat.h_soul_jar, 1u32, 0u32)))
+        interact_with_test_block(sim, 1u32, 3i32, 64i32, 0i32, h_se, false)
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_SOUL_EXTRACTOR, 200i32, ACT_QUICK_MOVE)
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_SOUL_EXTRACTOR, 201i32, ACT_QUICK_MOVE)
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_SOUL_EXTRACTOR, 202i32, ACT_QUICK_MOVE)
+        // Pick up soul jar and place into slot 2 (jar slot)
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_SOUL_EXTRACTOR, 203i32, ACT_PICKUP_ALL)
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_SOUL_EXTRACTOR, 2i32, ACT_PLACE_ALL)
+        on_net_c2s()
+        let t2: i32 = 0i32
+        while t2 < 8i32 {
+            on_server_tick()
+            t2 += 1i32
+        }
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_SOUL_EXTRACTOR, 2i32, ACT_QUICK_MOVE)
+        on_net_c2s()
+        let jar_out: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        let jd: SoulJarData = read_soul_jar(cat, jar_out.meta_id)
+        assert jar_out.item_hash == cat.h_soul_jar && jd.soul_idx == 8u8 && jd.milli == 1000u32
+    }
+}
+
+test "simhost_furnace_match_cooking_and_modded_fuel" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let cat: MaCatalog = MaCatalog.new()
+    let h_in: u64 = content.id_hash("othermod", "raw_mythril")
+    let h_out: u64 = content.id_hash("othermod", "mythril_ingot")
+    let h_fuel: u64 = content.id_hash("othermod", "bio_bucket")
+    let h_rem: u64 = mc_hash("bucket")
+    marrow.sim_set_item_fuel(sim, h_fuel, marrow.FuelInfo {
+        burn_ticks: 4000i32, speed_mult: 1.0f32, remainder_hash: h_rem, remainder_meta_id: 0u32,
+    })
+    marrow.sim_add_cooking_recipe(sim, marrow.COOKING_SMELTING, h_in, marrow.CookingMatch {
+        result: stack_to_handle(stack_new(h_out, 1u32, 0u32)), experience: 1.0f32, cooking_time: 200u32,
+    })
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let h_fn: u64 = ma_hash("furnace")
+        place_test_block(sim, 1i32, 64i32, 0i32, h_fn)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(ma_hash("supremium_upgrade"), 1u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 1u16, stack_to_handle(stack_new(h_fuel, 1u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 2u16, stack_to_handle(stack_new(h_in, 2u32, 0u32)))
+        interact_with_test_block(sim, 1u32, 1i32, 64i32, 0i32, h_fn, false)
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_FURNACE, 200i32, ACT_QUICK_MOVE)
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_FURNACE, 201i32, ACT_QUICK_MOVE)
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_FURNACE, 202i32, ACT_QUICK_MOVE)
+        on_net_c2s()
+        let t: i32 = 0i32
+        while t < 16i32 {
+            on_server_tick()
+            t += 1i32
+        }
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_FURNACE, 2i32, ACT_QUICK_MOVE)
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_FURNACE, 1i32, ACT_QUICK_MOVE)
+        on_net_c2s()
+        let got: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        let rem: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 1u16))
+        assert got.item_hash == h_out && got.count == 2u32
+        assert rem.item_hash == h_rem && rem.count == 1u32
+    }
+}
+
+test "simhost_harvester_vanilla_crop_roll_block_loot" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let cat: MaCatalog = MaCatalog.new()
+    let h_coal: u64 = mc_hash("coal")
+    let h_wheat: u64 = mc_hash("wheat")
+    let h_seeds: u64 = mc_hash("wheat_seeds")
+    marrow.sim_set_item_fuel(sim, h_coal, marrow.FuelInfo {
+        burn_ticks: 1600i32, speed_mult: 1.0f32, remainder_hash: 0u64, remainder_meta_id: 0u32,
+    })
+    let sid_w0: u32 = 501u32
+    let sid_w7: u32 = 502u32
+    let no_boxes: [f32; 0] = []
+    marrow.sim_register_block_state(sim, sid_w0, "minecraft:wheat[age=0]", true, 0u32, 0.0f32, no_boxes)
+    marrow.sim_register_block_state(sim, sid_w7, "minecraft:wheat[age=7]", false, 0u32, 0.0f32, no_boxes)
+    marrow.sim_set_block_plant_info(sim, sid_w7, .Some(marrow.BlockPlantInfo {
+        kind: marrow.PLANT_CROP, is_mature: true, bonemealable: true,
+        age: 7u16, max_age: 7u16, replant_state_id: sid_w0,
+        block_hash: h_wheat, block_item_hash: h_seeds, clone_item_hash: h_seeds,
+    }))
+    let loot: [marrow.LootStack; 2] = [
+        marrow.LootStack { item_hash: h_wheat, count: 1u32, meta_id: 0u32 },
+        marrow.LootStack { item_hash: h_seeds, count: 3u32, meta_id: 0u32 },
+    ]
+    marrow.sim_set_roll_block_loot(sim, sid_w7, false, loot)
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        // North scans the near row first (HarvesterTileEntity.findNextPosition).
+        let h_hv: u64 = ma_hash("harvester")
+        place_test_block(sim, 2i32, 64i32, 4i32, h_hv)
+        marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 3i32, sid_w7)
+        marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, sid_w7)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_coal, 2u32, 0u32)))
+        interact_with_test_block(sim, 1u32, 2i32, 64i32, 4i32, h_hv, false)
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_HARVESTER, 200i32, ACT_QUICK_MOVE)
+        on_net_c2s()
+        let t: i32 = 0i32
+        while t < 105i32 {
+            on_server_tick()
+            t += 1i32
+        }
+        assert marrow.WorldRead.get_block(0i32, 1i32, 64i32, 3i32) == sid_w0
+        assert marrow.WorldRead.get_block(0i32, 1i32, 64i32, 1i32) == sid_w7
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_HARVESTER, 1i32, ACT_QUICK_MOVE)
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_HARVESTER, 2i32, ACT_QUICK_MOVE)
+        on_net_c2s()
+        let g0: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        let g1: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 1u16))
+        assert g0.item_hash == h_wheat && g0.count == 1u32
+        assert g1.item_hash == h_seeds && g1.count == 2u32
+        // The original far corner is seventh, not skipped.
+        while t < 715i32 {
+            on_server_tick()
+            t += 1i32
+        }
+        assert marrow.WorldRead.get_block(0i32, 1i32, 64i32, 1i32) == sid_w0
+    }
+}
+
+test "harvester replants a mature essence crop and reserves its only seed" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 701u32, "mysticalagriculture:diamond_crop[age=0]", true, 0u32, 0.0f32, [])
+    marrow.sim_register_block_state(sim, 702u32, "mysticalagriculture:diamond_crop[age=7]", false, 0u32, 0.0f32, [])
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let state = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        state[0u64].cfg.fertilized_essence_bps = 10000u32
+        let node = MaNode.new(pos_key(0i32, 2i32, 64i32, 4i32), BE_HARVESTER, 2u8)
+        let pos = pos_key(0i32, 1i32, 64i32, 3i32)
+        node.energy = 40i32
+        marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 3i32, 702u32)
+        scan_crop(mut state[0u64], mut node, pos, 40i32)
+        assert node.energy == 0i32
+        assert node.slots[1u64] == stack_new(ma_hash("diamond_essence"), 1u32, 0u32)
+        assert node.slots[2u64] == stack_new(ma_hash("fertilized_essence"), 1u32, 0u32)
+        assert stack_is_empty(node.slots[3u64])
+        assert marrow.WorldRead.get_block(0i32, 1i32, 64i32, 3i32) == 701u32
+    }
+}

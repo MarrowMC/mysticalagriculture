@@ -1,0 +1,113 @@
+namespace mysticalagriculture
+
+// One recipe attempt may ask about the same ingredient on all eight pedestals.
+// Keep just the current item-tag reply; never retain it across calls or reloads.
+priv struct RecipeTag {
+    key: u64
+    count: u64
+    members: [u64; 64]
+}
+
+priv fn empty_recipe_tag() -> RecipeTag {
+    RecipeTag { key: 0u64, count: 0u64, members: [0u64; 64] }
+}
+
+priv fn matches_item_tag(mut tag: RecipeTag, key: u64, item: u64) -> bool needs { marrow.Data } {
+    if key == 0u64 || item == 0u64 { return false }
+    if tag.key != key {
+        let count = marrow.Data.tag_entries(marrow.TAG_KIND_ITEM, key, mut tag.members)
+        if count < 0i64 {
+            // A failed transfer may already have overwritten part of the buffer.
+            tag.key = 0u64
+            return false
+        }
+        tag.key = key
+        tag.count = count.to_u64()
+    }
+    let i = 0u64
+    while i < tag.count && i < tag.members.len() {
+        if tag.members[i] == item { return true }
+        if tag.members[i] > item { return false }
+        i += 1u64
+    }
+    if tag.count <= tag.members.len() { return false }
+    // Avoid allocating a large reply on a miss. tag_has alone is not proof:
+    // it also searches other registries, including blocks.
+    if !marrow.Data.tag_has(key, resource.key_from_bits(item)) { return false }
+    let all = Vec.filled<u64>(tag.count, 0u64)
+    if marrow.Data.tag_entries(marrow.TAG_KIND_ITEM, key, mut all.view_of_mut()) != tag.count.to_i64() { return false }
+    while i < all.len() {
+        if all[i] == item { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn item_tag_override(cat: MaCatalog, key: u64) -> Option<u64> {
+    let i = 0u64
+    while i < cat.item_overrides.len() {
+        if cat.item_overrides[i].key == key { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn recipe_tag_matches(mut tag: RecipeTag, cat: MaCatalog, key: u64, item: u64) -> bool needs { marrow.Data } {
+    if item_tag_override(cat, key) is .Some(i) { return cat.item_overrides[i].members.contains(item) }
+    if key == cat.h_tag_crystals { return item == cat.h_crystal || item == cat.h_master_crystal }
+    matches_item_tag(mut tag, key, item)
+}
+
+/// Tests a stack against a recipe ingredient, including item tags and components.
+pub fn ing_matches(cat: MaCatalog, ing: IngSpec, s: MaStack) -> bool needs { marrow.WorldRead, marrow.Data } {
+    if ing.kind == ING_EMPTY { return stack_is_empty(s) }
+    if stack_is_empty(s) { return false }
+    if ing.kind == ING_ITEM { return s.item_hash == ing.hash }
+    if ing.kind == ING_TAG { return recipe_tag_matches(mut empty_recipe_tag(), cat, ing.hash, s.item_hash) }
+    if ing.kind == ING_SOUL_JAR {
+        if s.item_hash != cat.h_soul_jar { return false }
+        let d: SoulJarData = read_soul_jar(cat, s.meta_id)
+        if d.soul_idx != ing.aux || d.soul_idx.to_u64() >= cat.souls.len() { return false }
+        return d.milli >= cat.souls[d.soul_idx.to_u64()].req_milli
+    }
+    if ing.kind == ING_XP_CAP {
+        if s.item_hash != cat.h_xp_capsule { return false }
+        return read_xp_capsule(cat, s.meta_id) >= EXP_CAPSULE_MAX
+    }
+    false
+}
+
+/// Matches a `ReprocessorRecipe`.
+pub fn match_reprocessor(cat: MaCatalog, rb: MaRecipeBook, input_hash: u64) -> Option<ReprocessorRecipe> {
+    let .Some(idx) = cat_find_crop_by_seed(cat, input_hash) else { return .None }
+    if !cat.crops[idx].enabled || idx >= rb.reprocessor.len() { return .None }
+    let recipe = rb.reprocessor[idx]
+    if recipe.input_hash != input_hash { return .None }
+    .Some(recipe)
+}
+
+
+/// Matches a `SoulExtractionRecipe`.
+pub fn match_soul_extraction(cat: MaCatalog, rb: MaRecipeBook, input: MaStack) -> Option<SoulExtractionRecipe> needs { marrow.WorldRead, marrow.Data } {
+    let i: u64 = 0u64
+    while i < rb.soul_extraction.len() {
+        let recipe = rb.soul_extraction[i]
+        let idx = recipe.soul_idx.to_u64()
+        if idx < cat.souls.len() && cat.souls[idx].enabled && ing_matches(cat, recipe.input, input) { return .Some(recipe) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Matches a `SpawnerRecipe`.
+pub fn match_spawner(cat: MaCatalog, rb: MaRecipeBook, input: MaStack) -> Option<SpawnerRecipe> needs { marrow.WorldRead, marrow.Data } {
+    if cat_find_crop_by_essence(cat, input.item_hash) is .Some(idx) {
+        if !cat.crops[idx].enabled { return .None }
+    }
+    let i: u64 = 0u64
+    while i < rb.spawner.len() {
+        if ing_matches(cat, rb.spawner[i].input, input) { return .Some(rb.spawner[i]) }
+        i += 1u64
+    }
+    .None
+}

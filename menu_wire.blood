@@ -1,0 +1,92 @@
+namespace mysticalagriculture
+
+// A delayed click/close from an older screen must not hit a replacement of
+// the same kind. The transport, not the payload, supplies the player ID.
+pub fn encode_menu_action(serial: u32, pkt: MaC2s, mut out: [u8]) -> u64 {
+    let size = encode_c2s(pkt, mut out)
+    if size == 0u64 { return 0u64 }
+    if out[0u64] != C2S_CLICK && out[0u64] != C2S_CLOSE { return size }
+    if size + 4u64 > out.len() { return 0u64 }
+    wire.put_u32_le(mut out, size, serial)
+    size + 4u64
+}
+
+pub fn decode_client_action(st: MaLiveState, sender: u32, src: [u8]) -> Option<MaC2s> {
+    if src.is_empty() { return .None }
+    if src[0u64] != C2S_CLICK && src[0u64] != C2S_CLOSE { return decode_c2s(src) }
+    if src.len() < 5u64 { return .None }
+    let end = src.len() - 4u64
+    let .Some(action) = decode_c2s(src[0u64..end]) else { return .None }
+    if !current_menu_action(st, sender, wire.get_u32_le(src, end), action) { return .None }
+    .Some(action)
+}
+
+pub const S2C_MENU: u8 = 4u8
+pub const MENU_PACKET_LIMIT: u64 = 32000u64
+
+pub fn encode_menu(m: MenuView) -> Vec<u8> needs { marrow.WorldRead } {
+    let w = prim.ByteWriter.with_capacity(1024u64)
+    let n = m.node
+    w.push_u8(S2C_MENU)
+    w.push_u32_le(m.serial)
+    w.push_u8(n.kind)
+    write_packet_pos(mut w, n.pos)
+    w.push_u8(n.facing)
+    w.push_u8(if n.active { 1u8 } else { 0u8 })
+    w.push_i32_le(n.progress)
+    w.push_i32_le(n.energy)
+    w.push_i32_le(n.fuel_left)
+    w.push_i32_le(n.fuel_item_value)
+    write_packet_stack(mut w, n.upgrade, S2C_MENU)
+    write_packet_stack(mut w, m.carried, S2C_MENU)
+    write_packet_stack(mut w, m.preview, S2C_MENU)
+    let i: u64 = 0u64
+    while i < be_slot_count(n.kind) { write_packet_stack(mut w, n.slots[i], S2C_MENU); i += 1u64 }
+    i = 0u64
+    while i < m.pinv.len() { write_packet_stack(mut w, m.pinv[i], S2C_MENU); i += 1u64 }
+    w.into_vec()
+}
+
+pub fn decode_menu(src: [u8]) -> Option<MenuView> needs { marrow.Ui } {
+    if src.len() > MENU_PACKET_LIMIT { return .None }
+    let r = prim.ByteReader.new(src)
+    if r.read_u8() != .Some(S2C_MENU) { return .None }
+    let .Some(serial) = r.read_u32_le() else { return .None }
+    let .Some(kind) = r.read_u8() else { return .None }
+    let screen = be_screen_id(kind)
+    if screen == SCREEN_NONE || serial == 0u32 { return .None }
+    let .Some(pos) = read_packet_pos(mut r) else { return .None }
+    let .Some(facing) = r.read_u8() else { return .None }
+    let .Some(active) = r.read_u8() else { return .None }
+    if facing < 2u8 || facing > 5u8 || active > 1u8 { return .None }
+    let n = MaNode.new(pos, kind, facing)
+    n.active = active == 1u8
+    let .Some(progress) = r.read_i32_le() else { return .None }
+    let .Some(energy) = r.read_i32_le() else { return .None }
+    let .Some(left) = r.read_i32_le() else { return .None }
+    let .Some(fuel) = r.read_i32_le() else { return .None }
+    if progress < 0i32 || energy < 0i32 || left < 0i32 || fuel < 0i32 { return .None }
+    n.progress = progress
+    n.energy = energy
+    n.fuel_left = left
+    n.fuel_item_value = fuel
+    let .Some(upgrade) = read_packet_stack(mut r, S2C_MENU) else { return .None }
+    let .Some(carried) = read_packet_stack(mut r, S2C_MENU) else { return .None }
+    let .Some(preview) = read_packet_stack(mut r, S2C_MENU) else { return .None }
+    n.upgrade = upgrade
+    let i: u64 = 0u64
+    while i < be_slot_count(kind) {
+        let .Some(s) = read_packet_stack(mut r, S2C_MENU) else { return .None }
+        n.slots[i] = s
+        i += 1u64
+    }
+    let pinv: [MaStack; 36] = [stack_empty(); 36]
+    i = 0u64
+    while i < pinv.len() {
+        let .Some(s) = read_packet_stack(mut r, S2C_MENU) else { return .None }
+        pinv[i] = s
+        i += 1u64
+    }
+    if !r.is_empty() { return .None }
+    .Some(MenuView { screen, serial, node: n, carried, preview, pinv })
+}

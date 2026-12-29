@@ -1,0 +1,172 @@
+namespace mysticalagriculture
+
+// Runtime UI localization on top of `marrow.Assets.localize` (`xxh64(key, 0)`).
+// Every lookup falls back to the English source text when the active locale has no entry,
+// so offline/SimHost runs and missing translations keep the existing English behavior.
+
+/// Maximum UTF-8 bytes accepted from `marrow.Assets.localize` for one runtime string.
+pub const MA_LANG_MAX_BYTES: u64 = 512u64
+
+/// Number of config screen rows (`MaConfig` fields, upstream `ModConfigs` order).
+pub const MA_CONFIG_OPTION_COUNT: u8 = 19u8
+
+/// Canonical `xxh64(key, 0)` translation-key hash accepted by `marrow.Assets.localize`.
+@budget(max_heap_allocs: 0)
+pub fn ma_lang_hash(key: str) -> u64 {
+    std.hash.xxh64(key, 0u64)
+}
+
+/// Looks up `key` in the active locale. Returns `.None` when absent, empty, oversized,
+/// or invalid UTF-8.
+pub fn ma_lang_lookup(key: str) -> Option<str> needs { marrow.Assets } {
+    if key.len() == 0u64 { return .None }
+    let h: u64 = ma_lang_hash(key)
+    let buf: [u8; 512] = [0u8; 512]
+    let total: u32 = marrow.Assets.localize(h, mut buf)
+    let n: u64 = total.to_u64()
+    if n == 0u64 || n > MA_LANG_MAX_BYTES { return .None }
+    if (try std.text.from_utf8_slice(buf[0u64..n])) is .Ok { value } {
+        return .Some(value)
+    }
+    .None
+}
+
+priv fn ma_lang_arg_styled(arg: str) -> bool {
+    let raw: [u8] = arg
+    let n: u64 = raw.len()
+    let i: u64 = 0u64
+    while i + 1u64 < n {
+        // Legacy `§` is UTF-8 C2 A7; restore `color` after styled arguments only.
+        if raw[i] == 0xC2u8 && raw[i + 1u64] == 0xA7u8 { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// Replaces up to two literal `%s` placeholders in `template`, left to right.
+/// Extra arguments are ignored and unmatched `%s` stays literal (matching MC translatable
+/// components). When `color` is non-empty it is emitted after each styled substituted
+/// argument that is followed by more template text, restoring the line color.
+pub fn ma_lang_format(template: str, color: str, a: str, b: str) -> str {
+    if !template.contains("%s") { return template.clone() }
+    let tb: [u8] = template
+    let n: u64 = tb.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + a.len() + b.len() + 16u64)
+    let args: [str; 2] = [a.clone(), b.clone()]
+    let ai: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        if ai < 2u64 && tb[i] == 37u8 && i + 1u64 < n && tb[i + 1u64] == 115u8 {
+            let arg: str = args[ai]
+            out.push_str(arg)
+            ai += 1u64
+            i += 2u64
+            if color.len() > 0u64 && i < n && ma_lang_arg_styled(arg) {
+                out.push_str(color)
+            }
+        } else {
+            out.push_byte(tb[i])
+            i += 1u64
+        }
+    }
+    let raw: Vec<u8> = std.bytes.Bytes.into_vec(move out)
+    if (try std.text.from_utf8_slice(raw.view_of())) is .Ok { value } {
+        return value
+    }
+    template.clone()
+}
+
+/// Resolves `key` (or English `fallback`) with no arguments, prefixed by `color` when non-empty.
+pub fn ma_lang(color: str, key: str, fallback: str) -> str needs { marrow.Assets } {
+    ma_lang_args(color, key, fallback, "", "")
+}
+
+/// Resolves `key` (or English `fallback`), formats up to two `%s` arguments, and prefixes `color`.
+pub fn ma_lang_args(color: str, key: str, fallback: str, a: str, b: str) -> str needs { marrow.Assets } {
+    let tmpl: str = if ma_lang_lookup(key) is .Some(t) { t } else { fallback.clone() }
+    let body: str = ma_lang_format(tmpl, color, a, b)
+    if color.len() > 0u64 { "${color}${body}" } else { body }
+}
+
+/// A soul group (fish, slime, etc.) has a shared translation. A single
+/// creature takes its name from the corresponding entity, not the jar item.
+pub fn soul_display_name(soul: SoulTypeSpec) -> str needs { marrow.Assets } {
+    if ma_lang_lookup("mobSoulType.mysticalagriculture.${soul.id}") is .Some(group) { return group }
+    let ns: str = if soul.req_mod.is_empty() { "minecraft" } else { soul.req_mod.clone() }
+    if ma_lang_lookup("entity.${ns}.${soul.id}") is .Some(name) { return name }
+    ma_lang("", "crop.mysticalagriculture.${soul.id}", soul.display)
+}
+
+priv fn signed_offset(v: i8) -> str {
+    if v < 0i8 { "${v}" } else { "+${v}" }
+}
+
+pub fn augment_slot_label(cat: MaCatalog, index: u8, ad: AugmentData) -> str needs { marrow.Assets } {
+    if index.to_u64() >= cat.augments.len() {
+        return ma_lang("§7 - ", "tooltip.mysticalagriculture.empty", "Empty")
+    }
+    let aug: view AugmentSpec = cat.augments[index.to_u64()]
+    let name = ma_lang("§7 - §f", "augment.mysticalagriculture.${aug.id}", aug.display)
+    let area = aug.kind == AUG_MINING_AOE || aug.kind == AUG_TILLING_AOE || aug.kind == AUG_PATHING_AOE
+    if !area || (ad.off_h == 0i8 && ad.off_v == 0i8) { return name }
+    let offset = ma_lang_args("", "tooltip.mysticalagriculture.aoe_offset", "Offset: %s, %s", signed_offset(ad.off_h), signed_offset(ad.off_v))
+    "${name} (${offset})"
+}
+
+/// Localized container title for block-entity kind `kind`, or the mod name for unknown kinds.
+pub fn ma_node_title(kind: u8) -> str needs { marrow.Assets } {
+    match kind {
+        BE_TINKERING_TABLE => ma_lang("", "container.mysticalagriculture.tinkering_table", "Tinkering Table"),
+        BE_ENCHANTER => ma_lang("", "container.mysticalagriculture.enchanter", "Enchanter"),
+        BE_FURNACE => ma_lang("", "container.mysticalagriculture.furnace", "Furnace"),
+        BE_REPROCESSOR => ma_lang("", "container.mysticalagriculture.reprocessor", "Seed Reprocessor"),
+        BE_SOUL_EXTRACTOR => ma_lang("", "container.mysticalagriculture.soul_extractor", "Soul Extractor"),
+        BE_HARVESTER => ma_lang("", "container.mysticalagriculture.harvester", "Harvester"),
+        BE_SPAWNER => ma_lang("", "container.mysticalagriculture.soulium_spawner", "Soulium Spawner"),
+        BE_ORE_INFUSER => ma_lang("", "container.mysticalagriculture.ore_infuser", "Ore Infuser"),
+        _ => ma_lang("", "itemGroup.mysticalagriculture", "Mystical Agriculture"),
+    }
+}
+
+// Row order matches the settings screen. Keep keys beside their English fallback.
+@budget(max_heap_allocs: 0)
+priv fn config_option(idx: u8) -> (str, str) {
+    match idx {
+        0u8 => ("config.mysticalagriculture.inferiumDropChance", "Inferium Drop"),
+        1u8 => ("config.mysticalagriculture.infusionCrystalUses", "Crystal Uses"),
+        2u8 => ("config.mysticalagriculture.growthAcceleratorCooldown", "Accelerator Cooldown"),
+        3u8 => ("config.mysticalagriculture.fertilizedEssenceChance", "Fertilized Essence"),
+        4u8 => ("config.mysticalagriculture.secondarySeedDrops", "Secondary Seed Drops"),
+        5u8 => ("config.mysticalagriculture.requiresEffectiveFarmland", "Require Effective Farmland"),
+        6u8 => ("config.mysticalagriculture.witherDropsEssence", "Wither Drops Essence"),
+        7u8 => ("config.mysticalagriculture.witherDropsCognizant", "Wither Drops Cognizant"),
+        8u8 => ("config.mysticalagriculture.dragonDropsEssence", "Dragon Drops Essence"),
+        9u8 => ("config.mysticalagriculture.dragonDropsCognizant", "Dragon Drops Cognizant"),
+        10u8 => ("config.mysticalagriculture.essenceFarmlandConversion", "Essence Farmland Convert"),
+        11u8 => ("config.mysticalagriculture.seedCraftingRecipes", "Seed Crafting Recipes"),
+        12u8 => ("config.mysticalagriculture.unbreakableSupremiumArmor", "Unbreakable Supremium Armor"),
+        13u8 => ("config.mysticalagriculture.fakePlayerWatering", "Fake Player Watering"),
+        14u8 => ("config.mysticalagriculture.awakenedSupremiumSetBonus", "Awakened Set Bonus"),
+        15u8 => ("config.mysticalagriculture.generateProsperityOre", "Generate Prosperity Ore"),
+        16u8 => ("config.mysticalagriculture.generateInferiumOre", "Generate Inferium Ore"),
+        17u8 => ("config.mysticalagriculture.generateSoulstone", "Generate Soulstone"),
+        18u8 => ("config.mysticalagriculture.souliumOreChance", "Soulium Ore Chance"),
+        _ => ("", ""),
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ma_config_option_key(idx: u8) -> str {
+    config_option(idx).0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ma_config_option_default(idx: u8) -> str {
+    config_option(idx).1
+}
+
+pub fn ma_config_option_label(idx: u8) -> str needs { marrow.Assets } {
+    let (key, fallback) = config_option(idx)
+    if key.is_empty() { return "" }
+    ma_lang("", key, fallback)
+}

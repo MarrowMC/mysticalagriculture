@@ -1,0 +1,274 @@
+namespace mysticalagriculture
+
+// Optional essence conversions share one custom crafting dispatch. Store the
+// trimmed upstream patterns as rows: E = essence, M/F = additional ingredient.
+pub struct EssenceConversion {
+    pub pattern: str
+    pub width: u8
+    pub essence: u64
+    pub extra: IngSpec
+    pub result: IngSpec
+    pub count: u32
+}
+
+priv fn add_conversion(mut out: Vec<EssenceConversion>, pattern: str, width: u8, essence: u64, extra: IngSpec, result: IngSpec, count: u32) {
+    out.push(EssenceConversion { pattern: pattern.clone(), width, essence, extra, result, count })
+}
+
+priv fn conversion_table() -> Vec<EssenceConversion> needs { marrow.Core } {
+    let out = Vec.with_capacity<EssenceConversion>(112u64)
+    if mod_loaded("ae2") {
+        add_conversion(mut out, "EEEEMEEEE", 3u8, ma_hash("certus_quartz_essence"), ing_item(prim.id_hash_full("ae2:certus_quartz_crystal")), ing_item(prim.id_hash_full("ae2:calculation_processor_press")), 1u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("certus_quartz_essence"), ing_empty(), ing_item(prim.id_hash_full("ae2:certus_quartz_crystal")), 6u32)
+        add_conversion(mut out, "EEE", 3u8, ma_hash("certus_quartz_essence"), ing_empty(), ing_item(prim.id_hash_full("ae2:certus_quartz_dust")), 3u32)
+        add_conversion(mut out, "EEEEMEEEE", 3u8, ma_hash("certus_quartz_essence"), ing_tag(prim.id_hash_full("c:gems/diamond")), ing_item(prim.id_hash_full("ae2:engineering_processor_press")), 1u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("fluix_essence"), ing_empty(), ing_item(prim.id_hash_full("ae2:fluix_crystal")), 6u32)
+        add_conversion(mut out, "EEE", 3u8, ma_hash("fluix_essence"), ing_empty(), ing_item(prim.id_hash_full("ae2:fluix_dust")), 3u32)
+        add_conversion(mut out, "EEEEMEEEE", 3u8, ma_hash("certus_quartz_essence"), ing_tag(prim.id_hash_full("c:ingots/gold")), ing_item(prim.id_hash_full("ae2:logic_processor_press")), 1u32)
+        add_conversion(mut out, "EEEEMEEEE", 3u8, ma_hash("certus_quartz_essence"), ing_tag(prim.id_hash_full("c:silicon")), ing_item(prim.id_hash_full("ae2:silicon_press")), 1u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("sky_stone_essence"), ing_empty(), ing_item(prim.id_hash_full("ae2:sky_stone_block")), 16u32)
+    }
+    if mod_loaded("astralsorcery") {
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("aquamarine_essence"), ing_empty(), ing_item(prim.id_hash_full("astralsorcery:aquamarine")), 16u32)
+        add_conversion(mut out, "EEEEFEEEE", 3u8, ma_hash("marble_essence"), ing_item(ma_hash("aquamarine_essence")), ing_item(prim.id_hash_full("astralsorcery:marble_raw")), 16u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("rock_crystal_essence"), ing_empty(), ing_item(prim.id_hash_full("astralsorcery:rock_crystal")), 1u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("starmetal_essence"), ing_empty(), ing_item(prim.id_hash_full("astralsorcery:starmetal_ingot")), 4u32)
+    }
+    if mod_loaded("botania") {
+        add_conversion(mut out, "EE   E", 3u8, ma_hash("mystical_flower_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:black_mystical_flower")), 6u32)
+        add_conversion(mut out, " E E E", 3u8, ma_hash("mystical_flower_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:blue_mystical_flower")), 6u32)
+        add_conversion(mut out, " EE  E", 2u8, ma_hash("mystical_flower_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:brown_mystical_flower")), 6u32)
+        add_conversion(mut out, "E E E ", 3u8, ma_hash("mystical_flower_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:cyan_mystical_flower")), 6u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("elementium_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:elementium_ingot")), 4u32)
+        add_conversion(mut out, "  E E E  ", 3u8, ma_hash("mystical_flower_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:gray_mystical_flower")), 6u32)
+        add_conversion(mut out, "  EEE ", 3u8, ma_hash("mystical_flower_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:green_mystical_flower")), 6u32)
+        add_conversion(mut out, "EE      E", 3u8, ma_hash("mystical_flower_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:light_blue_mystical_flower")), 6u32)
+        add_conversion(mut out, "E E  E", 2u8, ma_hash("mystical_flower_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:light_gray_mystical_flower")), 6u32)
+        add_conversion(mut out, "  E  EE  ", 3u8, ma_hash("mystical_flower_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:lime_mystical_flower")), 6u32)
+        add_conversion(mut out, " E   EE  ", 3u8, ma_hash("mystical_flower_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:magenta_mystical_flower")), 6u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("manasteel_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:manasteel_ingot")), 5u32)
+        add_conversion(mut out, "  E   EE ", 3u8, ma_hash("mystical_flower_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:orange_mystical_flower")), 6u32)
+        add_conversion(mut out, "E   E   E", 3u8, ma_hash("mystical_flower_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:pink_mystical_flower")), 6u32)
+        add_conversion(mut out, " E EE ", 2u8, ma_hash("mystical_flower_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:purple_mystical_flower")), 6u32)
+        add_conversion(mut out, " EE E ", 2u8, ma_hash("mystical_flower_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:red_mystical_flower")), 6u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("terrasteel_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:terrasteel_ingot")), 2u32)
+        add_conversion(mut out, "EEE", 3u8, ma_hash("mystical_flower_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:white_mystical_flower")), 6u32)
+        add_conversion(mut out, "  EE   E ", 3u8, ma_hash("mystical_flower_essence"), ing_empty(), ing_item(prim.id_hash_full("botania:yellow_mystical_flower")), 6u32)
+    }
+    if mod_loaded("chisel") {
+        add_conversion(mut out, "EEE", 3u8, ma_hash("limestone_essence"), ing_empty(), ing_item(prim.id_hash_full("chisel:limestone_raw")), 6u32)
+        add_conversion(mut out, "EEE", 3u8, ma_hash("marble_essence"), ing_empty(), ing_item(prim.id_hash_full("chisel:marble_raw")), 6u32)
+    }
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("aluminum_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/aluminum")), 8u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("brass_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/brass")), 4u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("bronze_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/bronze")), 4u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("constantan_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/constantan")), 4u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("electrum_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/electrum")), 4u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("graphite_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/graphite")), 5u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("invar_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/invar")), 4u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("iridium_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/iridium")), 2u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("lead_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/lead")), 4u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("nickel_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/nickel")), 4u32)
+    add_conversion(mut out, "EEE", 3u8, ma_hash("saltpeter_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:dusts/niter")), 8u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("platinum_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/platinum")), 2u32)
+    add_conversion(mut out, "EEE", 3u8, ma_hash("rubber_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:rubbers")), 8u32)
+    add_conversion(mut out, "EEE", 3u8, ma_hash("saltpeter_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:dusts/saltpeter")), 8u32)
+    add_conversion(mut out, "EEE", 3u8, ma_hash("silicon_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:silicon")), 8u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("silver_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/silver")), 4u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("steel_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/steel")), 3u32)
+    add_conversion(mut out, "EEE", 3u8, ma_hash("sulfur_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:dusts/sulfur")), 8u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("tin_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/tin")), 4u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("uranium_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/uranium")), 2u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("zinc_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/zinc")), 4u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("apatite_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:gems/apatite")), 16u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("peridot_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:gems/peridot")), 6u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("ruby_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:gems/ruby")), 6u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("sapphire_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:gems/sapphire")), 6u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("enderium_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/enderium")), 2u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("lumium_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/lumium")), 4u32)
+    add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("signalum_essence"), ing_empty(), ing_tag(prim.id_hash_full("c:ingots/signalum")), 4u32)
+    if mod_loaded("create") {
+        add_conversion(mut out, "EEEEFEEEE", 3u8, ma_hash("stone_essence"), ing_item(ma_hash("zinc_essence")), ing_item(prim.id_hash_full("create:asurine")), 16u32)
+        add_conversion(mut out, "EEEEFEEEE", 3u8, ma_hash("stone_essence"), ing_item(ma_hash("iron_essence")), ing_item(prim.id_hash_full("create:crimsite")), 16u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("limestone_essence"), ing_empty(), ing_item(prim.id_hash_full("create:limestone")), 16u32)
+        add_conversion(mut out, "EEEEFEEEE", 3u8, ma_hash("stone_essence"), ing_item(ma_hash("gold_essence")), ing_item(prim.id_hash_full("create:ochrum")), 16u32)
+        add_conversion(mut out, "EEEEFEEEE", 3u8, ma_hash("stone_essence"), ing_item(ma_hash("copper_essence")), ing_item(prim.id_hash_full("create:veridium")), 16u32)
+    }
+    if mod_loaded("draconicevolution") {
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("draconium_essence"), ing_empty(), ing_item(prim.id_hash_full("draconicevolution:draconium_ingot")), 1u32)
+    }
+    if mod_loaded("enderio") {
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("conductive_alloy_essence"), ing_empty(), ing_item(prim.id_hash_full("enderio:conductive_alloy_ingot")), 5u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("copper_alloy_essence"), ing_empty(), ing_item(prim.id_hash_full("enderio:copper_alloy_ingot")), 6u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("dark_steel_essence"), ing_empty(), ing_item(prim.id_hash_full("enderio:dark_steel_ingot")), 4u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("end_steel_essence"), ing_empty(), ing_item(prim.id_hash_full("enderio:end_steel_ingot")), 2u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("energetic_alloy_essence"), ing_empty(), ing_item(prim.id_hash_full("enderio:energetic_alloy_ingot")), 3u32)
+        add_conversion(mut out, "EEE", 3u8, ma_hash("grains_of_infinity_essence"), ing_empty(), ing_item(prim.id_hash_full("enderio:grains_of_infinity")), 8u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("pulsating_alloy_essence"), ing_empty(), ing_item(prim.id_hash_full("enderio:pulsating_alloy_ingot")), 3u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("redstone_alloy_essence"), ing_empty(), ing_item(prim.id_hash_full("enderio:redstone_alloy_ingot")), 5u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("soularium_essence"), ing_empty(), ing_item(prim.id_hash_full("enderio:soularium_ingot")), 4u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("vibrant_alloy_essence"), ing_empty(), ing_item(prim.id_hash_full("enderio:vibrant_alloy_ingot")), 2u32)
+    }
+    if mod_loaded("bigreactors") {
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("cyanite_essence"), ing_empty(), ing_item(prim.id_hash_full("bigreactors:cyanite_ingot")), 3u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("yellorium_essence"), ing_empty(), ing_item(prim.id_hash_full("bigreactors:yellorium_ingot")), 4u32)
+    }
+    if mod_loaded("immersiveengineering") {
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("hop_graphite_essence"), ing_empty(), ing_item(prim.id_hash_full("immersiveengineering:ingot_hop_graphite")), 3u32)
+    }
+    if mod_loaded("integrateddynamics") {
+        add_conversion(mut out, "EEE", 1u8, ma_hash("menril_essence"), ing_empty(), ing_item(prim.id_hash_full("integrateddynamics:menril_berries")), 8u32)
+        add_conversion(mut out, "EEE", 3u8, ma_hash("menril_essence"), ing_empty(), ing_item(prim.id_hash_full("integrateddynamics:menril_log")), 16u32)
+        add_conversion(mut out, "EFE", 3u8, ma_hash("menril_essence"), ing_item(ma_hash("nature_essence")), ing_item(prim.id_hash_full("integrateddynamics:menril_sapling")), 8u32)
+    }
+    if mod_loaded("mekanism") {
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("fluorite_essence"), ing_empty(), ing_item(prim.id_hash_full("mekanism:fluorite_gem")), 8u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("osmium_essence"), ing_empty(), ing_item(prim.id_hash_full("mekanism:ingot_osmium")), 4u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("refined_glowstone_essence"), ing_empty(), ing_item(prim.id_hash_full("mekanism:ingot_refined_glowstone")), 3u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("refined_obsidian_essence"), ing_empty(), ing_item(prim.id_hash_full("mekanism:ingot_refined_obsidian")), 2u32)
+    }
+    if mod_loaded("pneumaticcraft") {
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("compressed_iron_essence"), ing_empty(), ing_item(prim.id_hash_full("pneumaticcraft:ingot_iron_compressed")), 6u32)
+    }
+    if mod_loaded("powah") {
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("blazing_crystal_essence"), ing_empty(), ing_item(prim.id_hash_full("powah:crystal_blazing")), 3u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("energized_steel_essence"), ing_empty(), ing_item(prim.id_hash_full("powah:steel_energized")), 3u32)
+        add_conversion(mut out, "EEEEEEEEE", 3u8, ma_hash("niotic_crystal_essence"), ing_empty(), ing_item(prim.id_hash_full("powah:crystal_niotic")), 1u32)
+        add_conversion(mut out, "EEEEEEEEE", 3u8, ma_hash("spirited_crystal_essence"), ing_empty(), ing_item(prim.id_hash_full("powah:crystal_spirited")), 1u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("uraninite_essence"), ing_empty(), ing_item(prim.id_hash_full("powah:uraninite")), 2u32)
+    }
+    if mod_loaded("redstone_arsenal") {
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("flux_infused_gem_essence"), ing_empty(), ing_item(prim.id_hash_full("redstone_arsenal:flux_gem")), 1u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("flux_infused_ingot_essence"), ing_empty(), ing_item(prim.id_hash_full("redstone_arsenal:flux_ingot")), 3u32)
+    }
+    if mod_loaded("refinedstorage") {
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("quartz_enriched_iron_essence"), ing_empty(), ing_item(prim.id_hash_full("refinedstorage:quartz_enriched_iron")), 8u32)
+    }
+    if mod_loaded("tconstruct") {
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("amethyst_bronze_essence"), ing_empty(), ing_item(prim.id_hash_full("tconstruct:amethyst_bronze_ingot")), 4u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("cobalt_essence"), ing_empty(), ing_item(prim.id_hash_full("tconstruct:cobalt_ingot")), 3u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("hepatizon_essence"), ing_empty(), ing_item(prim.id_hash_full("tconstruct:hepatizon_ingot")), 2u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("manyullyn_essence"), ing_empty(), ing_item(prim.id_hash_full("tconstruct:manyullyn_ingot")), 2u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("pig_iron_essence"), ing_empty(), ing_item(prim.id_hash_full("tconstruct:pig_iron_ingot")), 4u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("queens_slime_essence"), ing_empty(), ing_item(prim.id_hash_full("tconstruct:queens_slime_ingot")), 2u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("rose_gold_essence"), ing_empty(), ing_item(prim.id_hash_full("tconstruct:rose_gold_ingot")), 3u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("slimesteel_essence"), ing_empty(), ing_item(prim.id_hash_full("tconstruct:slimesteel_ingot")), 4u32)
+    }
+    if mod_loaded("thermal") {
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("basalz_essence"), ing_empty(), ing_item(prim.id_hash_full("thermal:basalz_rod")), 6u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("blitz_essence"), ing_empty(), ing_item(prim.id_hash_full("thermal:blitz_rod")), 6u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("blizz_essence"), ing_empty(), ing_item(prim.id_hash_full("thermal:blizz_rod")), 6u32)
+    }
+    if mod_loaded("twilightforest") {
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("fiery_ingot_essence"), ing_empty(), ing_item(prim.id_hash_full("twilightforest:fiery_ingot")), 2u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("ironwood_essence"), ing_empty(), ing_item(prim.id_hash_full("twilightforest:ironwood_ingot")), 4u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("knightmetal_essence"), ing_empty(), ing_item(prim.id_hash_full("twilightforest:knightmetal_ingot")), 3u32)
+        add_conversion(mut out, "EEEE EEEE", 3u8, ma_hash("steeleaf_essence"), ing_empty(), ing_item(prim.id_hash_full("twilightforest:steeleaf_ingot")), 4u32)
+    }
+    out
+}
+
+// Direct mod outputs must be registered, not merely named by a loaded mod.
+// Item registries freeze at startup; item tag contents can change on reload.
+priv fn item_registry() -> Set<u64> needs { marrow.Data } {
+    let ids = Set.new<u64>()
+    let key = mc_hash("item")
+    let probe: [u8; 0] = []
+    let size = marrow.Data.registry_ids(key, mut probe)
+    if size <= 0i64 { return ids }
+    let raw = Vec.filled<u8>(size.to_u64(), 0u8)
+    if marrow.Data.registry_ids(key, mut raw.view_of_mut()) != size { return ids }
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] == 10u8 {
+            if i > start { let _ = ids.insert(std.hash.xxh64(raw.view_of()[start..i], 0u64)) }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    ids
+}
+
+pub fn load_conversions(cat: MaCatalog) -> Vec<EssenceConversion> needs { marrow.Core, marrow.Data } {
+    let rows = conversion_table()
+    let registered = Set.new<u64>()
+    let loaded = false
+    let out = Vec.with_capacity<EssenceConversion>(rows.len())
+    let i: u64 = 0u64
+    while i < rows.len() {
+        let r: view EssenceConversion = rows[i]
+        let .Some(ci) = cat_find_crop_by_essence(cat, r.essence) else { i += 1u64; continue }
+        let extra = cat_find_crop_by_essence(cat, r.extra.hash)
+        let extra_enabled = match extra { .Some(idx) => cat.crops[idx].enabled, .None => true }
+        if !loaded && r.result.kind == ING_ITEM {
+            registered = item_registry()
+            loaded = true
+        }
+        if cat.crops[ci].enabled && extra_enabled && (r.result.kind == ING_TAG || registered.contains(r.result.hash)) {
+            add_conversion(mut out, r.pattern, r.width, r.essence, r.extra, r.result, r.count)
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Use the first item of a nonempty item tag; never treat the tag hash as an item.
+pub fn first_tag_item(cat: MaCatalog, tag: u64) -> Option<u64> needs { marrow.Data } {
+    if item_tag_override(cat, tag) is .Some(i) { return cat.item_overrides[i].first }
+    let first: [u64; 1] = [0u64]
+    if marrow.Data.tag_entries(marrow.TAG_KIND_ITEM, tag, mut first) <= 0i64 || first[0u64] == 0u64 { return .None }
+    .Some(first[0u64])
+}
+
+priv fn matches_conversion(cat: MaCatalog, r: EssenceConversion, grid: marrow.CraftInput, mirror: bool) -> bool needs { marrow.WorldRead, marrow.Data } {
+    let width = r.width.to_u64()
+    let pattern: [u8] = r.pattern
+    let i: u64 = 0u64
+    while i < pattern.len() {
+        let x = i % width
+        let j = if mirror { i - x + width - 1u64 - x } else { i }
+        let stack = stack_from_handle(grid.slots[j])
+        let ok = match pattern[i] {
+            32u8 => stack_is_empty(stack),
+            69u8 => !stack_is_empty(stack) && stack.item_hash == r.essence,
+            _ => ing_matches(cat, r.extra, stack),
+        }
+        if !ok { return false }
+        i += 1u64
+    }
+    true
+}
+
+pub fn conversion_result(cat: MaCatalog, rb: MaRecipeBook, grid: marrow.CraftInput) -> Option<MaStack> needs { marrow.WorldRead, marrow.Data } {
+    // The only non-essence integration recipe uses four distinct Botania flowers.
+    if grid.width == 2u8 && grid.height == 2u8 && grid.slots.len() == 4u64 {
+        let .Some(ci) = cat_find_crop_by_essence(cat, ma_hash("mystical_flower_essence")) else { return .None }
+        if !cat.crops[ci].enabled { return .None }
+        let cyan = content.id_hash("botania", "cyan_mystical_flower")
+        let orange = content.id_hash("botania", "orange_mystical_flower")
+        let pink = content.id_hash("botania", "pink_mystical_flower")
+        let red = content.id_hash("botania", "red_mystical_flower")
+        let items: [u64; 4] = [grid.slots[0u64].key.bits, grid.slots[1u64].key.bits, grid.slots[2u64].key.bits, grid.slots[3u64].key.bits]
+        if items == [cyan, orange, pink, red] || items == [orange, cyan, red, pink] {
+            return .Some(stack_new(ma_hash("mystical_flower_agglomeratio"), 1u32, 0u32))
+        }
+        return .None
+    }
+    let total = grid.width.to_u64() * grid.height.to_u64()
+    if total == 0u64 || total > grid.slots.len() { return .None }
+    let pass: u8 = 0u8
+    while pass < 2u8 {
+        let i: u64 = 0u64
+        while i < rb.conversions.len() {
+            let r: view EssenceConversion = rb.conversions[i]
+            if r.width == grid.width && r.pattern.len() == total && matches_conversion(cat, r, grid, pass == 1u8) {
+                let item = if r.result.kind == ING_TAG { first_tag_item(cat, r.result.hash) ?? 0u64 } else { r.result.hash }
+                if item != 0u64 { return .Some(stack_new(item, r.count, 0u32)) }
+            }
+            i += 1u64
+        }
+        pass += 1u8
+    }
+    .None
+}

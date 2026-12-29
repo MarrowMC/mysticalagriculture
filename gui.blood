@@ -5,23 +5,6 @@ namespace mysticalagriculture
 // snapping, tactile 9-slice stone bevels, recessed inset wells, zero bundled
 // vanilla-derived GUI PNG sheets).
 
-/// Action emitted by one rendered container GUI frame.
-@derive(Copy, Eq)
-pub struct GuiAction {
-    /// Clicked virtual slot index (`-1` when none).
-    pub vslot: i32
-    /// `ACT_*` code.
-    pub act: u8
-    /// Action argument (hotbar slot or drop-all).
-    pub arg: u8
-}
-
-/// Returns an empty `GuiAction`.
-@budget(max_heap_allocs: 0)
-pub fn GuiAction.none() -> GuiAction {
-    GuiAction { vslot: -1i32, act: ACT_NONE, arg: 0u8 }
-}
-
 /// Session-only state for the native configuration screen.
 @derive(Copy, Eq)
 pub struct ConfigScreenUi {
@@ -99,14 +82,14 @@ priv fn g_slot(
     y: f32,
     mx: f32,
     my: f32,
-    mut act: GuiAction,
+    mut act: MenuClick,
     mut hovered: MaStack,
 ) needs { marrow.Ui } {
     let r: marrow.Rect = marrow.rect(std.f32.floor(x), std.f32.floor(y), 18.0f32, 18.0f32)
     let sa: marrow.SlotAction = kit_vanilla.mc_slot_sdk(th, id, stack_to_item_view(s), 0u8, r)
     let (code, arg) = encode_slot_action(sa)
     if code != ACT_NONE && act.act == ACT_NONE {
-        act = GuiAction { vslot, act: code, arg }
+        act = MenuClick { vslot, act: code, arg }
     }
     if !stack_is_empty(s) && g_in_rect(mx, my, r.x, r.y, r.w, r.h) {
         hovered = s
@@ -120,10 +103,11 @@ priv fn g_draw_player_inv(
     pinv: [MaStack; 36],
     mx: f32,
     my: f32,
-    mut act: GuiAction,
+    mut act: MenuClick,
     mut hovered: MaStack,
-) needs { marrow.Ui } {
-    kit_vanilla.mc_label_sdk(th, "ma_inv_lbl", "Inventory", lx + 8.0f32, inv_y - 11.0f32)
+) needs { marrow.Ui, marrow.Assets } {
+    let inv_lbl: str = ma_lang("", "container.inventory", "Inventory")
+    menu_label(th, "ma_inv_lbl", inv_lbl, lx + 8.0f32, inv_y - 11.0f32)
     let row: u64 = 0u64
     while row < 3u64 {
         let col: u64 = 0u64
@@ -145,19 +129,16 @@ priv fn g_draw_player_inv(
     }
 }
 
-priv fn g_draw_upgrade_and_energy(
-    th: kit_vanilla.VanillaTheme,
+priv fn g_draw_energy(
     cat: MaCatalog,
     n: MaNode,
     lx: f32,
     ty: f32,
     mx: f32,
     my: f32,
-    mut act: GuiAction,
-    mut hovered: MaStack,
     mut energy_tip: bool,
 ) needs { marrow.Ui } {
-    let (_, _, cap) = node_machine_stats(cat, n)
+    let cap = node_machine_stats(cat, n).capacity
     let er: marrow.Rect = marrow.rect(lx + 7.0f32, ty + 17.0f32, 14.0f32, 78.0f32)
     // Recessed pixel-art FE gauge with crisp 1px bevels and a single hover tooltip.
     g_fill(er.x, er.y, er.w, er.h, 0x373737FFu32)
@@ -179,22 +160,7 @@ priv fn g_draw_upgrade_and_energy(
     if g_in_rect(mx, my, er.x, er.y, er.w, er.h) {
         energy_tip = true
     }
-    // Upgrade slot at top-right corner of the machine area (matches upstream 152, 9 / 151, 17).
-    g_slot(th, "ma_upg", n.upgrade, VSLOT_UPGRADE, lx + 151.0f32, ty + 17.0f32, mx, my, mut act, mut hovered)
-}
 
-priv fn g_title(kind: u8) -> str {
-    match kind {
-        BE_TINKERING_TABLE => "Tinkering Table",
-        BE_ENCHANTER => "Enchanter",
-        BE_FURNACE => "Furnace",
-        BE_REPROCESSOR => "Seed Reprocessor",
-        BE_SOUL_EXTRACTOR => "Soul Extractor",
-        BE_HARVESTER => "Harvester",
-        BE_SPAWNER => "Soulium Spawner",
-        BE_ORE_INFUSER => "Ore Infuser",
-        _ => "Mystical Agriculture",
-    }
 }
 
 priv fn g_ratio(num: i32, den: i32) -> f32 {
@@ -213,7 +179,7 @@ pub fn render_node_screen(
     carried: MaStack,
     mx: f32,
     my: f32,
-) -> GuiAction needs { marrow.Ui, marrow.WorldRead } {
+) -> MenuClick needs { marrow.Ui, marrow.WorldRead, marrow.Assets } {
     let (vw, vh) = marrow.Ui.viewport()
     let pw: f32 = 176.0f32
     let ph: f32 = if n.kind == BE_TINKERING_TABLE { 197.0f32 } else if n.kind == BE_ENCHANTER { 177.0f32 } else { 194.0f32 }
@@ -227,9 +193,11 @@ pub fn render_node_screen(
     let panel: marrow.Rect = marrow.rect(lx, ty, pw, ph)
     marrow.Ui.r#region("ma_panel_excl", panel, true)
     kit_vanilla.container_panel_sdk(th, "ma_panel", "", panel)
-    kit_vanilla.mc_label_sdk(th, "ma_title", g_title(n.kind), lx + 8.0f32, ty + 6.0f32)
+    let title = ma_node_title(n.kind)
+    let title_w = menu_width(title)
+    menu_label(th, "ma_title", title, lx + std.f32.floor((pw - title_w) * 0.5f32), ty + 6.0f32)
 
-    let act: GuiAction = GuiAction.none()
+    let act: MenuClick = MenuClick.none()
     let hovered: MaStack = stack_empty()
     let energy_tip: bool = false
     let upg_empty_tip: bool = false
@@ -265,67 +233,46 @@ pub fn render_node_screen(
         }
     } else if n.kind == BE_ENCHANTER {
         inv_y = ty + 94.0f32
-        g_slot(th, "ma_en_0", n.slots[0u64], 0i32, lx + 27.0f32, ty + 39.0f32, mx, my, mut act, mut hovered)
-        g_slot(th, "ma_en_1", n.slots[1u64], 1i32, lx + 49.0f32, ty + 39.0f32, mx, my, mut act, mut hovered)
-        g_slot(th, "ma_en_2", n.slots[2u64], 2i32, lx + 75.0f32, ty + 39.0f32, mx, my, mut act, mut hovered)
+        g_slot(th, "ma_en_0", n.slots[0u64], 0i32, lx + 16.0f32, ty + 40.0f32, mx, my, mut act, mut hovered)
+        g_slot(th, "ma_en_1", n.slots[1u64], 1i32, lx + 38.0f32, ty + 40.0f32, mx, my, mut act, mut hovered)
+        g_slot(th, "ma_en_2", n.slots[2u64], 2i32, lx + 78.0f32, ty + 40.0f32, mx, my, mut act, mut hovered)
         let p: f32 = if stack_is_empty(ench_preview) { 0.0f32 } else { 1.0f32 }
-        kit_vanilla.mc_progress_arrow_sdk("ma_en_arr", p, lx + 101.0f32, ty + 40.0f32)
-        g_slot(th, "ma_en_out", ench_preview, VSLOT_ENCH_OUT, lx + 131.0f32, ty + 39.0f32, mx, my, mut act, mut hovered)
-    } else if n.kind == BE_FURNACE || n.kind == BE_REPROCESSOR || n.kind == BE_SOUL_EXTRACTOR {
-        let (op_t, _, _) = node_machine_stats(cat, n)
-        g_draw_upgrade_and_energy(th, cat, n, lx, ty, mx, my, mut act, mut hovered, mut energy_tip)
-        g_slot(th, "ma_m_in", n.slots[0u64], 0i32, lx + 73.0f32, ty + 42.0f32, mx, my, mut act, mut hovered)
-        g_slot(th, "ma_m_fuel", n.slots[1u64], 1i32, lx + 35.0f32, ty + 49.0f32, mx, my, mut act, mut hovered)
-        g_draw_flame(lx + 37.0f32, ty + 32.0f32, g_ratio(n.fuel_left, n.fuel_item_value))
-        kit_vanilla.mc_progress_arrow_sdk("ma_m_arr", g_ratio(n.progress, op_t), lx + 98.0f32, ty + 43.0f32)
-        g_slot(th, "ma_m_out", n.slots[2u64], 2i32, lx + 131.0f32, ty + 42.0f32, mx, my, mut act, mut hovered)
-        if stack_is_empty(n.upgrade) && g_in_rect(mx, my, lx + 151.0f32, ty + 17.0f32, 18.0f32, 18.0f32) {
-            upg_empty_tip = true
-        }
-    } else if n.kind == BE_ORE_INFUSER {
-        let (op_t, _, _) = node_machine_stats(cat, n)
-        g_draw_upgrade_and_energy(th, cat, n, lx, ty, mx, my, mut act, mut hovered, mut energy_tip)
-        g_slot(th, "ma_oi_0", n.slots[0u64], 0i32, lx + 62.0f32, ty + 42.0f32, mx, my, mut act, mut hovered)
-        g_slot(th, "ma_oi_1", n.slots[1u64], 1i32, lx + 82.0f32, ty + 42.0f32, mx, my, mut act, mut hovered)
-        g_slot(th, "ma_oi_fuel", n.slots[2u64], 2i32, lx + 33.0f32, ty + 49.0f32, mx, my, mut act, mut hovered)
-        g_draw_flame(lx + 35.0f32, ty + 32.0f32, g_ratio(n.fuel_left, n.fuel_item_value))
-        kit_vanilla.mc_progress_arrow_sdk("ma_oi_arr", g_ratio(n.progress, op_t), lx + 104.0f32, ty + 43.0f32)
-        g_slot(th, "ma_oi_out", n.slots[3u64], 3i32, lx + 131.0f32, ty + 42.0f32, mx, my, mut act, mut hovered)
-        if stack_is_empty(n.upgrade) && g_in_rect(mx, my, lx + 151.0f32, ty + 17.0f32, 18.0f32, 18.0f32) {
-            upg_empty_tip = true
-        }
-    } else if n.kind == BE_SPAWNER {
-        let (op_t, _, _) = node_machine_stats(cat, n)
-        g_draw_upgrade_and_energy(th, cat, n, lx, ty, mx, my, mut act, mut hovered, mut energy_tip)
-        g_slot(th, "ma_sp_in", n.slots[0u64], 0i32, lx + 79.0f32, ty + 42.0f32, mx, my, mut act, mut hovered)
-        g_slot(th, "ma_sp_fuel", n.slots[1u64], 1i32, lx + 35.0f32, ty + 49.0f32, mx, my, mut act, mut hovered)
-        g_draw_flame(lx + 37.0f32, ty + 32.0f32, g_ratio(n.fuel_left, n.fuel_item_value))
-        kit_vanilla.mc_progress_arrow_sdk("ma_sp_arr", g_ratio(n.progress, op_t), lx + 104.0f32, ty + 43.0f32)
-        if stack_is_empty(n.upgrade) && g_in_rect(mx, my, lx + 151.0f32, ty + 17.0f32, 18.0f32, 18.0f32) {
-            upg_empty_tip = true
-        }
-    } else if n.kind == BE_HARVESTER {
-        let (op_t, _, _) = node_machine_stats(cat, n)
-        g_draw_upgrade_and_energy(th, cat, n, lx, ty, mx, my, mut act, mut hovered, mut energy_tip)
-        g_slot(th, "ma_hv_fuel", n.slots[0u64], 0i32, lx + 29.0f32, ty + 55.0f32, mx, my, mut act, mut hovered)
-        g_draw_flame(lx + 31.0f32, ty + 38.0f32, g_ratio(n.fuel_left, n.fuel_item_value))
-        // 5x3 output grid (slots 1..=15)
-        let r: u64 = 0u64
-        while r < 3u64 {
-            let c: u64 = 0u64
-            while c < 5u64 {
-                let si: u64 = 1u64 + r * 5u64 + c
-                g_slot(th, "ma_hv_${si}", n.slots[si], si.to_i32(), lx + 56.0f32 + c.to_f32() * 18.0f32, ty + 34.0f32 + r.to_f32() * 18.0f32, mx, my, mut act, mut hovered)
-                c += 1u64
+        kit_vanilla.mc_progress_arrow_sdk("ma_en_arr", p, lx + 104.0f32, ty + 41.0f32)
+        g_slot(th, "ma_en_out", ench_preview, VSLOT_ENCH_OUT, lx + 138.0f32, ty + 40.0f32, mx, my, mut act, mut hovered)
+    } else if be_is_powered(n.kind) {
+        // CSlot coordinates refer to the item, one pixel inside its 18px frame.
+        g_draw_energy(cat, n, lx, ty, mx, my, mut energy_tip)
+        let ux = lx + 151.0f32
+        let uy = ty + 8.0f32
+        g_slot(th, "ma_upg", n.upgrade, VSLOT_UPGRADE, ux, uy, mx, my, mut act, mut hovered)
+        upg_empty_tip = stack_is_empty(n.upgrade) && g_in_rect(mx, my, ux, uy, 18.0f32, 18.0f32)
+        let fuel = machine_fuel_slot(n.kind)
+        g_slot(th, "ma_m_fuel", n.slots[fuel], fuel.to_i32(), lx + 29.0f32, ty + 55.0f32, mx, my, mut act, mut hovered)
+        g_draw_flame(lx + 31.0f32, ty + 39.0f32, g_ratio(n.fuel_left, n.fuel_item_value))
+        if n.kind == BE_HARVESTER {
+            let i: u64 = 0u64
+            while i < 15u64 {
+                let x = lx + 79.0f32 + (i % 5u64).to_f32() * 18.0f32
+                let y = ty + 41.0f32 + (i / 5u64).to_f32() * 18.0f32
+                let si = i + 1u64
+                g_slot(th, "ma_hv_${si}", n.slots[si], si.to_i32(), x, y, mx, my, mut act, mut hovered)
+                i += 1u64
             }
-            r += 1u64
-        }
-        // Thin horizontal progress bar above the 5x3 grid
-        let pr: f32 = g_ratio(n.progress, op_t)
-        g_fill(lx + 56.0f32, ty + 23.0f32, 90.0f32, 5.0f32, 0x373737FFu32)
-        g_fill(lx + 57.0f32, ty + 24.0f32, 88.0f32 * pr, 3.0f32, 0x6BD586FFu32)
-        if stack_is_empty(n.upgrade) && g_in_rect(mx, my, lx + 151.0f32, ty + 17.0f32, 18.0f32, 18.0f32) {
-            upg_empty_tip = true
+        } else {
+            let ore = n.kind == BE_ORE_INFUSER
+            let y = ty + 51.0f32
+            let input_x: f32 = if ore { 59.0f32 } else { 73.0f32 }
+            g_slot(th, "ma_m_in", n.slots[0u64], 0i32, lx + input_x, y, mx, my, mut act, mut hovered)
+            if ore {
+                g_slot(th, "ma_oi_1", n.slots[1u64], 1i32, lx + 79.0f32, y, mx, my, mut act, mut hovered)
+            }
+            let arrow_x: f32 = if ore { 104.0f32 } else { 98.0f32 }
+            kit_vanilla.mc_progress_arrow_sdk("ma_m_arr", g_ratio(n.progress, processing_time(cat, n)), lx + arrow_x, y)
+            if n.kind != BE_SPAWNER {
+                let out: u64 = if ore { 3u64 } else { 2u64 }
+                let output_x: f32 = if ore { 139.0f32 } else { 133.0f32 }
+                g_slot(th, "ma_m_out", n.slots[out], out.to_i32(), lx + output_x, y, mx, my, mut act, mut hovered)
+            }
         }
     }
 
@@ -334,17 +281,25 @@ pub fn render_node_screen(
     // Tooltips (only when cursor is empty).
     if stack_is_empty(carried) {
         if !stack_is_empty(hovered) {
-            let extra: Vec<str> = build_tooltip_lines(cat, cfg, hovered.item_hash, hovered.meta_id, false)
-            let _: bool = kit_vanilla.mc_item_tooltip_sdk("ma_tip", hovered.item_hash, hovered.meta_id, extra.view_of(), "")
+            // Native extraction uses the active resource pack's full font and
+            // calls on_item_tooltip, including the augments on this exact stack.
+            if !marrow.Ui.tooltip_show_item(hovered.item_hash, hovered.meta_id, hovered.count, mx.to_i32(), my.to_i32()) {
+                let extra = build_tooltip_lines(cat, cfg, hovered.item_hash, hovered.meta_id, false)
+                let _ = kit_vanilla.mc_item_tooltip_sdk("ma_tip", hovered.item_hash, hovered.meta_id, extra.view_of(), "")
+            }
         } else if energy_tip {
-            let (op_t, fu, cap) = node_machine_stats(cat, n)
-            let l0: str = "${n.energy} / ${cap} FE"
-            let l1: str = "Speed: ${op_t}t  Usage: ${fu} FE/t"
-            let lines: [str; 1] = [l1]
-            kit_vanilla.mc_tooltip_sdk("ma_fe_tip", l0, lines)
+            let rates = node_machine_stats(cat, n)
+            let op_t = processing_time(cat, n)
+            let l0: str = ma_lang_args("", "tooltip.mysticalagriculture.machine_energy", "%s / %s FE", "${n.energy}", "${rates.capacity}")
+            let l1: str = ma_lang_args("", "tooltip.mysticalagriculture.machine_speed", "Operation Speed: %st", "${op_t}", "")
+            let l2: str = ma_lang_args("", "tooltip.mysticalagriculture.machine_fuel_rate", "Fuel Usage: %s/t", "${rates.cost} FE", "")
+            let lines: [str; 2] = [l1, l2]
+            menu_hint("ma_fe_tip", l0, lines)
         } else if upg_empty_tip {
-            let lines: [str; 1] = ["Insert a Machine Upgrade"]
-            kit_vanilla.mc_tooltip_sdk("ma_upg_tip", "Upgrade Slot", lines)
+            let hint: str = ma_lang("", "tooltip.mysticalagriculture.upgrade_slot_hint", "Insert a Machine Upgrade")
+            let upg_lbl: str = ma_lang("", "container.mysticalagriculture.upgrade_slot", "Upgrade Slot")
+            let lines: [str; 1] = [hint]
+            menu_hint("ma_upg_tip", upg_lbl, lines)
         }
     } else {
         marrow.Ui.push_layer(marrow.UiLayer.Drag)
@@ -370,17 +325,17 @@ pub fn render_altar_hud_preview(preview_hash: u64) needs { marrow.Ui } {
     marrow.Ui.item("ma_altar_prev", stack_to_item_view(stack_new(preview_hash, 1u32, 0u32)), r)
 }
 
-priv fn cfg_row_bool(th: kit_vanilla.VanillaTheme, id: str, label: str, val: bool, x: f32, y: f32, w: f32) -> bool needs { marrow.Ui } {
-    let txt: str = if val { "ON" } else { "OFF" }
-    kit_vanilla.mc_label_sdk(th, "${id}_l", label, x + 4.0f32, y + 5.0f32)
-    if kit_vanilla.mc_button_sdk(th, "${id}_b", txt, true, marrow.rect(x + w - 48.0f32, y + 1.0f32, 44.0f32, 16.0f32)) {
+priv fn cfg_row_bool(th: kit_vanilla.VanillaTheme, id: str, label: str, val: bool, x: f32, y: f32, w: f32) -> bool needs { marrow.Ui, marrow.Assets } {
+    let txt: str = if val { ma_lang("", "options.on", "ON") } else { ma_lang("", "options.off", "OFF") }
+    menu_label(th, "${id}_l", label, x + 4.0f32, y + 5.0f32)
+    if menu_button(th, "${id}_b", txt, marrow.rect(x + w - 48.0f32, y + 1.0f32, 44.0f32, 16.0f32)) {
         return !val
     }
     val
 }
 
 priv fn cfg_row_step(th: kit_vanilla.VanillaTheme, id: str, label: str, disp: str, val: u32, step: u32, lo: u32, hi: u32, x: f32, y: f32, w: f32) -> u32 needs { marrow.Ui } {
-    kit_vanilla.mc_label_sdk(th, "${id}_l", "${label}: ${disp}", x + 4.0f32, y + 5.0f32)
+    menu_label(th, "${id}_l", "${label}: ${disp}", x + 4.0f32, y + 5.0f32)
     let out: u32 = val
     if kit_vanilla.mc_button_sdk(th, "${id}_m", "-", val > lo, marrow.rect(x + w - 48.0f32, y + 1.0f32, 20.0f32, 16.0f32)) {
         out = if val > lo + step { val - step } else { lo }
@@ -392,7 +347,7 @@ priv fn cfg_row_step(th: kit_vanilla.VanillaTheme, id: str, label: str, disp: st
 }
 
 /// Renders the native Minecraft-styled config screen exposing all 19 `MaConfig` options.
-pub fn render_config_screen(mut ui_st: ConfigScreenUi, scroll_delta: f32) -> ConfigScreenAction needs { marrow.Ui } {
+pub fn render_config_screen(mut ui_st: ConfigScreenUi, scroll_delta: f32) -> ConfigScreenAction needs { marrow.Ui, marrow.Assets } {
     let (vw, vh) = marrow.Ui.viewport()
     g_fill(0.0f32, 0.0f32, vw, vh, 0x000000BCu32)
     let pw: f32 = 280.0f32
@@ -402,12 +357,13 @@ pub fn render_config_screen(mut ui_st: ConfigScreenUi, scroll_delta: f32) -> Con
     let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.light()
     let panel: marrow.Rect = marrow.rect(lx, ty, pw, ph)
     kit_vanilla.container_panel_sdk(th, "ma_cfg_panel", "", panel)
-    kit_vanilla.mc_label_sdk(th, "ma_cfg_title", "Mystical Agriculture Config", lx + 10.0f32, ty + 7.0f32)
+    let cfg_title: str = ma_lang("", "config.mysticalagriculture.title", "Mystical Agriculture Config")
+    menu_label(th, "ma_cfg_title", cfg_title, lx + 10.0f32, ty + 7.0f32)
 
     let well_r: marrow.Rect = marrow.rect(lx + 8.0f32, ty + 22.0f32, pw - 28.0f32, ph - 54.0f32)
     let inner: marrow.Rect = kit_vanilla.mc_list_well_sdk(th, "ma_cfg_well", well_r)
     let row_h: f32 = 20.0f32
-    let content_h: f32 = 19.0f32 * row_h
+    let content_h: f32 = MA_CONFIG_OPTION_COUNT.to_f32() * row_h
     let max_scroll: f32 = if content_h > inner.h { content_h - inner.h } else { 0.0f32 }
     if std.f32.is_finite(scroll_delta) && scroll_delta != 0.0f32 {
         ui_st.scroll_y = ui_st.scroll_y - scroll_delta * 16.0f32
@@ -424,33 +380,49 @@ pub fn render_config_screen(mut ui_st: ConfigScreenUi, scroll_delta: f32) -> Con
     let d: MaConfig = ui_st.draft
     // Light readable row backing inside the recessed well so dark ink stays crisp.
     g_fill(inner.x, inner.y, inner.w, inner.h, 0xB8B8B8FFu32)
-    d.inferium_drop_bps = cfg_row_step(th, "c0", "Inferium Drop", "${d.inferium_drop_bps / 100u32}%", d.inferium_drop_bps, 500u32, 0u32, 10000u32, rx, y0 + 0.0f32 * row_h, rw)
-    d.infusion_crystal_uses = cfg_row_step(th, "c1", "Crystal Uses", "${d.infusion_crystal_uses}", d.infusion_crystal_uses, 100u32, 10u32, 100000u32, rx, y0 + 1.0f32 * row_h, rw)
-    d.growth_accelerator_cooldown = cfg_row_step(th, "c2", "Accelerator Cooldown", "${d.growth_accelerator_cooldown}s", d.growth_accelerator_cooldown, 1u32, 1u32, 300u32, rx, y0 + 2.0f32 * row_h, rw)
-    d.fertilized_essence_bps = cfg_row_step(th, "c3", "Fertilized Essence", "${d.fertilized_essence_bps / 100u32}%", d.fertilized_essence_bps, 500u32, 0u32, 10000u32, rx, y0 + 3.0f32 * row_h, rw)
-    d.secondary_seed_drops = cfg_row_bool(th, "c4", "Secondary Seed Drops", d.secondary_seed_drops, rx, y0 + 4.0f32 * row_h, rw)
-    d.requires_effective_farmland = cfg_row_bool(th, "c5", "Require Effective Farmland", d.requires_effective_farmland, rx, y0 + 5.0f32 * row_h, rw)
-    d.wither_drops_essence = cfg_row_bool(th, "c6", "Wither Drops Essence", d.wither_drops_essence, rx, y0 + 6.0f32 * row_h, rw)
-    d.wither_drops_cognizant = cfg_row_bool(th, "c7", "Wither Drops Cognizant", d.wither_drops_cognizant, rx, y0 + 7.0f32 * row_h, rw)
-    d.dragon_drops_essence = cfg_row_bool(th, "c8", "Dragon Drops Essence", d.dragon_drops_essence, rx, y0 + 8.0f32 * row_h, rw)
-    d.dragon_drops_cognizant = cfg_row_bool(th, "c9", "Dragon Drops Cognizant", d.dragon_drops_cognizant, rx, y0 + 9.0f32 * row_h, rw)
-    d.essence_farmland_conversion = cfg_row_bool(th, "c10", "Essence Farmland Convert", d.essence_farmland_conversion, rx, y0 + 10.0f32 * row_h, rw)
-    d.seed_crafting_recipes = cfg_row_bool(th, "c11", "Seed Crafting Recipes", d.seed_crafting_recipes, rx, y0 + 11.0f32 * row_h, rw)
-    d.unbreakable_supremium_armor = cfg_row_bool(th, "c12", "Unbreakable Supremium Armor", d.unbreakable_supremium_armor, rx, y0 + 12.0f32 * row_h, rw)
-    d.fake_player_watering = cfg_row_bool(th, "c13", "Fake Player Watering", d.fake_player_watering, rx, y0 + 13.0f32 * row_h, rw)
-    d.awakened_supremium_set_bonus = cfg_row_bool(th, "c14", "Awakened Set Bonus", d.awakened_supremium_set_bonus, rx, y0 + 14.0f32 * row_h, rw)
-    d.generate_prosperity_ore = cfg_row_bool(th, "c15", "Generate Prosperity Ore", d.generate_prosperity_ore, rx, y0 + 15.0f32 * row_h, rw)
-    d.generate_inferium_ore = cfg_row_bool(th, "c16", "Generate Inferium Ore", d.generate_inferium_ore, rx, y0 + 16.0f32 * row_h, rw)
-    d.generate_soulstone = cfg_row_bool(th, "c17", "Generate Soulstone", d.generate_soulstone, rx, y0 + 17.0f32 * row_h, rw)
-    d.soulium_ore_bps = cfg_row_step(th, "c18", "Soulium Ore Chance", "${d.soulium_ore_bps / 100u32}%", d.soulium_ore_bps, 100u32, 0u32, 10000u32, rx, y0 + 18.0f32 * row_h, rw)
+    // The clip masks pixels but does not skip layout, input or translation.
+    let row = 0u8
+    while row < MA_CONFIG_OPTION_COUNT {
+        let index = row
+        row += 1u8
+        let y = y0 + index.to_f32() * row_h
+        if y >= inner.y + inner.h { break }
+        if y + row_h <= inner.y { continue }
+        let label = ma_config_option_label(index)
+        match index {
+            0u8 => { d.inferium_drop_bps = cfg_row_step(th, "c0", label, "${d.inferium_drop_bps / 100u32}%", d.inferium_drop_bps, 500u32, 0u32, 10000u32, rx, y, rw) },
+            1u8 => { d.infusion_crystal_uses = cfg_row_step(th, "c1", label, "${d.infusion_crystal_uses}", d.infusion_crystal_uses, 100u32, 10u32, CONFIG_INT_MAX, rx, y, rw) },
+            2u8 => { d.growth_accelerator_cooldown = cfg_row_step(th, "c2", label, "${d.growth_accelerator_cooldown}s", d.growth_accelerator_cooldown, 1u32, 1u32, CONFIG_INT_MAX, rx, y, rw) },
+            3u8 => { d.fertilized_essence_bps = cfg_row_step(th, "c3", label, "${d.fertilized_essence_bps / 100u32}%", d.fertilized_essence_bps, 500u32, 0u32, 10000u32, rx, y, rw) },
+            4u8 => { d.secondary_seed_drops = cfg_row_bool(th, "c4", label, d.secondary_seed_drops, rx, y, rw) },
+            5u8 => { d.requires_effective_farmland = cfg_row_bool(th, "c5", label, d.requires_effective_farmland, rx, y, rw) },
+            6u8 => { d.wither_drops_essence = cfg_row_bool(th, "c6", label, d.wither_drops_essence, rx, y, rw) },
+            7u8 => { d.wither_drops_cognizant = cfg_row_bool(th, "c7", label, d.wither_drops_cognizant, rx, y, rw) },
+            8u8 => { d.dragon_drops_essence = cfg_row_bool(th, "c8", label, d.dragon_drops_essence, rx, y, rw) },
+            9u8 => { d.dragon_drops_cognizant = cfg_row_bool(th, "c9", label, d.dragon_drops_cognizant, rx, y, rw) },
+            10u8 => { d.essence_farmland_conversion = cfg_row_bool(th, "c10", label, d.essence_farmland_conversion, rx, y, rw) },
+            11u8 => { d.seed_crafting_recipes = cfg_row_bool(th, "c11", label, d.seed_crafting_recipes, rx, y, rw) },
+            12u8 => { d.unbreakable_supremium_armor = cfg_row_bool(th, "c12", label, d.unbreakable_supremium_armor, rx, y, rw) },
+            13u8 => { d.fake_player_watering = cfg_row_bool(th, "c13", label, d.fake_player_watering, rx, y, rw) },
+            14u8 => { d.awakened_supremium_set_bonus = cfg_row_bool(th, "c14", label, d.awakened_supremium_set_bonus, rx, y, rw) },
+            15u8 => { d.generate_prosperity_ore = cfg_row_bool(th, "c15", label, d.generate_prosperity_ore, rx, y, rw) },
+            16u8 => { d.generate_inferium_ore = cfg_row_bool(th, "c16", label, d.generate_inferium_ore, rx, y, rw) },
+            17u8 => { d.generate_soulstone = cfg_row_bool(th, "c17", label, d.generate_soulstone, rx, y, rw) },
+            18u8 => { d.soulium_ore_bps = cfg_row_step(th, "c18", label, "${d.soulium_ore_bps / 100u32}%", d.soulium_ore_bps, 100u32, 0u32, 10000u32, rx, y, rw) },
+            _ => {},
+        }
+    }
     ui_st.draft = d
     marrow.Ui.pop_clip()
 
     let by: f32 = ty + ph - 26.0f32
-    if kit_vanilla.mc_button_sdk(th, "ma_cfg_reset", "Reset", true, marrow.rect(lx + 8.0f32, by, 68.0f32, 18.0f32)) {
+    let reset_lbl: str = ma_lang("", "controls.reset", "Reset")
+    let cancel_lbl: str = ma_lang("", "gui.cancel", "Cancel")
+    let save_lbl: str = ma_lang("", "gui.done", "Save")
+    if menu_button(th, "ma_cfg_reset", reset_lbl, marrow.rect(lx + 8.0f32, by, 68.0f32, 18.0f32)) {
         ui_st.draft = MaConfig.default()
     }
-    let cancel: bool = kit_vanilla.mc_button_sdk(th, "ma_cfg_cancel", "Cancel", true, marrow.rect(lx + pw - 148.0f32, by, 66.0f32, 18.0f32))
-    let save: bool = kit_vanilla.mc_button_sdk(th, "ma_cfg_save", "Save", true, marrow.rect(lx + pw - 74.0f32, by, 66.0f32, 18.0f32))
+    let cancel: bool = menu_button(th, "ma_cfg_cancel", cancel_lbl, marrow.rect(lx + pw - 148.0f32, by, 66.0f32, 18.0f32))
+    let save: bool = menu_button(th, "ma_cfg_save", save_lbl, marrow.rect(lx + pw - 74.0f32, by, 66.0f32, 18.0f32))
     ConfigScreenAction { save, close: save || cancel }
 }

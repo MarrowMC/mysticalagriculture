@@ -1,0 +1,268 @@
+namespace mysticalagriculture
+
+priv fn convert_ring(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, essence: u64, center: u64) -> MaStack needs {
+    marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data
+} {
+    let slots = Vec.filled<marrow.StackHandle>(9u64, stack_to_handle(stack_new(essence, 1u32, 0u32)))
+    slots[4u64] = stack_to_handle(stack_new(center, 1u32, 0u32))
+    marrow.sim_set_craft_input(sim, .Some(marrow.CraftInput {
+        recipe_hash: ma_hash("essence_conversion"), width: 3u8, height: 3u8, slots,
+    }))
+    on_craft_eval()
+    let .Some(out) = marrow.sim_take_craft_output(sim) else { return stack_empty() }
+    stack_from_handle(out.result)
+}
+
+test "optional essence conversions require live tags or an installed provider AND a registered output" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let ingot = content.id_hash("example", "tin_ingot")
+    let tin = ma_hash("tin_essence")
+    let stone = ma_hash("stone_essence")
+    let zinc = ma_hash("zinc_essence")
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        assert stack_is_empty(convert_ring(sim, tin, 0u64))
+        marrow.sim_add_named_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/tin", [ingot])
+        assert convert_ring(sim, tin, 0u64) == stack_new(ingot, 4u32, 0u32)
+        assert stack_is_empty(convert_ring(sim, tin, stone))
+        assert stack_is_empty(convert_ring(sim, stone, zinc))
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut host: marrow.SimState| {
+            host.screen_meta.mod_ids.insert(0u32, "create")
+        })
+        on_world_load()
+        assert stack_is_empty(convert_ring(sim, stone, zinc))
+        marrow.sim_set_registry_ids(sim, mc_hash("item"), ["minecraft:air", "create:asurine"])
+        on_world_load()
+        assert convert_ring(sim, stone, zinc) == stack_new(content.id_hash("create", "asurine"), 16u32, 0u32)
+    }
+}
+
+test "Thermal souls and the Botania agglomeratio require their providers" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let rb = build_recipe_book(cat.crops.view_of())
+    let rod = stack_new(content.id_hash("thermal", "blizz_rod"), 1u32, 0u32)
+    let slots = Vec.new<marrow.StackHandle>()
+    let flowers: [str; 4] = ["cyan_mystical_flower", "orange_mystical_flower", "pink_mystical_flower", "red_mystical_flower"]
+    let i: u64 = 0u64
+    while i < 4u64 {
+        slots.push(stack_to_handle(stack_new(content.id_hash("botania", flowers[i]), 1u32, 0u32)))
+        i += 1u64
+    }
+    let grid = marrow.CraftInput { recipe_hash: ma_hash("essence_conversion"), width: 2u8, height: 2u8, slots }
+    provide { marrow.SimHost(sim) } {
+        refresh_crop_availability(mut cat)
+        assert match_soul_extraction(cat, rb, rod).is_none()
+        assert conversion_result(cat, rb, grid).is_none()
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut host: marrow.SimState| {
+            host.screen_meta.mod_ids.insert(0u32, "botania")
+            host.screen_meta.mod_ids.insert(1u32, "thermal")
+        })
+        refresh_crop_availability(mut cat)
+        let .Some(r) = match_soul_extraction(cat, rb, rod) else { assert false; return }
+        assert cat.souls[r.soul_idx.to_u64()].id == "blizz" && r.souls_milli == 500u32
+        assert conversion_result(cat, rb, grid) == .Some(stack_new(ma_hash("mystical_flower_agglomeratio"), 1u32, 0u32))
+        grid.slots[2u64] = marrow.stack_handle_empty()
+        assert conversion_result(cat, rb, grid).is_none()
+    }
+}
+
+test "crop availability, reprocessing and ore material resolution are independent" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let rb = build_recipe_book(cat.crops.view_of())
+    provide { marrow.SimHost(sim) } {
+        refresh_crop_availability(mut cat)
+        let i: u64 = 0u64
+        let enabled: u64 = 0u64
+        while i < cat.crops.len() {
+            if cat.crops[i].enabled { enabled += 1u64 }
+            assert match_reprocessor(cat, rb, cat.crops[i].seed_hash).is_some() == cat.crops[i].enabled
+            i += 1u64
+        }
+        assert enabled == 77u64
+        assert rb.ore_infusion.len() == 39u64
+        assert match_reprocessor(cat, rb, ma_hash("tin_seeds")).is_some()
+        assert match_reprocessor(cat, rb, ma_hash("draconium_seeds")).is_none()
+        let n = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_ORE_INFUSER, 2u8)
+        n.energy = 20i32
+        n.slots[0u64] = stack_new(ma_hash("tin_essence"), 4u32, 0u32)
+        n.slots[1u64] = stack_new(mc_hash("stone"), 1u32, 0u32)
+        assert !process_items(mut ProcessingTick.new(), cat, rb, mut n, 1i32, 20i32)
+        assert n.energy == 20i32 && n.slots[0u64].count == 4u32
+        let ore = content.id_hash("example", "tin_ore")
+        marrow.sim_add_named_tag(sim, marrow.TAG_KIND_ITEM, "c:ores/tin", [ore])
+        assert process_items(mut ProcessingTick.new(), cat, rb, mut n, 1i32, 20i32)
+        assert n.slots[3u64].item_hash == ore && n.slots[3u64].count == 1u32
+        assert stack_is_empty(n.slots[0u64]) && stack_is_empty(n.slots[1u64])
+    }
+}
+
+test "secondary drops use matching farmland or awakened supremium, not a higher ordinary tier" {
+    let cfg = MaConfig.default()
+    assert roll_crop_drops(false, 2u8, 3u8, cfg, 1000u32, 1000u32, 9999u32) == (1u32, 1u32, 0u32)
+    assert roll_crop_drops(false, 2u8, 6u8, cfg, 1999u32, 1999u32, 9999u32) == (2u32, 2u32, 0u32)
+}
+
+test "accelerators removed outside block break cannot tick a stale column" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let .Ready { lease } = marrow.state_try_claim<MaStateAnchor>() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let st = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        world_upsert_accel(mut st[0u64].world, pos_key(0i32, 2i32, 64i32, 2i32), 1u8, 1u32)
+        world_upsert_accel(mut st[0u64].world, pos_key(0i32, 3i32, 64i32, 2i32), 1u8, 1u32)
+        tick_accelerators(mut st[0u64])
+        assert st[0u64].world.accels.is_empty() && st[0u64].dirty
+    }
+}
+
+test "accelerator variance rounds whole seconds before ticks and never stalls" {
+    let rng: prim.SplitMix64 = prim.SplitMix64.new(47u64)
+    let early: u32 = 0u32
+    let i: u32 = 0u32
+    while i < 256u32 {
+        let ticks: u32 = accelerator_delay(10u32, mut rng)
+        assert ticks == 180u32 || ticks == 200u32
+        if ticks == 180u32 { early += 1u32 }
+        let fast: u32 = accelerator_delay(1u32, mut rng)
+        assert fast == 1u32 || fast == 20u32
+        let slow: u32 = accelerator_delay(86400u32, mut rng)
+        assert slow >= 1555200u32 && slow < 1900800u32 && slow % 20u32 == 0u32
+        i += 1u32
+    }
+    assert early > 0u32 && early < i
+}
+
+priv fn use_can(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, item: u64, meta: u32) -> bool needs {
+    marrow.Core, marrow.WorldRead, marrow.WorldWrite
+} {
+    let ev: marrow.EventContext = marrow.event_context_empty()
+    ev.player_id = pid
+    ev.item_hash = item
+    ev.meta_id = meta
+    ev.y = 64i32
+    ev.face = 1u8
+    ev.hook_id = 35u16
+    marrow.sim_set_event_context(sim, ev)
+    marrow.sim_set_event_cancelled(sim, false)
+    on_item_action()
+    marrow.sim_event_cancelled(sim)
+}
+
+test "watering cooldown applies to listed players even with automation disabled" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let _ = marrow.sim_add_player(sim, 1u32, 0i32, marrow.Vec3d { x: 0.5, y: 64.0, z: 0.5 })
+    let vit: marrow.PlayerVitals = marrow.player_vitals_empty()
+    vit.health = 20.0f32
+    vit.max_health = 20.0f32
+    marrow.sim_set_player_vitals(sim, 1u32, .Some(vit))
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        marrow.Save.cfg_set("ma.fakePlayerWatering", "false")
+        on_world_load()
+        let item = ma_hash("watering_can")
+        let meta = write_watering_can(0u32, true, false)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(item, 1u32, meta)))
+        assert use_can(sim, 1u32, item, meta)
+        assert marrow.WorldRead.player_item_cooldown(1u32, item) > 0.0f32
+        assert !use_can(sim, 1u32, item, meta)
+        assert marrow.WorldWrite.player_set_item_cooldown(1u32, item, 0i32)
+        assert use_can(sim, 1u32, item, meta)
+    }
+}
+
+test "unmirrored host watering needs permission, filled metadata and ten ticks between pulses" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        marrow.Save.cfg_set("ma.fakePlayerWatering", "false")
+        on_world_load()
+        let item = ma_hash("watering_can")
+        let meta = write_watering_can(0u32, true, false)
+        assert !use_can(sim, 37u32, item, meta)
+        marrow.Save.cfg_set("ma.fakePlayerWatering", "true")
+        on_config_reload()
+        assert !use_can(sim, 37u32, item, 0u32)
+        assert use_can(sim, 37u32, item, meta)
+        let i: u32 = 0u32
+        while i < 9u32 { on_server_tick(); i += 1u32 }
+        assert !use_can(sim, 37u32, item, meta)
+        on_server_tick()
+        assert use_can(sim, 37u32, item, meta)
+    }
+}
+
+test "every crop maps back to its catalog entry and reprocesses into two matching essence" {
+    let cat = MaCatalog.new()
+    let rb = build_recipe_book(cat.crops.view_of())
+    let i = 0u64
+    while i < cat.crops.len() {
+        let seed = cat.crops[i].seed_hash
+        let essence = cat.crops[i].essence_hash
+        assert cat_find_crop_by_seed(cat, seed) == .Some(i)
+        assert cat_find_crop_by_essence(cat, essence) == .Some(i)
+        assert cat_find_crop_by_block(cat, cat.crops[i].crop_hash) == .Some(i)
+        cat.crops[i].enabled = true
+        let .Some(recipe) = match_reprocessor(cat, rb, seed) else { assert false; return }
+        assert recipe.input_hash == seed
+        assert recipe.result_hash == essence
+        assert recipe.result_count == 2u32
+        cat.crops[i].enabled = false
+        assert match_reprocessor(cat, rb, seed).is_none()
+        i += 1u64
+    }
+    assert match_reprocessor(cat, rb, mc_hash("wheat_seeds")).is_none()
+    assert cat_find_crop_by_seed(cat, cat.crops[0u64].crop_hash).is_none()
+    assert cat_find_crop_by_block(cat, cat.crops[0u64].seed_hash).is_none()
+}
+
+test "a stale accelerator revisits its replacement without advancing an unloaded or cooling one" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 401u32, "mysticalagriculture:inferium_growth_accelerator", true, 0u32, 1.0f32, [])
+    marrow.sim_register_block_state(sim, 402u32, "mysticalagriculture:prudentium_growth_accelerator", true, 0u32, 1.0f32, [])
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let cold = pos_key(0i32, 1i32, 64i32, 1i32)
+        let stale = pos_key(0i32, 2i32, 64i32, 1i32)
+        let unloaded = pos_key(0i32, 16i32, 64i32, 1i32)
+        let upgraded = pos_key(0i32, 3i32, 64i32, 1i32)
+        let live = pos_key(0i32, 4i32, 64i32, 1i32)
+        world_upsert_accel(mut sl[0u64].world, cold, 1u8, 2u32)
+        world_upsert_accel(mut sl[0u64].world, stale, 1u8, 1u32)
+        world_upsert_accel(mut sl[0u64].world, unloaded, 1u8, 1u32)
+        world_upsert_accel(mut sl[0u64].world, upgraded, 1u8, 1u32)
+        world_upsert_accel(mut sl[0u64].world, live, 1u8, 1u32)
+        marrow.WorldWrite.set_block(0i32, 3i32, 64i32, 1i32, 402u32)
+        marrow.WorldWrite.set_block(0i32, 4i32, 64i32, 1i32, 401u32)
+        sl[0u64].cfg.growth_accelerator_cooldown = 100u32
+        let expected = prim.SplitMix64.new(71u64)
+        sl[0u64].rng = expected
+        tick_accelerators(mut sl[0u64])
+        let entries = sl[0u64].world.accels.view_of()
+        assert entries.len() == 4u64
+        assert entries[0u64].pos == cold && entries[0u64].cooldown == 1u32
+        assert entries[1u64].pos == live && entries[1u64].cooldown == accelerator_delay(100u32, mut expected)
+        assert entries[2u64].pos == unloaded && entries[2u64].cooldown == 1u32
+        assert entries[3u64].pos == upgraded && entries[3u64].tier == 2u8
+        assert entries[3u64].cooldown == accelerator_delay(100u32, mut expected)
+        assert sl[0u64].rng.next_u64() == expected.next_u64()
+    }
+}

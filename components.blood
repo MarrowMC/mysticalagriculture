@@ -1,5 +1,17 @@
 namespace mysticalagriculture
 
+/// Search the entire mirrored enchantment list, including entries past slot 16.
+pub fn enchantment_level(pid: u32, slot: u16, hash: u64) -> u32 needs { marrow.WorldRead } {
+    let entries: [marrow.ItemEnchantment; 64] = [marrow.ItemEnchantment { hash: 0u64, level: 0u32 }; 64]
+    let count = marrow.WorldRead.player_item_enchantments(pid, slot, mut entries).to_u64()
+    let i: u64 = 0u64
+    while i < count {
+        if entries[i].hash == hash { return entries[i].level }
+        i += 1u64
+    }
+    0u32
+}
+
 // Unwrapped canonical `MCP1` item component codecs (never uses legacy
 // `wrap_host_custom_data_mcp1`), plus `minecraft:custom_model_data` visual
 // synchronization via `WorldWrite.component_intern_snbt`, HSB saturation,
@@ -55,12 +67,6 @@ pub struct AugmentData {
 @budget(max_heap_allocs: 0)
 pub fn augment_data_empty() -> AugmentData {
     AugmentData { slot0: AUG_SLOT_EMPTY, slot1: AUG_SLOT_EMPTY, off_h: 0i8, off_v: 0i8 }
-}
-
-/// Returns `true` when `d` has no equipped augments and zero offset.
-@budget(max_heap_allocs: 0)
-pub fn augment_data_is_empty(d: AugmentData) -> bool {
-    d.slot0 == AUG_SLOT_EMPTY && d.slot1 == AUG_SLOT_EMPTY && d.off_h == 0i8 && d.off_v == 0i8
 }
 
 /// Encodes a `SoulJarData` into 8 raw bytes.
@@ -170,15 +176,15 @@ pub fn xp_needed_for_next_level(level: i32) -> i32 {
     7i32 + level * 2i32
 }
 
-/// Exact XP to withdraw from a player on one Experience Capsule RMB (current bar, or 1 full level).
+/// Java rounds progress to tenths only for the branch: below 5% it takes
+/// the previous level's cost. Otherwise it counts points in the original bar.
 @budget(max_heap_allocs: 0)
 pub fn xp_to_take_from_player(level: i32, progress: f32) -> i32 {
-    let p: f32 = if std.f32.is_finite(progress) && progress > 0.0f32 { progress } else { 0.0f32 }
-    let cur_need: i32 = xp_needed_for_next_level(level)
-    let in_bar: i32 = std.f32.floor(p * cur_need.to_f32() + 0.5f32).to_i32()
-    if in_bar > 0i32 { return in_bar }
-    if level > 0i32 { return xp_needed_for_next_level(level - 1i32) }
-    0i32
+    if std.f32.is_finite(progress) && progress >= 0.05f32 {
+        let needed = xp_needed_for_next_level(level)
+        return std.f32.floor(progress * needed.to_f32() + 0.5f32).to_i32()
+    }
+    if level > 0i32 { xp_needed_for_next_level(level - 1i32) } else { 0i32 }
 }
 
 /// Exact XP to give a player on one Experience Capsule sneak-RMB (remainder to next level).
@@ -205,9 +211,23 @@ pub fn mcp1_u32(key_id: str, val: u32) -> Vec<u8> {
     mcp1_single(key_id, b)
 }
 
+priv fn merge_item_patch(base: u32, patch: Vec<u8>) -> Option<u32> needs { marrow.WorldWrite } {
+    let merged = marrow.WorldWrite.component_merge(base, patch.view_of())
+    if merged == META_ID_INVALID { .None } else { .Some(merged) }
+}
+
+// A rejected tint or fill stage must not discard the item's gameplay data.
+priv fn merge_modeled_patch(base: u32, model: str, patch: Vec<u8>) -> Option<u32> needs { marrow.WorldWrite } {
+    let decorated = marrow.WorldWrite.component_intern_snbt(base, marrow.SNBT_ITEM_COMPONENTS, model)
+    if decorated != META_ID_INVALID {
+        if merge_item_patch(decorated, patch) is .Some(meta) { return .Some(meta) }
+    }
+    merge_item_patch(base, patch)
+}
+
 /// Reads a 4-byte LE `u32` `MCP1` component, returning `0` when absent or invalid.
 pub fn read_comp_u32(meta_id: u32, key_hash: u64) -> u32 needs { marrow.WorldRead } {
-    if meta_id == component.META_ID_EMPTY || meta_id == META_ID_INVALID { return 0u32 }
+    if !meta_id_is_valid(meta_id) { return 0u32 }
     let buf: [u8; 8] = [0u8; 8]
     let rc: i64 = marrow.WorldRead.component_read(meta_id, key_hash, mut buf)
     if rc != 4i64 { return 0u32 }
@@ -216,7 +236,7 @@ pub fn read_comp_u32(meta_id: u32, key_hash: u64) -> u32 needs { marrow.WorldRea
 
 /// Reads `SoulJarData` from `meta_id`.
 pub fn read_soul_jar(cat: MaCatalog, meta_id: u32) -> SoulJarData needs { marrow.WorldRead } {
-    if meta_id == component.META_ID_EMPTY || meta_id == META_ID_INVALID { return soul_jar_empty() }
+    if !meta_id_is_valid(meta_id) { return soul_jar_empty() }
     let buf: [u8; 8] = [0u8; 8]
     let rc: i64 = marrow.WorldRead.component_read(meta_id, cat.c_soul_jar, mut buf)
     if rc != 8i64 { return soul_jar_empty() }
@@ -234,14 +254,7 @@ pub fn try_write_soul_jar(cat: MaCatalog, base_meta: u32, d: SoulJarData) -> Opt
     let stage: u32 = soul_jar_fill_stage(clamped, st.req_milli)
     let col: i32 = rgb_to_signed_argb(st.color_rgb)
     let snbt: str = "{\"minecraft:custom_model_data\":{floats:[${stage}.0f],colors:[${col}]}}"
-    let ms: u32 = marrow.WorldWrite.component_intern_snbt(base_meta, marrow.SNBT_ITEM_COMPONENTS, snbt)
-    let ov: Vec<u8> = mcp1_single(KEY_SOUL_JAR, raw)
-    if ms != META_ID_INVALID {
-        let m2: u32 = marrow.WorldWrite.component_merge(ms, ov.view_of())
-        if m2 != META_ID_INVALID { return .Some(m2) }
-    }
-    let m1: u32 = marrow.WorldWrite.component_merge(base_meta, ov.view_of())
-    if m1 == META_ID_INVALID { .None } else { .Some(m1) }
+    merge_modeled_patch(base_meta, snbt, mcp1_single(KEY_SOUL_JAR, raw))
 }
 
 /// Writes `SoulJarData` + `minecraft:custom_model_data` fill/color onto `base_meta`.
@@ -274,14 +287,7 @@ pub fn try_write_xp_capsule(base_meta: u32, xp: i32) -> Option<u32> needs { marr
     let c: i32 = std.num.clamp(xp, 0i32, EXP_CAPSULE_MAX)
     let stage: u32 = xp_capsule_fill_stage(c)
     let snbt: str = "{\"minecraft:custom_model_data\":{floats:[${stage}.0f]}}"
-    let ms: u32 = marrow.WorldWrite.component_intern_snbt(base_meta, marrow.SNBT_ITEM_COMPONENTS, snbt)
-    let ov: Vec<u8> = mcp1_u32(KEY_XP_CAPSULE, c.to_u32())
-    if ms != META_ID_INVALID {
-        let m2: u32 = marrow.WorldWrite.component_merge(ms, ov.view_of())
-        if m2 != META_ID_INVALID { return .Some(m2) }
-    }
-    let m1: u32 = marrow.WorldWrite.component_merge(base_meta, ov.view_of())
-    if m1 == META_ID_INVALID { .None } else { .Some(m1) }
+    merge_modeled_patch(base_meta, snbt, mcp1_u32(KEY_XP_CAPSULE, c.to_u32()))
 }
 
 /// Writes stored XP + `minecraft:custom_model_data` fill stage onto an Experience Capsule.
@@ -298,14 +304,7 @@ pub fn read_crystal_uses(cat: MaCatalog, meta_id: u32) -> u32 needs { marrow.Wor
 pub fn write_crystal_uses(base_meta: u32, used: u32, max_uses: u32) -> u32 needs { marrow.WorldWrite } {
     let col: i32 = rgb_to_signed_argb(crystal_tint_rgb(used, max_uses))
     let snbt: str = "{\"minecraft:custom_model_data\":{colors:[${col}]}}"
-    let ms: u32 = marrow.WorldWrite.component_intern_snbt(base_meta, marrow.SNBT_ITEM_COMPONENTS, snbt)
-    let ov: Vec<u8> = mcp1_u32(KEY_CRYSTAL_USES, used)
-    if ms != META_ID_INVALID {
-        let m2: u32 = marrow.WorldWrite.component_merge(ms, ov.view_of())
-        if m2 != META_ID_INVALID { return m2 }
-    }
-    let m1: u32 = marrow.WorldWrite.component_merge(base_meta, ov.view_of())
-    if m1 == META_ID_INVALID { base_meta } else { m1 }
+    merge_modeled_patch(base_meta, snbt, mcp1_u32(KEY_CRYSTAL_USES, used)) ?? base_meta
 }
 
 /// Reads `(filled, active)` from a Watering Can `meta_id`.
@@ -322,9 +321,7 @@ pub fn try_write_watering_can(base_meta: u32, filled: bool, active: bool) -> Opt
     wire.put_u32_le(mut ba, 0u64, if active { 1u32 } else { 0u32 })
     component.ComponentPatch.set_key(mut p, KEY_WC_FILLED, bf)
     component.ComponentPatch.set_key(mut p, KEY_WC_ACTIVE, ba)
-    let ov: Vec<u8> = component.encode_patch(p)
-    let m1: u32 = marrow.WorldWrite.component_merge(base_meta, ov.view_of())
-    if m1 == META_ID_INVALID { .None } else { .Some(m1) }
+    merge_item_patch(base_meta, component.encode_patch(p))
 }
 
 /// Writes `(filled, active)` onto a Watering Can `meta_id`.
@@ -334,7 +331,7 @@ pub fn write_watering_can(base_meta: u32, filled: bool, active: bool) -> u32 nee
 
 /// Reads `AugmentData` from a tinkerable item's `meta_id`.
 pub fn read_augments(cat: MaCatalog, meta_id: u32) -> AugmentData needs { marrow.WorldRead } {
-    if meta_id == component.META_ID_EMPTY || meta_id == META_ID_INVALID { return augment_data_empty() }
+    if !meta_id_is_valid(meta_id) { return augment_data_empty() }
     let buf: [u8; 4] = [0u8; 4]
     let rc: i64 = marrow.WorldRead.component_read(meta_id, cat.c_augments, mut buf)
     if rc != 4i64 { return augment_data_empty() }
@@ -344,9 +341,7 @@ pub fn read_augments(cat: MaCatalog, meta_id: u32) -> AugmentData needs { marrow
 /// Writes `AugmentData` onto a tinkerable item's `meta_id`, returning `.None` if interning fails.
 pub fn try_write_augments(base_meta: u32, d: AugmentData) -> Option<u32> needs { marrow.WorldWrite } {
     let raw: [u8; 4] = encode_augment_bytes(d)
-    let ov: Vec<u8> = mcp1_single(KEY_AUGMENTS, raw)
-    let m1: u32 = marrow.WorldWrite.component_merge(base_meta, ov.view_of())
-    if m1 == META_ID_INVALID { .None } else { .Some(m1) }
+    merge_item_patch(base_meta, mcp1_single(KEY_AUGMENTS, raw))
 }
 
 /// Writes `AugmentData` onto a tinkerable item's `meta_id`.

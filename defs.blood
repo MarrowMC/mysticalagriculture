@@ -164,9 +164,10 @@ priv fn register_storage_and_world_blocks(mut b: content.ContentPackBuilder) {
     while i < 8u64 {
         let (m, col) = mats[i]
         let blast: f32 = if m == "imperium" { 5.0f32 } else { 6.0f32 }
-        add_blk_with_item(mut b, "${m}_block", ma_blk(4.0f32, blast, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, col), .Stone)
-        add_blk_with_item(mut b, "${m}_ingot_block", ma_blk(5.0f32, 6.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, col), .Metal)
-        add_blk_with_item(mut b, "${m}_gemstone_block", ma_blk(5.0f32, 6.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, col), .Metal)
+        // Upstream tags: ingot blocks need stone/copper, gemstone blocks need iron.
+        add_blk_with_item(mut b, "${m}_block", ma_blk(4.0f32, blast, content.TOOL_TIER_WOOD, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, col), .Stone)
+        add_blk_with_item(mut b, "${m}_ingot_block", ma_blk(5.0f32, 6.0f32, content.TOOL_TIER_STONE, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, col), .Metal)
+        add_blk_with_item(mut b, "${m}_gemstone_block", ma_blk(5.0f32, 6.0f32, content.TOOL_TIER_IRON, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, col), .Metal)
         i += 1u64
     }
 
@@ -193,11 +194,12 @@ priv fn register_storage_and_world_blocks(mut b: content.ContentPackBuilder) {
     }
 
     // 5 Ores (stone/deepslate prosperity & inferium, nether soulium)
-    add_blk_with_item(mut b, "prosperity_ore", ma_blk(3.0f32, 3.0f32, 2u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x8C9CA0FFu32), .Stone)
-    add_blk_with_item(mut b, "deepslate_prosperity_ore", ma_blk(4.5f32, 3.0f32, 2u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x4A5458FFu32), .Deepslate)
-    add_blk_with_item(mut b, "inferium_ore", ma_blk(3.0f32, 3.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x748E00FFu32), .Stone)
-    add_blk_with_item(mut b, "deepslate_inferium_ore", ma_blk(4.5f32, 3.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x4C5C10FFu32), .Deepslate)
-    add_blk_with_item(mut b, "soulium_ore", ma_blk(3.0f32, 3.0f32, 2u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x6B5A4BFFu32), .Stone)
+    // Upstream tags: prosperity ores need iron, inferium ores need stone, soulium ore has no tier tag.
+    add_blk_with_item(mut b, "prosperity_ore", ma_blk(3.0f32, 3.0f32, content.TOOL_TIER_IRON, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x8C9CA0FFu32), .Stone)
+    add_blk_with_item(mut b, "deepslate_prosperity_ore", ma_blk(4.5f32, 3.0f32, content.TOOL_TIER_IRON, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x4A5458FFu32), .Deepslate)
+    add_blk_with_item(mut b, "inferium_ore", ma_blk(3.0f32, 3.0f32, content.TOOL_TIER_STONE, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x748E00FFu32), .Stone)
+    add_blk_with_item(mut b, "deepslate_inferium_ore", ma_blk(4.5f32, 3.0f32, content.TOOL_TIER_STONE, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x4C5C10FFu32), .Deepslate)
+    add_blk_with_item(mut b, "soulium_ore", ma_blk(3.0f32, 3.0f32, content.TOOL_TIER_WOOD, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x6B5A4BFFu32), .Stone)
 
     // Soulstone family (6 full + 1 glass + 4 slabs + 3 stairs + 2 walls = 16)
     let ss_col: u32 = 0x56463BFFu32
@@ -254,9 +256,10 @@ priv fn register_storage_and_world_blocks(mut b: content.ContentPackBuilder) {
 
     // 3 Witherproof blocks (explosion-immune, matching upstream WitherproofBlock/Glass)
     let wp_solid: u32 = solid_req | content.BLK_EXPLOSION_IMMUNE
-    add_blk_with_item(mut b, "witherproof_block", ma_blk(20.0f32, 2000.0f32, 2u8, content.TOOL_PICKAXE, content.RENDER_SOLID, wp_solid, 0u16, 0x1E1A22FFu32), .Stone)
-    add_blk_with_item(mut b, "witherproof_bricks", ma_blk(20.0f32, 2000.0f32, 2u8, content.TOOL_PICKAXE, content.RENDER_SOLID, wp_solid, 0u16, 0x1E1A22FFu32), .Stone)
-    add_blk_with_item(mut b, "witherproof_glass", ma_blk(18.0f32, 2000.0f32, 2u8, content.TOOL_PICKAXE, content.RENDER_TRANSLUCENT, glass_flags | content.BLK_REQUIRES_TOOL | content.BLK_EXPLOSION_IMMUNE, 0u16, 0x1E1A2280u32), .Stone)
+    // Witherproof blocks require a correct tool but carry no needs_*_tool tier tag upstream.
+    add_blk_with_item(mut b, "witherproof_block", ma_blk(20.0f32, 2000.0f32, content.TOOL_TIER_WOOD, content.TOOL_PICKAXE, content.RENDER_SOLID, wp_solid, 0u16, 0x1E1A22FFu32), .Stone)
+    add_blk_with_item(mut b, "witherproof_bricks", ma_blk(20.0f32, 2000.0f32, content.TOOL_TIER_WOOD, content.TOOL_PICKAXE, content.RENDER_SOLID, wp_solid, 0u16, 0x1E1A22FFu32), .Stone)
+    add_blk_with_item(mut b, "witherproof_glass", ma_blk(18.0f32, 2000.0f32, content.TOOL_TIER_WOOD, content.TOOL_PICKAXE, content.RENDER_TRANSLUCENT, glass_flags | content.BLK_REQUIRES_TOOL | content.BLK_EXPLOSION_IMMUNE, 0u16, 0x1E1A2280u32), .Stone)
     let wgex: content.BlockExtras = content.block_extras_default()
     wgex.flags = content.MBLX_PROPAGATES_SKYLIGHT | content.MBLX_SKIP_SAME_NEIGHBOR | content.MBLX_FULL_SHADE_BRIGHTNESS
     let _: bool = b.set_block_extras(MA_NS, "witherproof_glass", wgex)
@@ -318,7 +321,8 @@ priv fn register_functional_blocks(mut b: content.ContentPackBuilder) {
     set_shape_all(mut b, "enchanter", ench_boxes)
 
     let solid_req: u32 = content.BLK_OPAQUE | content.BLK_TICKLESS | content.BLK_REQUIRES_TOOL
-    add_blk_with_item(mut b, "machine_frame", ma_blk(1.5f32, 6.0f32, 0u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x56463BFFu32), .Stone)
+    // machine_frame is in upstream `minecraft:needs_stone_tool`.
+    add_blk_with_item(mut b, "machine_frame", ma_blk(1.5f32, 6.0f32, content.TOOL_TIER_STONE, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x56463BFFu32), .Stone)
 
     let mach_flags: u32 = content.BLK_OPAQUE | content.BLK_REQUIRES_TOOL | content.BLK_HAS_COMPARATOR
     let machines: [str; 5] = ["furnace", "seed_reprocessor", "soul_extractor", "harvester", "ore_infuser"]
@@ -352,7 +356,7 @@ priv fn register_crops(mut b: content.ContentPackBuilder, crops: [CropSpec]) {
         bex.flags = content.MBLX_RANDOM_TICKS | content.MBLX_BONEMEALABLE
         bex.push_reaction = content.PUSH_POPPED
         bex.support_rule = content.SUPPORT_TAG_BELOW
-        bex.support_tag = "mysticalagriculture:farmland_support".clone()
+        bex.support_tag = "mysticalagriculture:farmland_support"
         bex.clone_item_hash = crops[i].seed_hash
         let _: bool = b.set_block_extras(MA_NS, bpath, bex)
 
@@ -416,8 +420,8 @@ priv fn register_base_items(mut b: content.ContentPackBuilder) {
         let (dn, dd, da) = daggers[di]
         b.add_item_in_tab(MA_NS, dn, ma_item(1u16, dd, content.ITEM_WEAPON, da, -2.4f32, 5.0f32, 2u8, 15u16, content.ITEM_NO_CREATIVE_BREAK), MA_NS, MA_TAB_PATH)
         let dex: content.ItemExtras = content.item_extras_empty()
-        dex.repair_id = "#mysticalagriculture:soulium_tool_materials".clone()
-        dex.desc_key = "item.mysticalagriculture.soulium_dagger".clone()
+        dex.repair_id = "#mysticalagriculture:soulium_tool_materials"
+        dex.desc_key = "item.mysticalagriculture.soulium_dagger"
         let _: bool = b.set_item_extras(MA_NS, dn, dex)
         di += 1u64
     }
@@ -426,7 +430,7 @@ priv fn register_base_items(mut b: content.ContentPackBuilder) {
     b.add_item_in_tab(MA_NS, "infusion_crystal", ma_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, content.ITEM_NO_ANVIL), MA_NS, MA_TAB_PATH)
     b.add_item_in_tab(MA_NS, "master_infusion_crystal", ma_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, content.ITEM_GLINT | content.ITEM_NO_ANVIL), MA_NS, MA_TAB_PATH)
     let mcex: content.ItemExtras = content.item_extras_empty()
-    mcex.craft_remainder = "mysticalagriculture:master_infusion_crystal".clone()
+    mcex.craft_remainder = "mysticalagriculture:master_infusion_crystal"
     let _: bool = b.set_item_extras(MA_NS, "master_infusion_crystal", mcex)
     add_plain_item(mut b, "fertilized_essence")
     add_plain_item(mut b, "mystical_fertilizer")
@@ -463,8 +467,11 @@ priv fn register_base_items(mut b: content.ContentPackBuilder) {
     let vi: u64 = 0u64
     while vi < 7u64 {
         let (vn, dur, spd, dmg, ht, ench, fl) = vm[vi]
-        add_item_with_repair(mut b, "${vn}_sickle", ma_item(1u16, dur, content.ITEM_TOOL, 5.0f32 + dmg, -3.0f32, spd, ht, ench, fl), "", "minecraft:mineable/hoe")
-        add_item_with_repair(mut b, "${vn}_scythe", ma_item(1u16, dur, content.ITEM_TOOL, 5.0f32 + dmg, -3.2f32, spd, ht, ench, fl), "", "minecraft:mineable/hoe")
+        // Vanilla ToolMaterial reuses `<material>_tool_materials` as its repair tag.
+        let rep: str = if vn == "golden" { "#minecraft:gold_tool_materials" } else { "#minecraft:${vn}_tool_materials" }
+        add_item_with_repair(mut b, "${vn}_sickle", ma_item(1u16, dur, content.ITEM_TOOL, 5.0f32 + dmg, -3.0f32, spd * 0.5f32, ht, ench, fl), rep, "mysticalagriculture:mineable/sickle")
+        // BaseScytheItem uses `p.sword(material, 4, -2.8F)` (weapon attributes + sword tool rules).
+        add_item_with_repair(mut b, "${vn}_scythe", ma_item(1u16, dur, content.ITEM_WEAPON, 5.0f32 + dmg, -2.8f32, spd, ht, ench, fl), rep, "")
         vi += 1u64
     }
 }
@@ -536,20 +543,23 @@ priv fn register_gear_tier(
     let _: bool = b.set_item_bar_def(MA_NS, wc_name, wbar)
 
     // Bow, Crossbow, Spear, Shears, Fishing Rod (MIT2 v2 subclasses + spear 26.4.1 components via item_set_default_components_snbt)
-    add_item_with_repair(mut b, "${p}_bow", ma_item(1u16, dur, content.ITEM_BOW, 0.0f32, 0.0f32, 0.0f32, 0u8, ench, 0u32), rep_t, "")
+    // Bows, crossbows, shears and fishing rods set only durability in upstream item properties:
+    // no Repairable tag and no Enchantable component.
+    b.add_item_in_tab(MA_NS, "${p}_bow", ma_item(1u16, dur, content.ITEM_BOW, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32), MA_NS, MA_TAB_PATH)
     set_item_ranged(mut b, "${p}_bow", content.ITEM_BASE_BOW, 0u8, draw_mult, bonus_dmg)
-    add_item_with_repair(mut b, "${p}_crossbow", ma_item(1u16, dur, content.ITEM_BOW, 0.0f32, 0.0f32, 0.0f32, 0u8, ench, 0u32), rep_t, "")
+    b.add_item_in_tab(MA_NS, "${p}_crossbow", ma_item(1u16, dur, content.ITEM_BOW, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32), MA_NS, MA_TAB_PATH)
     set_item_ranged(mut b, "${p}_crossbow", content.ITEM_BASE_CROSSBOW, content.MIT2_FLAG_ALLOW_FIREWORKS, draw_mult, bonus_dmg)
     // Exact Item.Properties.spear attack speed: 1.0 / 1.05 - 4.0 = -3.047619.
     add_item_with_repair(mut b, "${p}_spear", ma_item(1u16, dur, content.ITEM_WEAPON, 1.0f32 + dmg, -3.047619f32, spd, ht, ench, content.ITEM_NO_CREATIVE_BREAK), rep_t, "")
-    add_item_with_repair(mut b, "${p}_shears", ma_item(1u16, dur, content.ITEM_TOOL, 0.0f32, 0.0f32, spd, ht, ench, 0u32), rep_t, "")
+    b.add_item_in_tab(MA_NS, "${p}_shears", ma_item(1u16, dur, content.ITEM_TOOL, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32), MA_NS, MA_TAB_PATH)
     set_item_base_only(mut b, "${p}_shears", content.ITEM_BASE_SHEARS)
-    add_item_with_repair(mut b, "${p}_fishing_rod", ma_item(1u16, dur, content.ITEM_TOOL, 0.0f32, 0.0f32, 0.0f32, 0u8, ench, 0u32), rep_t, "")
+    b.add_item_in_tab(MA_NS, "${p}_fishing_rod", ma_item(1u16, dur, content.ITEM_TOOL, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32), MA_NS, MA_TAB_PATH)
     set_item_base_only(mut b, "${p}_fishing_rod", content.ITEM_BASE_FISHING_ROD)
 
     // Sickle & Scythe
-    add_item_with_repair(mut b, "${p}_sickle", ma_item(1u16, dur, content.ITEM_TOOL, 5.0f32 + dmg, -3.0f32, spd, ht, ench, 0u32), rep_t, "minecraft:mineable/hoe")
-    add_item_with_repair(mut b, "${p}_scythe", ma_item(1u16, dur, content.ITEM_TOOL, 5.0f32 + dmg, -3.2f32, spd, ht, ench, 0u32), rep_t, "minecraft:mineable/hoe")
+    add_item_with_repair(mut b, "${p}_sickle", ma_item(1u16, dur, content.ITEM_TOOL, 5.0f32 + dmg, -3.0f32, spd * 0.5f32, ht, ench, 0u32), rep_t, "mysticalagriculture:mineable/sickle")
+    // BaseScytheItem uses `p.sword(material, 4, -2.8F)`: weapon attributes plus sword tool rules.
+    add_item_with_repair(mut b, "${p}_scythe", ma_item(1u16, dur, content.ITEM_WEAPON, 5.0f32 + dmg, -2.8f32, spd, ht, ench, 0u32), rep_t, "")
 
     // 4 Armor pieces (vanilla ArmorType durability multipliers: 11, 16, 15, 13)
     let pieces: [(str, u8, u32, f32); 4] = [
@@ -566,7 +576,7 @@ priv fn register_gear_tier(
         let aex: content.ItemExtras = content.item_extras_empty()
         aex.repair_id = rep_a.clone()
         aex.equip_asset = eq_asset.clone()
-        aex.equip_sound = "minecraft:item.armor.equip_gold".clone()
+        aex.equip_sound = "minecraft:item.armor.equip_gold"
         let _: bool = b.set_item_extras(MA_NS, an, aex)
         ai_i += 1u64
     }
@@ -619,18 +629,14 @@ pub fn build_content_defs() -> Vec<u8> {
     )
 
     // 2 Enchantments (explicit 26.4.1 JSONs also in data/mysticalagriculture/enchantment/).
-    b.add_enchantment(MA_NS, "mystical_enlightenment", content.EnchantmentDef {
+    let enchantment = content.EnchantmentDef {
         id_hash: 0u64, name_off: 0u32, name_len: 0u32, min_level: 1u8, max_level: 5u8,
         weight: 10u16, min_cost_base: 1u16, min_cost_per_lvl: 11u16,
         max_cost_base: 21u16, max_cost_per_lvl: 11u16, anvil_cost: 1u16,
         target_mask: 1u16, flags: 0u32, exclusive_group: 0u32,
-    })
-    b.add_enchantment(MA_NS, "soul_siphoner", content.EnchantmentDef {
-        id_hash: 0u64, name_off: 0u32, name_len: 0u32, min_level: 1u8, max_level: 5u8,
-        weight: 10u16, min_cost_base: 1u16, min_cost_per_lvl: 11u16,
-        max_cost_base: 21u16, max_cost_per_lvl: 11u16, anvil_cost: 1u16,
-        target_mask: 1u16, flags: 0u32, exclusive_group: 0u32,
-    })
+    }
+    b.add_enchantment(MA_NS, "mystical_enlightenment", enchantment)
+    b.add_enchantment(MA_NS, "soul_siphoner", enchantment)
 
     b.finish()
 }

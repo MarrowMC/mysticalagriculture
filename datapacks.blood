@@ -1,0 +1,140 @@
+namespace mysticalagriculture
+
+// ResourceManager lists one "namespace:path\tdepth\n" row per stack, in ID
+// order. Only load at a revision boundary; never parse JSON during a match.
+priv fn server_resource_rows(prefix: str, suffix: str) -> Option<Vec<str>> needs { marrow.Data } {
+    // A vanilla + MA item listing fits in one 32 KiB transfer. Retry once
+    // at the reported size for larger packs, rather than probing every file.
+    let bytes = Vec.filled<u8>(32768u64, 0u8)
+    let size = marrow.Data.list_data_resources(marrow.DATA_DOMAIN_SERVER, prefix, suffix, mut bytes.view_of_mut())
+    if size == marrow.DATA_RES_ERR_CHANGED { return .None }
+    if size <= 0i64 || size > marrow.DATA_RESOURCE_MAX_BYTES.to_i64() { return .Some(Vec.new<str>()) }
+    if size.to_u64() > bytes.len() {
+        bytes = Vec.filled<u8>(size.to_u64(), 0u8)
+        if marrow.Data.list_data_resources(marrow.DATA_DOMAIN_SERVER, prefix, suffix, mut bytes.view_of_mut()) != size { return .None }
+    }
+    let .Ok { value } = try std.text.from_utf8_slice(bytes.view_of()[0u64..size.to_u64()]) else { return .None }
+    .Some(value.split("\n"))
+}
+
+priv fn server_resource(id: str, index: u32) -> Option<Vec<u8>> needs { marrow.Data } {
+    let raw = Vec.filled<u8>(1024u64, 0u8)
+    let size = marrow.Data.read_data_resource(marrow.DATA_DOMAIN_SERVER, id, index, mut raw.view_of_mut())
+    if size == marrow.DATA_RES_ERR_CHANGED { return .None }
+    if size <= 0i64 || size > marrow.DATA_RESOURCE_MAX_BYTES.to_i64() { return .Some(Vec.new<u8>()) }
+    if size.to_u64() > raw.len() {
+        raw = Vec.filled<u8>(size.to_u64(), 0u8)
+        if marrow.Data.read_data_resource(marrow.DATA_DOMAIN_SERVER, id, index, mut raw.view_of_mut()) != size { return .None }
+    } else {
+        raw.truncate(size.to_u64())
+    }
+    .Some(move raw)
+}
+
+// The host merges mounted MTAG entries with the server's tags, including
+// entries a higher pack replaced. Restrict that union to the winning layers.
+// Never synthesize an item the host did not publish in this registry.
+priv struct ItemTagOverride {
+    key: u64
+    members: Set<u64>
+    first: Option<u64>
+}
+
+priv fn published_items(key: u64) -> Option<Vec<u64>> needs { marrow.Data } {
+    let probe: [u64; 0] = []
+    let count = marrow.Data.tag_entries(marrow.TAG_KIND_ITEM, key, mut probe)
+    if count < 0i64 || count > 65536i64 { return .None }
+    let items = Vec.filled<u64>(count.to_u64(), 0u64)
+    if marrow.Data.tag_entries(marrow.TAG_KIND_ITEM, key, mut items.view_of_mut()) != count { return .None }
+    .Some(move items)
+}
+
+priv fn collect_tag_layer(mut allowed: Set<u64>, raw: [u8]) -> Option<bool> needs { marrow.Data } {
+    let root = std.json.Cursor.new(raw)
+    try {
+        let replace = match root.opt_field("replace")? {
+            .Some(flag) => flag.as_bool()?,
+            .None => false,
+        }
+        let values = root.field("values")?
+        if values.kind()? != .Array { return .None }
+        loop {
+            let .Some(entry) = values.next_elem()? else { break }
+            let id = if entry.kind()? == .Object { entry.field("id")?.as_str()? } else { entry.as_str()? }
+            if id.starts_with("#") {
+                // Resolve references through the typed host table, never recurse through pack JSON.
+                let key = content.canonical_parse_hash(id[1u64..id.len()])
+                let .Some(items) = published_items(key) else { return .None }
+                let i = 0u64
+                while i < items.len() {
+                    let _ = allowed.insert(items[i])
+                    i += 1u64
+                }
+            } else {
+                let _ = allowed.insert(content.canonical_parse_hash(id))
+            }
+        }
+        .Some(replace)
+    } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn resolved_override(key: u64, allowed: Set<u64>) -> Option<ItemTagOverride> needs { marrow.Data } {
+    let .Some(items) = published_items(key) else { return .None }
+    let members = Set.new<u64>()
+    let first: Option<u64> = .None
+    let i = 0u64
+    while i < items.len() {
+        if allowed.contains(items[i]) {
+            if first.is_none() { first = .Some(items[i]) }
+            let _ = members.insert(items[i])
+        }
+        i += 1u64
+    }
+    .Some(ItemTagOverride { key, members, first })
+}
+
+priv fn load_item_overrides() -> Option<Vec<ItemTagOverride>> needs { marrow.Data } {
+    let .Some(rows) = server_resource_rows("tags/item", ".json") else { return .None }
+    let overrides = Vec.new<ItemTagOverride>()
+    let i = 0u64
+    while i < rows.len() {
+        let row = rows[i]
+        i += 1u64
+        if row.is_empty() || row.ends_with("\t1") { continue }
+        let fields = row.split("\t")
+        if fields.len() != 2u64 { continue }
+        let id = fields[0u64]
+        let parts = id.split(":tags/item/")
+        if parts.len() != 2u64 || parts[1u64].len() <= 5u64 { continue }
+        let .Some(depth) = parse_u32_range(fields[1u64], 2u32, 0xFFFF_FFFFu32) else { continue }
+        let allowed = Set.new<u64>()
+        let layer = depth
+        while layer > 1u32 {
+            layer -= 1u32
+            let .Some(raw) = server_resource(id, layer) else { return .None }
+            let .Some(replace) = collect_tag_layer(mut allowed, raw.view_of()) else { break }
+            if !replace { continue }
+            let path = parts[1u64]
+            let key = content.id_hash(parts[0u64], path[0u64..path.len() - 5u64])
+            let .Some(entry) = resolved_override(key, allowed) else { return .None }
+            overrides.push(move entry)
+            break
+        }
+    }
+    .Some(move overrides)
+}
+
+// A revision change during transfer invalidates both snapshots. Publish them
+// together, or retry on the next server tick without exposing a partial read.
+priv fn refresh_datapacks(mut st: MaLiveState) -> bool needs { marrow.Data } {
+    let revision = marrow.Data.data_revision()
+    if revision == st.datapack_revision { return false }
+    let .Some(colors) = load_vessel_colors() else { return false }
+    let .Some(overrides) = load_item_overrides() else { return false }
+    if revision != marrow.Data.data_revision() { return false }
+    st.datapack_revision = revision
+    st.cat.item_overrides = move overrides
+    let changed = colors != st.cat.vessel_colors
+    st.cat.vessel_colors = colors
+    changed
+}

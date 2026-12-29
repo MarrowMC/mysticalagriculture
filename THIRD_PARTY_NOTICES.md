@@ -12,6 +12,8 @@ This repository is an **unofficial Marrow port** of **Mystical Agriculture**, wr
 - **Upstream Author:** BlakeBr0
 - **Upstream Credits:** Mark719, xun468, Cavemanrockx, and Mystical Agriculture localization contributors
 
+The standalone sickle block tag adapts the block list from [Cucumber 26.1](https://github.com/BlakeBr0/Cucumber/blob/4f284ff00b08c43fd0c6deb7c7e4785f1277c3ed/src/main/resources/data/cucumber/tags/block/mineable/sickle.json) (MIT, Copyright (c) 2018 BlakeBr0; see `LICENSE-UPSTREAM`).
+
 ## Included vs. Excluded Upstream Assets
 
 - **Included (MIT):** Block, item, crop flower, essence, seed, gear, and humanoid armor equipment textures (plus `.mcmeta` animations), blockstates, block/item models, equipment definitions, item model definitions (migrated from NeoForge/Cucumber/mod-specific tint and property codecs to vanilla Minecraft 26.4.1 `minecraft:constant`, `minecraft:custom_model_data`, `minecraft:use_duration`, and `minecraft:crossbow/pull`), 15 locale files (with dynamic crop/seed/essence/augment names expanded and one U+2014 dash normalized to `-`), enchantment JSONs, tags, loot tables (migrated to 26.4.1 schema), and recipes (migrated to 26.4.1 and `marrow:custom_crafting`).
@@ -19,5 +21,9 @@ This repository is an **unofficial Marrow port** of **Mystical Agriculture**, wr
   - `assets/mysticalagriculture/textures/gui/` and `textures/jei/` (all 8 container screens and the config screen are rendered natively with Marrow `kit_vanilla` 9-slice bevels so no vanilla-derived GUI sheets are bundled).
   - `assets/mysticalagriculture/patchouli_books/` and `data/mysticalagriculture/patchouli_books/` (optional external Patchouli guidebook).
   - `data/cucumber/`, `data/mysticalagriculture/neoforge/`, `src/test/` (CraftTweaker scripts), and 12 unused template/guidebook `items/*.json` files plus 2 unused template blockstates.
-  - All upstream Java source, Gradle files, and binaries (never executed; all mod logic is clean-room Blood).
+  - All upstream Java source, Gradle files, and binaries (excluded from the port; the original mod was run separately for reference testing).
 - **Audio / Fonts:** Upstream contains zero `.ogg`, `.wav`, `.ttf`, or `.otf` files.
+
+## Menu glyphs
+
+`assets/mysticalagriculture/textures/gui/sprites/menu_glyphs.png` contains 340 rasterized characters from [GNU Unifont 15.1.01](https://unifoundry.com/unifont/), distributed under the [SIL Open Font License 1.1](LICENSE-MENU-GLYPHS). It supplements Marrow’s menu font, not Minecraft’s item tooltips. `menu_text.blood` lists the characters in sheet order (32 cells per row, 16×16 pixels per cell).

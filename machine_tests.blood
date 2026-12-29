@@ -1,0 +1,650 @@
+namespace mysticalagriculture
+
+// Parity tests for BLK-19..22 / RCP-04 machine rules against the pinned Java upstream
+// (`c1597f2`): operation time + fuel scaling, `CItemStacksHandler` slot caps, `PortBus` sided
+// item rules from `canInsertStackSided` / `RegisterCapabilityHandler` / `SidedInventoryWrapper`,
+// and `HarvesterTileEntity.findNextPosition` scan order.
+
+priv fn mt_ctx(src_is_fuel: bool) -> ClickContext {
+    ClickContext { carried_is_fuel: false, src_is_fuel, carried_max: 64u32, src_max: 64u32, creative: false }
+}
+
+test "machine quick move routes recipe inputs, real fuel and upgrades with player fallback" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let h_in: u64 = content.id_hash("example", "raw_tin")
+    let h_out: u64 = content.id_hash("example", "tin_ingot")
+    marrow.sim_add_cooking_recipe(sim, marrow.COOKING_SMELTING, h_in, marrow.CookingMatch {
+        result: stack_to_handle(stack_new(h_out, 1u32, 0u32)), experience: 0.0f32, cooking_time: 200u32,
+    })
+    provide { marrow.SimHost(sim) } {
+        // Essence Furnace: smeltable -> slot 0, coal -> fuel slot 1, upgrade -> upgrade slot.
+        let f = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_FURNACE, 2u8)
+        let p: [MaStack; 36] = [stack_empty(); 36]
+        p[9u64] = stack_new(h_in, 2u32, 0u32)
+        p[10u64] = stack_new(mc_hash("coal"), 3u32, 0u32)
+        p[11u64] = stack_new(ma_hash("tertium_upgrade"), 1u32, 0u32)
+        p[12u64] = stack_new(mc_hash("apple"), 5u32, 0u32)
+        let a: ClickOutcome = apply_machine_quick_move(cat, rb, mut f, mut p, VSLOT_PLAYER_BASE + 9i32, mt_ctx(false))
+        assert a.changed && f.slots[0u64].item_hash == h_in && f.slots[0u64].count == 2u32 && stack_is_empty(p[9u64])
+        let b: ClickOutcome = apply_machine_quick_move(cat, rb, mut f, mut p, VSLOT_PLAYER_BASE + 10i32, mt_ctx(true))
+        assert b.changed && f.slots[1u64].item_hash == mc_hash("coal") && f.slots[1u64].count == 3u32 && stack_is_empty(p[10u64])
+        let c: ClickOutcome = apply_machine_quick_move(cat, rb, mut f, mut p, VSLOT_PLAYER_BASE + 11i32, mt_ctx(false))
+        assert c.changed && f.upgrade.item_hash == ma_hash("tertium_upgrade") && stack_is_empty(p[11u64])
+        // Negative: an apple is not a smeltable input, so it goes to the hotbar instead.
+        let d: ClickOutcome = apply_machine_quick_move(cat, rb, mut f, mut p, VSLOT_PLAYER_BASE + 12i32, mt_ctx(false))
+        assert d.changed && f.slots[0u64].item_hash == h_in && f.slots[2u64].item_hash != mc_hash("apple")
+        assert p[0u64].item_hash == mc_hash("apple") && p[0u64].count == 5u32 && stack_is_empty(p[12u64])
+
+        // Seed Reprocessor: iron seeds are a recipe input; an apple falls back to the hotbar.
+        let r = MaNode.new(pos_key(0i32, 1i32, 64i32, 0i32), BE_REPROCESSOR, 2u8)
+        let rp: [MaStack; 36] = [stack_empty(); 36]
+        rp[9u64] = stack_new(ma_hash("iron_seeds"), 2u32, 0u32)
+        rp[10u64] = stack_new(mc_hash("apple"), 1u32, 0u32)
+        let e: ClickOutcome = apply_machine_quick_move(cat, rb, mut r, mut rp, VSLOT_PLAYER_BASE + 9i32, mt_ctx(false))
+        assert e.changed && r.slots[0u64].item_hash == ma_hash("iron_seeds") && stack_is_empty(rp[9u64])
+        let g: ClickOutcome = apply_machine_quick_move(cat, rb, mut r, mut rp, VSLOT_PLAYER_BASE + 10i32, mt_ctx(false))
+        assert g.changed && stack_is_empty(r.slots[0u64]) == false && r.slots[0u64].item_hash == ma_hash("iron_seeds")
+        assert rp[0u64].item_hash == mc_hash("apple") && stack_is_empty(rp[10u64])
+
+        // Soulium Spawner: cow essence is a recipe input; an apple falls back to the hotbar.
+        let s = MaNode.new(pos_key(0i32, 2i32, 64i32, 0i32), BE_SPAWNER, 2u8)
+        let sp: [MaStack; 36] = [stack_empty(); 36]
+        sp[9u64] = stack_new(ma_hash("cow_essence"), 12u32, 0u32)
+        sp[10u64] = stack_new(mc_hash("apple"), 2u32, 0u32)
+        let h: ClickOutcome = apply_machine_quick_move(cat, rb, mut s, mut sp, VSLOT_PLAYER_BASE + 9i32, mt_ctx(false))
+        assert h.changed && s.slots[0u64].item_hash == ma_hash("cow_essence") && stack_is_empty(sp[9u64])
+        let i: ClickOutcome = apply_machine_quick_move(cat, rb, mut s, mut sp, VSLOT_PLAYER_BASE + 10i32, mt_ctx(false))
+        assert i.changed && s.slots[0u64].item_hash == ma_hash("cow_essence") && sp[0u64].item_hash == mc_hash("apple")
+        // Negative: a valid recipe input must not be routed into the fuel slot (slot 1).
+        assert stack_is_empty(s.slots[1u64])
+
+        // Soul Extractor: soul jar -> jar slot 2, arrow -> input slot 0, apple hotbar 8 -> main[9].
+        let se = MaNode.new(pos_key(0i32, 3i32, 64i32, 0i32), BE_SOUL_EXTRACTOR, 2u8)
+        let ep: [MaStack; 36] = [stack_empty(); 36]
+        ep[9u64] = stack_new(cat.h_soul_jar, 1u32, 0u32)
+        ep[10u64] = stack_new(mc_hash("arrow"), 3u32, 0u32)
+        ep[8u64] = stack_new(mc_hash("apple"), 1u32, 0u32)
+        let j: ClickOutcome = apply_machine_quick_move(cat, rb, mut se, mut ep, VSLOT_PLAYER_BASE + 9i32, mt_ctx(false))
+        assert j.changed && se.slots[2u64].item_hash == cat.h_soul_jar && stack_is_empty(ep[9u64])
+        let k: ClickOutcome = apply_machine_quick_move(cat, rb, mut se, mut ep, VSLOT_PLAYER_BASE + 10i32, mt_ctx(false))
+        assert k.changed && se.slots[0u64].item_hash == mc_hash("arrow") && stack_is_empty(ep[10u64])
+        let l: ClickOutcome = apply_machine_quick_move(cat, rb, mut se, mut ep, VSLOT_PLAYER_BASE + 8i32, mt_ctx(false))
+        assert l.changed && ep[9u64].item_hash == mc_hash("apple") && stack_is_empty(ep[8u64])
+
+        // Ore Infuser: iron essence -> input slot 0, coal -> real fuel slot 2, apple -> hotbar.
+        let o = MaNode.new(pos_key(0i32, 4i32, 64i32, 0i32), BE_ORE_INFUSER, 2u8)
+        let op: [MaStack; 36] = [stack_empty(); 36]
+        op[9u64] = stack_new(ma_hash("iron_essence"), 1u32, 0u32)
+        op[10u64] = stack_new(mc_hash("coal"), 2u32, 0u32)
+        op[11u64] = stack_new(mc_hash("apple"), 4u32, 0u32)
+        let m: ClickOutcome = apply_machine_quick_move(cat, rb, mut o, mut op, VSLOT_PLAYER_BASE + 9i32, mt_ctx(false))
+        assert m.changed && o.slots[0u64].item_hash == ma_hash("iron_essence") && stack_is_empty(op[9u64])
+        let n1: ClickOutcome = apply_machine_quick_move(cat, rb, mut o, mut op, VSLOT_PLAYER_BASE + 10i32, mt_ctx(true))
+        assert n1.changed && o.slots[2u64].item_hash == mc_hash("coal") && o.slots[2u64].count == 2u32 && stack_is_empty(op[10u64])
+        let n2: ClickOutcome = apply_machine_quick_move(cat, rb, mut o, mut op, VSLOT_PLAYER_BASE + 11i32, mt_ctx(false))
+        assert n2.changed && o.slots[0u64].item_hash == ma_hash("iron_essence") && o.slots[1u64].item_hash != mc_hash("apple")
+        assert op[0u64].item_hash == mc_hash("apple") && o.slots[3u64].item_hash != mc_hash("apple")
+
+        // Harvester: coal -> fuel slot 0; an apple falls back from main to the hotbar.
+        let hv = MaNode.new(pos_key(0i32, 5i32, 64i32, 0i32), BE_HARVESTER, 2u8)
+        let hp: [MaStack; 36] = [stack_empty(); 36]
+        hp[9u64] = stack_new(mc_hash("coal"), 2u32, 0u32)
+        hp[10u64] = stack_new(mc_hash("apple"), 1u32, 0u32)
+        let q: ClickOutcome = apply_machine_quick_move(cat, rb, mut hv, mut hp, VSLOT_PLAYER_BASE + 9i32, mt_ctx(true))
+        assert q.changed && hv.slots[0u64].item_hash == mc_hash("coal") && stack_is_empty(hp[9u64])
+        let t: ClickOutcome = apply_machine_quick_move(cat, rb, mut hv, mut hp, VSLOT_PLAYER_BASE + 10i32, mt_ctx(false))
+        assert t.changed && hp[0u64].item_hash == mc_hash("apple") && stack_is_empty(hp[10u64])
+    }
+}
+
+test "player inventory fallback keeps all 27 main slots eligible and aborts when full" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    provide { marrow.SimHost(sim) } {
+        // Hotbar -> main fills the last main slot (pinv[35]) when the other 26 are taken.
+        let f = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_FURNACE, 2u8)
+        let p: [MaStack; 36] = [stack_empty(); 36]
+        p[0u64] = stack_new(mc_hash("apple"), 1u32, 0u32)
+        let i: u64 = 9u64
+        while i < 35u64 {
+            p[i] = stack_new(mc_hash("stone"), 64u32, 0u32)
+            i += 1u64
+        }
+        let a: ClickOutcome = apply_machine_quick_move(cat, rb, mut f, mut p, VSLOT_PLAYER_BASE, mt_ctx(false))
+        assert a.changed && p[35u64].item_hash == mc_hash("apple") && stack_is_empty(p[0u64])
+        // Negative: with all 27 main slots occupied by other items, nothing moves and nothing is lost.
+        let p2: [MaStack; 36] = [stack_empty(); 36]
+        p2[0u64] = stack_new(mc_hash("apple"), 1u32, 0u32)
+        let j: u64 = 9u64
+        while j < 36u64 {
+            p2[j] = stack_new(mc_hash("dirt"), 64u32, 0u32)
+            j += 1u64
+        }
+        let b: ClickOutcome = apply_machine_quick_move(cat, rb, mut f, mut p2, VSLOT_PLAYER_BASE, mt_ctx(false))
+        assert !b.changed && p2[0u64].item_hash == mc_hash("apple") && p2[0u64].count == 1u32
+        // Negative: a full target does not move an upgrade out of the upgrade slot.
+        let p3: [MaStack; 36] = [stack_empty(); 36]
+        p3[9u64] = stack_new(ma_hash("inferium_upgrade"), 1u32, 0u32)
+        f.upgrade = stack_new(ma_hash("tertium_upgrade"), 1u32, 0u32)
+        let c: ClickOutcome = apply_machine_quick_move(cat, rb, mut f, mut p3, VSLOT_PLAYER_BASE + 9i32, mt_ctx(false))
+        assert !c.changed && p3[9u64].item_hash == ma_hash("inferium_upgrade") && f.upgrade.item_hash == ma_hash("tertium_upgrade")
+    }
+}
+
+test "machine base stats scale with upgrade tier and furnace uses the recipe cooking time" {
+    let cat: MaCatalog = MaCatalog.new()
+    let f: MaNode = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_FURNACE, 2u8)
+    // Upgrade-less machine: OPERATION_TIME 200, FUEL_USAGE 20, FUEL_CAPACITY 80000.
+    let plain = node_machine_stats(cat, f)
+    assert plain.ticks == 200i32 && plain.cost == 20i32 && plain.capacity == 80000i32
+    // Tertium upgrade (tier 3): 0.4x time, 6x usage, 4x capacity.
+    let f3: MaNode = f
+    f3.upgrade = stack_new(ma_hash("tertium_upgrade"), 1u32, 0u32)
+    assert node_upgrade_tier(cat, f3) == 3u8
+    let upgraded = node_machine_stats(cat, f3)
+    assert upgraded.ticks == 80i32 && upgraded.cost == 120i32 && upgraded.capacity == 320000i32
+    // Upstream `getOperationTime` substitutes the smelting recipe cooking time before scaling.
+    assert node_machine_op_time(BE_FURNACE, 0u8, 100i32) == 100i32
+    assert node_machine_op_time(BE_FURNACE, 3u8, 100i32) == 40i32
+    assert node_machine_op_time(BE_FURNACE, 0u8, 0i32) == 200i32
+    // Negative: an absent/negative cooking time keeps OPERATION_TIME, and only the furnace reads it.
+    assert node_machine_op_time(BE_FURNACE, 0u8, -50i32) == 200i32
+    assert node_machine_op_time(BE_REPROCESSOR, 0u8, 100i32) == 200i32
+    assert node_machine_op_time(BE_SOUL_EXTRACTOR, 1u8, 100i32) == 83i32
+    assert node_machine_op_time(BE_HARVESTER, 0u8, 0i32) == 100i32
+    assert node_upgrade_tier(cat, f) == 0u8
+}
+
+test "Soulium Spawner input slot is 512 and high-capacity slots scale for small-stack items" {
+    // Upstream `builder.addSlotLimit(INPUT_SLOT, 512)`; the fuel slot keeps the item limit.
+    assert node_slot_limit(BE_SPAWNER, 0u64, 64u32) == 512u32
+    assert node_slot_limit(BE_SPAWNER, 1u64, 64u32) == 64u32
+    // `CItemStacksHandler.getCapacity` scales limits above 64 by `maxStackSize / 64`.
+    assert node_slot_limit(BE_SPAWNER, 0u64, 1u32) == 8u32
+    assert node_slot_limit(BE_SPAWNER, 0u64, 16u32) == 128u32
+    assert node_slot_limit(BE_ENCHANTER, 0u64, 64u32) == 512u32
+    assert node_slot_limit(BE_ENCHANTER, 1u64, 16u32) == 128u32
+    // Negative: no scaling at or below 64, and the enchanter output stays single-item.
+    assert slot_limit_scaled(64u32, 1u32) == 64u32
+    assert slot_limit_scaled(512u32, 64u32) == 512u32
+    assert node_slot_limit(BE_ENCHANTER, 2u64, 64u32) == 1u32
+    assert node_slot_limit(BE_FURNACE, 0u64, 64u32) == 64u32
+
+    // A 600-item stack pushed in from UP fills the spawner input to exactly 512 and returns 88.
+    let cat: MaCatalog = MaCatalog.new()
+    let sp: MaNode = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_SPAWNER, 2u8)
+    let h_ess: u64 = ma_hash("cow_essence")
+    assert node_port_insert_item(cat, mut sp, 1u8, stack_new(h_ess, 600u32, 0u32), false, 64u32, false) == 512u32
+    assert sp.slots[0u64].count == 512u32
+    // Negative: the fuel slot is never filled by a non-fuel, and DOWN accepts nothing at all.
+    assert node_port_insert_item(cat, mut sp, 1u8, stack_new(h_ess, 10u32, 0u32), false, 64u32, false) == 0u32
+    assert node_port_insert_item(cat, mut sp, 0u8, stack_new(mc_hash("coal"), 8u32, 0u32), true, 64u32, false) == 0u32
+    assert node_port_insert_item(cat, mut sp, 2u8, stack_new(mc_hash("coal"), 8u32, 0u32), true, 64u32, false) == 8u32
+    assert sp.slots[1u64].count == 8u32
+}
+
+test "sided PortBus insert follows canInsertStackSided for the Ore Infuser and denies the Enchanter" {
+    let cat: MaCatalog = MaCatalog.new()
+    let h_ore: u64 = mc_hash("raw_iron")
+    let h_fuel: u64 = mc_hash("coal")
+    let oi: MaNode = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_ORE_INFUSER, 2u8)
+    // UP feeds only INPUT_SLOTS[1] (slot 1).
+    assert node_port_insert_item(cat, mut oi, 1u8, stack_new(h_ore, 4u32, 0u32), false, 64u32, false) == 4u32
+    assert oi.slots[1u64].count == 4u32 && stack_is_empty(oi.slots[0u64])
+    // Negative: UP never reaches the fuel slot (coal cannot join the raw_iron input).
+    assert node_port_insert_item(cat, mut oi, 1u8, stack_new(h_fuel, 4u32, 0u32), true, 64u32, false) == 0u32
+    assert stack_is_empty(oi.slots[2u64])
+    // Horizontal faces feed INPUT_SLOTS[0] (slot 0) and the fuel slot (slot 2), never slot 1.
+    assert node_port_insert_item(cat, mut oi, 3u8, stack_new(h_ore, 2u32, 0u32), false, 64u32, false) == 2u32
+    assert oi.slots[0u64].count == 2u32
+    assert node_port_insert_item(cat, mut oi, 3u8, stack_new(h_fuel, 5u32, 0u32), true, 64u32, false) == 5u32
+    assert oi.slots[2u64].count == 5u32
+    assert node_port_insert_item(cat, mut oi, 0u8, stack_new(h_ore, 3u32, 0u32), false, 64u32, false) == 0u32
+
+    // Soul Extractor: a soul jar enters the container slot from a horizontal face, not from UP.
+    let h_jar: u64 = ma_hash("soul_jar")
+    let se: MaNode = MaNode.new(pos_key(0i32, 1i32, 64i32, 0i32), BE_SOUL_EXTRACTOR, 2u8)
+    assert node_port_insert_item(cat, mut se, 2u8, stack_new(h_jar, 1u32, 0u32), false, 64u32, false) == 1u32
+    assert se.slots[2u64].item_hash == h_jar
+    assert node_port_insert_item(cat, mut se, 1u8, stack_new(h_jar, 1u32, 0u32), false, 64u32, false) == 0u32
+    // Negative: no item capability is registered for the Enchanter or Tinkering Table.
+    let en: MaNode = MaNode.new(pos_key(0i32, 2i32, 64i32, 0i32), BE_ENCHANTER, 2u8)
+    assert node_port_insert_item(cat, mut en, 1u8, stack_new(h_ore, 8u32, 0u32), false, 64u32, false) == 0u32
+    let tt: MaNode = MaNode.new(pos_key(0i32, 3i32, 64i32, 0i32), BE_TINKERING_TABLE, 2u8)
+    assert node_port_insert_item(cat, mut tt, 1u8, stack_new(h_ore, 8u32, 0u32), false, 64u32, false) == 0u32
+    assert !node_side_insert_allowed(cat, en, 1u8, 0u64, h_ore, false)
+    // Negative: an out-of-range face index never moves items.
+    assert node_port_insert_item(cat, mut oi, 6u8, stack_new(h_ore, 3u32, 0u32), false, 64u32, false) == 0u32
+    // Positive: the GUI rule still lets a player load the enchanter input slot.
+    assert node_can_insert_gui(cat, en, 0u64, h_ore, false)
+}
+
+test "extraction is not face-gated and only output slots leave a machine" {
+    let h_jar: u64 = ma_hash("soul_jar")
+    let h_ess: u64 = ma_hash("cow_essence")
+    let se: MaNode = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_SOUL_EXTRACTOR, 2u8)
+    se.slots[0u64] = stack_new(mc_hash("iron_ingot"), 3u32, 0u32)
+    se.slots[1u64] = stack_new(mc_hash("coal"), 4u32, 0u32)
+    se.slots[2u64] = stack_new(h_jar, 1u32, 0u32)
+    // Upstream `SidedInventoryWrapper.create(..., null)` leaves extraction ungated by direction.
+    assert node_port_extract_item(mut se, 0u8, h_jar, 0u32, 4u32, true) == 1u32
+    assert node_port_extract_item(mut se, 1u8, h_jar, 0u32, 4u32, true) == 1u32
+    assert node_port_extract_item(mut se, 4u8, h_jar, 0u32, 4u32, false) == 1u32
+    assert stack_is_empty(se.slots[2u64])
+    // Negative: input and fuel slots are not extractable, and an out-of-range face is rejected.
+    assert node_port_extract_item(mut se, 0u8, 0u64, 0u32, 64u32, false) == 0u32
+    assert node_port_extract_item(mut se, 7u8, 0u64, 0u32, 64u32, false) == 0u32
+    assert !node_side_extract_allowed(BE_FURNACE, 0u8, 0u64)
+    assert node_side_extract_allowed(BE_FURNACE, 2u8, 2u64)
+
+    // Harvester output slots 1..15 are extractable, the fuel slot is not.
+    let hv: MaNode = MaNode.new(pos_key(0i32, 1i32, 64i32, 0i32), BE_HARVESTER, 2u8)
+    hv.slots[0u64] = stack_new(mc_hash("coal"), 5u32, 0u32)
+    hv.slots[7u64] = stack_new(h_ess, 9u32, 0u32)
+    assert node_port_extract_item(mut hv, 0u8, 0u64, 0u32, 64u32, false) == 9u32
+    assert hv.slots[0u64].count == 5u32 && stack_is_empty(hv.slots[7u64])
+}
+
+test "harvester scan order mirrors offsets per facing exactly like findNextPosition" {
+    let p: PosKey = pos_key(0i32, 10i32, 64i32, 10i32)
+    // NORTH: center (10, 64, 8), z offset subtracted.
+    let si_n: i32 = -1i32
+    assert harvester_next_pos(p, 2u8, 1i32, mut si_n) == pos_key(0i32, 9i32, 64i32, 9i32)
+    assert harvester_next_pos(p, 2u8, 1i32, mut si_n) == pos_key(0i32, 10i32, 64i32, 9i32)
+    assert harvester_next_pos(p, 2u8, 1i32, mut si_n) == pos_key(0i32, 11i32, 64i32, 9i32)
+    assert harvester_next_pos(p, 2u8, 1i32, mut si_n) == pos_key(0i32, 9i32, 64i32, 8i32)
+    // SOUTH: center (10, 64, 12), x offset subtracted.
+    let si_s: i32 = -1i32
+    assert harvester_next_pos(p, 3u8, 1i32, mut si_s) == pos_key(0i32, 11i32, 64i32, 11i32)
+    assert harvester_next_pos(p, 3u8, 1i32, mut si_s) == pos_key(0i32, 10i32, 64i32, 11i32)
+    assert harvester_next_pos(p, 3u8, 1i32, mut si_s) == pos_key(0i32, 9i32, 64i32, 11i32)
+    // EAST: center (12, 64, 10), x offset applied to z and z offset to x.
+    let si_e: i32 = -1i32
+    assert harvester_next_pos(p, 5u8, 1i32, mut si_e) == pos_key(0i32, 11i32, 64i32, 9i32)
+    assert harvester_next_pos(p, 5u8, 1i32, mut si_e) == pos_key(0i32, 11i32, 64i32, 10i32)
+    assert harvester_next_pos(p, 5u8, 1i32, mut si_e) == pos_key(0i32, 11i32, 64i32, 11i32)
+    // WEST: center (8, 64, 10).
+    let si_w: i32 = -1i32
+    assert harvester_next_pos(p, 4u8, 1i32, mut si_w) == pos_key(0i32, 9i32, 64i32, 11i32)
+    assert harvester_next_pos(p, 4u8, 1i32, mut si_w) == pos_key(0i32, 9i32, 64i32, 10i32)
+    assert harvester_next_pos(p, 4u8, 1i32, mut si_w) == pos_key(0i32, 9i32, 64i32, 9i32)
+
+    // A full 3x3 cycle wraps back to the first position and never scans the machine's own column.
+    let si: i32 = -1i32
+    let first: PosKey = harvester_next_pos(p, 2u8, 1i32, mut si)
+    let k: u32 = 0u32
+    while k < 8u32 {
+        let q: PosKey = harvester_next_pos(p, 2u8, 1i32, mut si)
+        assert q.y == 64i32
+        assert q.x >= 9i32 && q.x <= 11i32 && q.z >= 7i32 && q.z <= 9i32
+        assert q.x != p.x || q.z != p.z
+        k += 1u32
+    }
+    let wrap: PosKey = harvester_next_pos(p, 2u8, 1i32, mut si)
+    assert wrap == first
+
+    // Awakened Supremium (tier 6) widens the square to 15x15 at distance 8: 225 unique cells.
+    let range: i32 = 1i32 + upgrade_added_range(6u8)
+    assert range == 7i32
+    let si2: i32 = -1i32
+    let first2: PosKey = harvester_next_pos(p, 2u8, range, mut si2)
+    assert first2 == pos_key(0i32, 3i32, 64i32, 9i32)
+    let n: u32 = 1u32
+    while n < 225u32 {
+        let _ = harvester_next_pos(p, 2u8, range, mut si2)
+        n += 1u32
+    }
+    assert harvester_next_pos(p, 2u8, range, mut si2) == first2
+    // Negative: range below the harvester minimum clamps to a 3x3 square.
+    let si3: i32 = -1i32
+    assert harvester_next_pos(p, 2u8, 0i32, mut si3) == pos_key(0i32, 9i32, 64i32, 9i32)
+}
+
+test "fuel burning fills the energy buffer only up to the tier capacity" {
+    let h_coal: u64 = mc_hash("coal")
+    let n: MaNode = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_FURNACE, 2u8)
+    n.slots[1u64] = stack_new(h_coal, 3u32, 0u32)
+    // Coal burns 1600 ticks * FUEL_TICK_MULTIPLIER(20) = 32000 FE, one item consumed.
+    assert node_step_fuel(mut n, machine_rates(BE_FURNACE, 0u8), 1600i32, stack_empty())
+    assert n.fuel_item_value == 32000i32 && n.fuel_left == 31960i32 && n.energy == 40i32
+    assert n.slots[1u64].count == 2u32
+    // Negative: a full buffer neither ignites nor burns fuel.
+    let full: MaNode = MaNode.new(pos_key(0i32, 1i32, 64i32, 0i32), BE_FURNACE, 2u8)
+    full.slots[1u64] = stack_new(h_coal, 3u32, 0u32)
+    full.energy = 80000i32
+    assert !node_step_fuel(mut full, machine_rates(BE_FURNACE, 0u8), 1600i32, stack_empty())
+    assert full.slots[1u64].count == 3u32 && full.fuel_left == 0i32
+    // Tier-3 capacity (320000) lets the buffer fill past the base capacity.
+    let big: MaNode = MaNode.new(pos_key(0i32, 2i32, 64i32, 0i32), BE_FURNACE, 2u8)
+    big.upgrade = stack_new(ma_hash("tertium_upgrade"), 1u32, 0u32)
+    big.energy = 319900i32
+    big.slots[1u64] = stack_new(h_coal, 1u32, 0u32)
+    // rate = fuel_usage(120) * 2 = 240, room = 100 -> step 100, buffer reaches exactly 320000.
+    assert node_step_fuel(mut big, machine_rates(BE_FURNACE, 3u8), 1600i32, stack_empty())
+    assert big.energy == 320000i32 && big.fuel_left == 31900i32
+    // Negative: a non-fuel item (0 burn ticks) is never consumed.
+    let bad: MaNode = MaNode.new(pos_key(0i32, 3i32, 64i32, 0i32), BE_FURNACE, 2u8)
+    bad.slots[1u64] = stack_new(mc_hash("iron_ingot"), 2u32, 0u32)
+    assert !node_step_fuel(mut bad, machine_rates(BE_FURNACE, 0u8), 0i32, stack_empty())
+    assert bad.slots[1u64].count == 2u32 && bad.energy == 0i32
+}
+
+test "powered tick spends freshly generated energy and stops without resetting a blocked job" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let raw = mc_hash("raw_iron")
+    let ingot = mc_hash("iron_ingot")
+    marrow.sim_add_cooking_recipe(sim, marrow.COOKING_SMELTING, raw, marrow.CookingMatch {
+        result: stack_to_handle(stack_new(ingot, 1u32, 0u32)), experience: 0.0f32, cooking_time: 2u32,
+    })
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let n = MaNode.new(pos_key(0i32, 1i32, 64i32, 1i32), BE_FURNACE, 2u8)
+        n.fuel_left = 40i32
+        n.fuel_item_value = 40i32
+        n.slots[0u64] = stack_new(raw, 1u32, 0u32)
+        sl[0u64].world.nodes.push(n)
+        tick_machine(mut sl[0u64], 0u64, mut ProcessingTick.new())
+        let running = sl[0u64].world.nodes[0u64]
+        assert running.active && running.progress == 1i32 && running.energy == 20i32
+        assert running.fuel_left == 0i32 && running.fuel_item_value == 0i32
+        sl[0u64].world.nodes[0u64].slots[2u64] = stack_new(ingot, 64u32, 0u32)
+        sl[0u64].dirty = false
+        tick_machine(mut sl[0u64], 0u64, mut ProcessingTick.new())
+        let paused = sl[0u64].world.nodes[0u64]
+        assert !paused.active && paused.progress == 1i32 && paused.energy == 20i32
+        assert sl[0u64].dirty && paused.slots[0u64] == n.slots[0u64]
+        sl[0u64].world.nodes[0u64].slots[2u64] = stack_empty()
+        tick_machine(mut sl[0u64], 0u64, mut ProcessingTick.new())
+        let finished = sl[0u64].world.nodes[0u64]
+        assert finished.active && finished.progress == 0i32 && finished.energy == 0i32
+        assert stack_is_empty(finished.slots[0u64]) && finished.slots[2u64] == stack_new(ingot, 1u32, 0u32)
+    }
+}
+
+test "harvester scans after the boundary and a starved extractor keeps only valid progress" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let h = MaNode.new(pos_key(0i32, 5i32, 64i32, 5i32), BE_HARVESTER, 2u8)
+        h.energy = 40i32
+        h.progress = 100i32
+        sl[0u64].world.nodes.push(h)
+        tick_machine(mut sl[0u64], 0u64, mut ProcessingTick.new())
+        let ready = sl[0u64].world.nodes[0u64]
+        assert ready.scan_index == -1i32 && ready.progress == 101i32 && ready.active
+        tick_machine(mut sl[0u64], 0u64, mut ProcessingTick.new())
+        let scanned = sl[0u64].world.nodes[0u64]
+        assert scanned.scan_index == 0i32 && scanned.progress == 1i32 && scanned.energy == 40i32
+        let n = MaNode.new(pos_key(0i32, 7i32, 64i32, 7i32), BE_SOUL_EXTRACTOR, 2u8)
+        n.progress = 47i32
+        n.slots[0u64] = stack_new(mc_hash("armadillo_scute"), 1u32, 0u32)
+        n.slots[2u64] = stack_new(sl[0u64].cat.h_soul_jar, 1u32, 0u32)
+        sl[0u64].world.nodes.push(n)
+        tick_machine(mut sl[0u64], 1u64, mut ProcessingTick.new())
+        assert sl[0u64].world.nodes[1u64].progress == 47i32
+        sl[0u64].world.nodes[1u64].slots[2u64] = stack_empty()
+        tick_machine(mut sl[0u64], 1u64, mut ProcessingTick.new())
+        assert sl[0u64].world.nodes[1u64].progress == 0i32
+    }
+}
+
+test "shift-click merges matching components before empty slots and does not spill a full recipe into fuel" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let rb = build_recipe_book(cat.crops.view_of())
+    provide { marrow.SimHost(sim) } {
+        let pos = pos_key(0i32, 1i32, 64i32, 1i32)
+        let machine = MaNode.new(pos, BE_ORE_INFUSER, 2u8)
+        let stone = mc_hash("stone")
+        let inv: [MaStack; 36] = [stack_empty(); 36]
+        inv[0u64] = stack_new(stone, 3u32, 7u32)
+        machine.slots[1u64] = stack_new(stone, 63u32, 7u32)
+        let moved = apply_machine_quick_move(cat, rb, mut machine, mut inv, VSLOT_PLAYER_BASE, mt_ctx(true))
+        assert moved.changed && stack_is_empty(inv[0u64])
+        assert machine.slots[0u64] == stack_new(stone, 2u32, 7u32)
+        assert machine.slots[1u64] == stack_new(stone, 64u32, 7u32)
+        inv[0u64] = stack_new(stone, 1u32, 9u32)
+        let blocked = apply_machine_quick_move(cat, rb, mut machine, mut inv, VSLOT_PLAYER_BASE, mt_ctx(true))
+        assert !blocked.changed && stack_is_empty(machine.slots[2u64])
+        assert inv[0u64] == stack_new(stone, 1u32, 9u32)
+        inv[0u64] = stack_new(mc_hash("apple"), 3u32, 7u32)
+        inv[35u64] = stack_new(mc_hash("apple"), 63u32, 7u32)
+        let fallback = apply_machine_quick_move(cat, rb, mut machine, mut inv, VSLOT_PLAYER_BASE, mt_ctx(false))
+        assert fallback.changed && stack_is_empty(inv[0u64])
+        assert inv[9u64] == stack_new(mc_hash("apple"), 2u32, 7u32)
+        assert inv[35u64] == stack_new(mc_hash("apple"), 64u32, 7u32)
+    }
+}
+
+test "PortBus sided item and energy I/O plus fuel burning and lava bucket remainder" {
+    let cat: MaCatalog = MaCatalog.new()
+    let n: MaNode = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_REPROCESSOR, 2u8)
+    let h_seed: u64 = ma_hash("iron_seeds")
+    let h_lava: u64 = mc_hash("lava_bucket")
+    let h_bucket: u64 = mc_hash("bucket")
+    // UP inserts input, side inserts fuel, DOWN rejects insert.
+    assert node_port_insert_item(cat, mut n, 1u8, stack_new(h_seed, 10u32, 0u32), false, 64u32, false) == 10u32
+    assert node_port_insert_item(cat, mut n, 0u8, stack_new(h_seed, 5u32, 0u32), false, 64u32, false) == 0u32
+    assert node_port_insert_item(cat, mut n, 2u8, stack_new(h_lava, 1u32, 0u32), true, 1u32, false) == 1u32
+    assert node_step_fuel(mut n, machine_rates(BE_REPROCESSOR, 0u8), 20000i32, stack_new(h_bucket, 1u32, 0u32))
+    assert n.slots[1u64].item_hash == h_bucket && n.slots[1u64].count == 1u32
+    assert n.energy == 40i32 && n.fuel_left == 399960i32
+    // Energy insert respects capacity and simulate flag.
+    assert node_insert_energy(cat, mut n, 100000i64, true) == 79960i64
+    assert n.energy == 40i32
+    assert node_insert_energy(cat, mut n, 100000i64, false) == 79960i64
+    assert n.energy == 80000i32
+    // Output extraction only pulls slot 2, never slot 0.
+    assert node_port_extract_item(mut n, 0u8, 0u64, 0u32, 64u32, false) == 0u32
+    n.slots[2u64] = stack_new(ma_hash("iron_essence"), 8u32, 0u32)
+    assert node_port_extract_item(mut n, 0u8, 0u64, 0u32, 5u32, false) == 5u32
+    assert n.slots[2u64].count == 3u32
+    assert node_comparator_level(cat, n) == 2u8
+}
+
+test "harvester scan covers exact 3x3 square in front of facing" {
+    let si: i32 = -1i32
+    let p: PosKey = pos_key(0i32, 10i32, 64i32, 10i32)
+    let first: PosKey = harvester_next_pos(p, 2u8, 1i32, mut si) // north -> center (10, 64, 8)
+    assert first == pos_key(0i32, 9i32, 64i32, 9i32)
+    let k: i32 = 1i32
+    while k < 9i32 {
+        let next = harvester_next_pos(p, 2u8, 1i32, mut si)
+        assert next == pos_key(0i32, 9i32 + k % 3i32, 64i32, 9i32 - k / 3i32)
+        k += 1i32
+    }
+    let wrap: PosKey = harvester_next_pos(p, 2u8, 1i32, mut si)
+    assert wrap == first
+}
+
+priv fn take_save_notification(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> bool {
+    std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut host: marrow.SimState| -> bool {
+        let notified = host.save_dirty
+        host.save_dirty = false
+        notified
+    })
+}
+
+test "machines notify the host once per save tick without skipping any work" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let _ = take_save_notification(sim)
+        let idle = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_FURNACE, 2u8)
+        sl[0u64].world.nodes.push(idle)
+        let burner = MaNode.new(pos_key(0i32, 1i32, 64i32, 0i32), BE_FURNACE, 2u8)
+        burner.fuel_left = 200i32
+        sl[0u64].world.nodes.push(burner)
+        burner.pos.x = 2i32
+        sl[0u64].world.nodes.push(burner)
+        sl[0u64].server_tick = 19u64
+        tick_machine(mut sl[0u64], 1u64, mut ProcessingTick.new())
+        assert sl[0u64].dirty
+        assert !take_save_notification(sim)
+        sl[0u64].server_tick = 20u64
+        let batch = ProcessingTick.new()
+        tick_machine(mut sl[0u64], 0u64, mut batch)
+        assert !take_save_notification(sim)
+        tick_machine(mut sl[0u64], 1u64, mut batch)
+        assert take_save_notification(sim)
+        tick_machine(mut sl[0u64], 2u64, mut batch)
+        assert sl[0u64].world.nodes[1u64].energy == 80i32
+        assert sl[0u64].world.nodes[2u64].energy == 40i32
+        assert !take_save_notification(sim)
+        sl[0u64].server_tick = 40u64
+        tick_machine(mut sl[0u64], 2u64, mut ProcessingTick.new())
+        assert take_save_notification(sim)
+    }
+}
+
+test "a machine tick respects dimension, signed chunk boundaries and next-tick unloads" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, -1i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let positions = [pos_key(0i32, -1i32, 64i32, 0i32), pos_key(0i32, -16i32, 65i32, 15i32),
+            pos_key(1i32, -1i32, 64i32, 0i32), pos_key(0i32, 0i32, 64i32, 0i32), pos_key(0i32, -1i32, 64i32, 16i32)]
+        let i = 0u64
+        while i < positions.len() {
+            let node = MaNode.new(positions[i], BE_FURNACE, 2u8)
+            node.fuel_left = 120i32
+            sl[0u64].world.nodes.push(node)
+            i += 1u64
+        }
+        tick_loaded_nodes(mut sl[0u64])
+        assert sl[0u64].world.nodes[0u64].energy == 40i32
+        assert sl[0u64].world.nodes[1u64].energy == 40i32
+        assert sl[0u64].world.nodes[2u64].energy == 0i32
+        assert sl[0u64].world.nodes[3u64].energy == 0i32
+        assert sl[0u64].world.nodes[4u64].energy == 0i32
+        marrow.sim_set_chunk_loaded(sim, 0i32, -1i32, 0i32, false)
+        marrow.sim_set_chunk_loaded(sim, 1i32, -1i32, 0i32, true)
+        tick_loaded_nodes(mut sl[0u64])
+        assert sl[0u64].world.nodes[0u64].energy == 40i32
+        assert sl[0u64].world.nodes[1u64].energy == 40i32
+        assert sl[0u64].world.nodes[2u64].energy == 40i32
+    }
+}
+
+priv layer NoFuelQuery: marrow.WorldRead needs { marrow.WorldRead } {
+    fn item_fuel_info(_dim: i32, _item_hash: u64, _meta_id: u32) -> Option<marrow.FuelInfo> {
+        assert false
+        .None
+    }
+    ..
+}
+
+test "full buffers clamp after a downgrade without asking the host to burn fuel" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let coal = mc_hash("coal")
+    marrow.sim_set_item_fuel(sim, coal, marrow.FuelInfo {
+        burn_ticks: 1600i32, speed_mult: 1.0f32, remainder_hash: 0u64, remainder_meta_id: 0u32,
+    })
+    let rates = machine_rates(BE_FURNACE, 0u8)
+    let node = MaNode.new(pos_key(0i32, 2i32, 64i32, 1i32), BE_FURNACE, 2u8)
+    node.slots[rates.fuel_slot] = stack_new(coal, 2u32, 0u32)
+    node.energy = rates.capacity + 40i32
+    provide { marrow.SimHost(sim) } {
+        provide { NoFuelQuery } {
+            assert refuel_machine(mut node, rates)
+            assert node.energy == rates.capacity
+            assert !refuel_machine(mut node, rates)
+            assert node.slots[rates.fuel_slot].count == 2u32 && node.fuel_left == 0i32
+        }
+        node.energy -= 1i32
+        assert refuel_machine(mut node, rates)
+        assert node.slots[rates.fuel_slot].count == 1u32
+        assert node.energy == rates.capacity && node.fuel_left == 31999i32
+        assert node.fuel_item_value == 32000i32
+    }
+}
+
+test "world lookup follows replacements, swap removal and reload across dimensions" {
+    let world = MaWorld.new()
+    let a = pos_key(-1i32, -31i32, 64i32, 25i32)
+    let b = pos_key(0i32, -31i32, 64i32, 25i32)
+    let c = pos_key(0i32, -31i32, 65i32, 25i32)
+    assert world_upsert_node(mut world, a, BE_FURNACE, 3u8) == 0u64
+    assert world_upsert_node(mut world, b, BE_FURNACE, 2u8) == 1u64
+    assert world_upsert_node(mut world, c, BE_HARVESTER, 2u8) == 2u64
+    assert world_upsert_node(mut world, b, BE_REPROCESSOR, 4u8) == 1u64
+    assert world.nodes.len() == 3u64
+    let .Some(removed) = world_remove_node(mut world, b) else { assert false; return }
+    assert removed.kind == BE_REPROCESSOR
+    assert world_find_node(world, b).is_none()
+    assert world_find_node(world, c) == .Some(1u64)
+    let bytes = world_encode(world)
+    let .Some(restored) = world_decode(bytes.view_of()) else { assert false; return }
+    assert world_find_node(restored, a) == .Some(0u64)
+    assert world_find_node(restored, c) == .Some(1u64)
+    assert world_remove_node(mut restored, a).is_some()
+    assert world_find_node(restored, c) == .Some(0u64)
+    assert world_upsert_node(mut restored, a, BE_FURNACE, 5u8) == 1u64
+    MaWorld.clear(mut restored)
+    assert world_find_node(restored, a).is_none()
+    assert world_find_node(restored, c).is_none()
+    assert world_upsert_node(mut restored, b, BE_FURNACE, 2u8) == 0u64
+    assert world_find_node(restored, b) == .Some(0u64)
+}
+
+test "identical fuel can resolve differently for two machines in the same tick" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let lava = mc_hash("lava_bucket")
+    let bucket = mc_hash("bucket")
+    marrow.sim_set_item_fuel(sim, lava, marrow.FuelInfo {
+        burn_ticks: 20000i32, speed_mult: 1.0f32, remainder_hash: bucket, remainder_meta_id: 12u32,
+    })
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let i = 0u64
+        while i < 3u64 {
+            let idx = world_upsert_node(mut sl[0u64].world, pos_key(0i32, i.to_i32(), 64i32, 0i32), BE_FURNACE, 2u8)
+            sl[0u64].world.nodes[idx].slots[1u64] = stack_new(lava, if i == 2u64 { 2u32 } else { 1u32 }, 0u32)
+            i += 1u64
+        }
+        let batch = ProcessingTick.new()
+        tick_machine(mut sl[0u64], 0u64, mut batch)
+        let first = sl[0u64].world.nodes[0u64]
+        assert first.energy == 40i32 && first.fuel_left == 399960i32
+        assert first.slots[1u64] == stack_new(bucket, 1u32, 12u32)
+        // The host can resolve COOKING_FUEL through a context-dependent number provider.
+        marrow.sim_set_item_fuel(sim, lava, marrow.FuelInfo {
+            burn_ticks: 800i32, speed_mult: 1.0f32, remainder_hash: bucket, remainder_meta_id: 13u32,
+        })
+        tick_machine(mut sl[0u64], 1u64, mut batch)
+        tick_machine(mut sl[0u64], 2u64, mut batch)
+        let second = sl[0u64].world.nodes[1u64]
+        assert second.energy == 40i32 && second.fuel_left == 15960i32
+        assert second.slots[1u64] == stack_new(bucket, 1u32, 13u32)
+        assert sl[0u64].world.nodes[2u64].slots[1u64] == stack_new(lava, 2u32, 0u32)
+        assert sl[0u64].world.nodes[2u64].energy == 0i32
+    }
+}

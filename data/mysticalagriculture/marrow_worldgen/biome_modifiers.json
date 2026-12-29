@@ -1,0 +1,37 @@
+{
+  "add_features": [
+    {
+      "biomes": [
+        "#minecraft:is_overworld"
+      ],
+      "step": "underground_ores",
+      "features": [
+        "mysticalagriculture:inferium_ore"
+      ],
+      "config_key": "mysticalagriculture.ma.generateInferiumOre",
+      "config_default": true
+    },
+    {
+      "biomes": [
+        "#minecraft:is_overworld"
+      ],
+      "step": "underground_ores",
+      "features": [
+        "mysticalagriculture:prosperity_ore"
+      ],
+      "config_key": "mysticalagriculture.ma.generateProsperityOre",
+      "config_default": true
+    },
+    {
+      "biomes": [
+        "#minecraft:is_nether"
+      ],
+      "step": "raw_generation",
+      "features": [
+        "mysticalagriculture:soulstone"
+      ],
+      "config_key": "mysticalagriculture.ma.generateSoulstone",
+      "config_default": true
+    }
+  ]
+}

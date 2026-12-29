@@ -1,0 +1,255 @@
+namespace mysticalagriculture
+
+// Unit tests for BLK-04/23/24, ITM-06/10 crop growth, fertilizer, farmland and watering
+// rules compared against pinned upstream c1597f2 (`CropTier`, `Crop`, `MysticalCropBlock`,
+// `InfusedFarmlandBlock`, `FertilizedEssenceItem`, `MysticalFertilizerItem`, cucumber
+// `BaseWateringCanItem`).
+
+test "effective farmland is exact tier or always-effective awakened supremium" {
+    assert crop_effective_farmland(1u8, 1u8)
+    assert crop_effective_farmland(2u8, 2u8)
+    assert crop_effective_farmland(5u8, 5u8)
+    // Awakened Supremium farmland (tier 6) is tagged always_effective_farmland.
+    assert crop_effective_farmland(1u8, 6u8)
+    assert crop_effective_farmland(5u8, 6u8)
+    // Higher or lower tiers are not effective, and vanilla farmland is never effective.
+    assert !crop_effective_farmland(1u8, 2u8)
+    assert !crop_effective_farmland(2u8, 1u8)
+    assert !crop_effective_farmland(3u8, 5u8)
+    assert !crop_effective_farmland(1u8, 0u8)
+    assert !crop_effective_farmland(6u8, 5u8)
+}
+
+test "requiresEffectiveFarmland exempts inferium and gates other crops" {
+    // Config off: any soil/air allows growth.
+    assert crop_farmland_allows("inferium", 1u8, 0u8, false)
+    assert crop_farmland_allows("diamond", 5u8, 0u8, false)
+    // Config on: inferium ignores the effective farmland requirement.
+    assert crop_farmland_allows("inferium", 1u8, 0u8, true)
+    assert crop_farmland_allows("inferium", 1u8, 1u8, true)
+    // Resource crops need their exact tier (or awakened) farmland.
+    assert crop_farmland_allows("diamond", 5u8, 5u8, true)
+    assert crop_farmland_allows("diamond", 5u8, 6u8, true)
+    assert !crop_farmland_allows("diamond", 5u8, 4u8, true)
+    assert !crop_farmland_allows("iron", 3u8, 0u8, true)
+    assert !crop_farmland_allows("iron", 3u8, 2u8, true)
+}
+
+test "soil growth contribution maps moisture (-1 absent, 0 dry, >0 moist)" {
+    assert crop_soil_value(-1i32) == 0u8
+    assert crop_soil_value(-5i32) == 0u8
+    assert crop_soil_value(0i32) == 1u8
+    assert crop_soil_value(1i32) == 3u8
+    assert crop_soil_value(7i32) == 3u8
+}
+
+test "vanilla crop growth denominators with neighbor soil and same-crop halving" {
+    // No farmland anywhere: speed 1.0 -> nextInt(26).
+    assert crop_growth_denom(0u8, 0u32, false, false, false) == 26u32
+    // Isolated moist farmland: speed 4.0 -> nextInt(7).
+    assert crop_growth_denom(3u8, 0u32, false, false, false) == 7u32
+    // Isolated dry farmland: speed 2.0 -> nextInt(13).
+    assert crop_growth_denom(1u8, 0u32, false, false, false) == 13u32
+    // All 8 neighbors moist: speed 10.0 -> nextInt(3).
+    assert crop_growth_denom(3u8, 24u32, false, false, false) == 3u32
+    // Dry center with 4 moist neighbors (12): speed 5.0 -> nextInt(6).
+    assert crop_growth_denom(1u8, 12u32, false, false, false) == 6u32
+    // Same crop on both axes halves speed: 4.0 -> 2.0 -> nextInt(13).
+    assert crop_growth_denom(3u8, 0u32, true, true, false) == 13u32
+    // Same crop on one axis alone does not halve.
+    assert crop_growth_denom(3u8, 0u32, true, false, false) == 7u32
+    assert crop_growth_denom(3u8, 0u32, false, true, false) == 7u32
+    // A diagonal same-crop neighbor halves speed even without axis matches.
+    assert crop_growth_denom(3u8, 0u32, false, false, true) == 13u32
+    // Same-crop halving also applies with no farmland (speed 1.0 -> 0.5 -> nextInt(51)).
+    assert crop_growth_denom(0u8, 0u32, true, true, false) == 51u32
+    // Halved full-neighbor case: 10.0 -> 5.0 -> nextInt(6).
+    assert crop_growth_denom(3u8, 24u32, false, false, true) == 6u32
+}
+
+test "watering can half-width and single area-level chance roll" {
+    assert watering_half(3u8) == 1i32
+    assert watering_half(5u8) == 2i32
+    assert watering_half(7u8) == 3i32
+    assert watering_half(9u8) == 4i32
+    assert watering_half(11u8) == 5i32
+    assert watering_half(13u8) == 6i32
+    // Degenerate ranges clamp to a 1x1 footprint.
+    assert watering_half(1u8) == 0i32
+    assert watering_half(0u8) == 0i32
+
+    // 25% can: rolls 0..2499 tick, 2500..9999 do not.
+    assert watering_should_tick(0u32, 25u8)
+    assert watering_should_tick(2499u32, 25u8)
+    assert !watering_should_tick(2500u32, 25u8)
+    assert !watering_should_tick(9999u32, 25u8)
+    // 50% can boundary.
+    assert watering_should_tick(4999u32, 50u8)
+    assert !watering_should_tick(5000u32, 50u8)
+    // 0% never ticks; 100% always ticks.
+    assert !watering_should_tick(0u32, 0u8)
+    assert watering_should_tick(9999u32, 100u8)
+}
+
+test "crop drop math for inferium and resource crops" {
+    let cfg: MaConfig = MaConfig.default()
+    // Inferium on Supremium (tier 5) farmland drops 3 essence, 0 fertilized essence.
+    let (e5, s5, f5) = roll_crop_drops(true, 1u8, 5u8, cfg, 9999u32, 9999u32, 0u32)
+    assert e5 == 3u32 && s5 == 1u32 && f5 == 0u32
+    // Inferium on Awakened Supremium (tier 6) drops 3 or 4 essence.
+    let (e6a, _, _) = roll_crop_drops(true, 1u8, 6u8, cfg, 1000u32, 9999u32, 0u32)
+    let (e6b, _, _) = roll_crop_drops(true, 1u8, 6u8, cfg, 8000u32, 9999u32, 0u32)
+    assert e6a == 4u32 && e6b == 3u32
+    // Resource crop on effective farmland: 20% secondary essence + seed, 10% fertilized.
+    let (re, rs, rf) = roll_crop_drops(false, 3u8, 3u8, cfg, 1500u32, 1500u32, 500u32)
+    assert re == 2u32 && rs == 2u32 && rf == 1u32
+    // Plain vanilla farmland: 0% secondary.
+    let (ve, vs, vf) = roll_crop_drops(false, 3u8, 0u8, cfg, 0u32, 0u32, 9999u32)
+    assert ve == 1u32 && vs == 1u32 && vf == 0u32
+}
+
+test "growth uses the current soil state of each neighbor, including mixed rows" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 801u32, "minecraft:farmland[moisture=7]", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, 802u32, "minecraft:farmland[moisture=0]", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, 803u32, "mysticalagriculture:diamond_crop[age=0]", false, 0u32, 0.5f32, [])
+    provide { marrow.SimHost(sim) } {
+        let pos = pos_key(0i32, 2i32, 64i32, 2i32)
+        let crop = ma_hash("diamond_crop")
+        let i = 0i32
+        while i < 9i32 {
+            marrow.WorldWrite.set_block(0i32, 1i32 + i % 3i32, 63i32, 1i32 + i / 3i32, 801u32)
+            i += 1i32
+        }
+        assert growth_denominator_at(pos, crop) == 3u32
+        marrow.WorldWrite.set_block(0i32, 2i32, 63i32, 2i32, 802u32)
+        assert growth_denominator_at(pos, crop) == 4u32
+        marrow.WorldWrite.set_block(0i32, 1i32, 63i32, 1i32, 803u32)
+        assert growth_denominator_at(pos, crop) == 7u32
+        marrow.WorldWrite.set_block(0i32, 1i32, 63i32, 1i32, 802u32)
+        assert growth_denominator_at(pos, crop) == 4u32
+    }
+}
+
+// Keep the two read paths independent: a complete snapshot needs no cell
+// queries, and a partial snapshot is never mixed with scalar results.
+priv layer SoilSnapshotOnly: marrow.WorldRead needs { marrow.WorldRead } {
+    fn get_block(_dim: i32, _x: i32, _y: i32, _z: i32) -> u32 {
+        assert false
+        0u32
+    }
+    ..
+}
+
+priv layer TruncatedSoilSnapshot: marrow.WorldRead needs { marrow.WorldRead } {
+    fn get_blocks(_dim: i32, _x: i32, _y: i32, _z: i32, _sx: u32, _sy: u32, _sz: u32, mut out: [u32]) -> u32 {
+        out[0u64] = 802u32
+        1u32
+    }
+    ..
+}
+
+test "soil reads one complete 3x3 footprint and retries incomplete replies at the original positions" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, -1i32, -1i32, 0i32, true)
+    marrow.sim_set_chunk_loaded(sim, -1i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 801u32, "minecraft:farmland[moisture=7]", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, 802u32, "mysticalagriculture:diamond_crop[age=2]", false, 0u32, 0.5f32, [])
+    provide { marrow.SimHost(sim) } {
+        let pos = pos_key(-1i32, 0i32, 64i32, 3i32)
+        let crop = ma_hash("diamond_crop")
+        marrow.WorldWrite.set_block(-1i32, 0i32, 63i32, 3i32, 801u32)
+        marrow.WorldWrite.set_block(-1i32, -1i32, 63i32, 3i32, 802u32)
+        provide { TruncatedSoilSnapshot } {
+            assert growth_denominator_at(pos, crop) == 7u32
+        }
+        provide { SoilSnapshotOnly } {
+            assert growth_denominator_at(pos, crop) == 7u32
+        }
+        marrow.WorldWrite.set_block(-1i32, 0i32, 63i32, 4i32, 802u32)
+        provide { SoilSnapshotOnly } {
+            assert growth_denominator_at(pos, crop) == 13u32
+        }
+    }
+}
+
+priv layer NoStateNameQuery: marrow.WorldRead needs { marrow.WorldRead } {
+    fn block_state_name(_state: u32, mut _out: [u8]) -> i64 {
+        assert false
+        -1i64
+    }
+    ..
+}
+
+test "a scan shares known state names, retries unknown states and handles collisions" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let ids = block_identities()
+    provide { marrow.SimHost(sim) } {
+        assert scan_block_hash(mut ids, 901u32) == 0u64
+        marrow.sim_register_block_state(sim, 901u32, "minecraft:farmland[moisture=1]", false, 0u32, 0.5f32, [])
+        marrow.sim_register_block_state(sim, 917u32, "minecraft:stone", false, 0u32, 1.5f32, [])
+        assert scan_block_hash(mut ids, 901u32) == mc_hash("farmland")
+        provide { NoStateNameQuery } {
+            assert scan_block_hash(mut ids, 901u32) == mc_hash("farmland")
+        }
+        assert scan_block_hash(mut ids, 917u32) == mc_hash("stone")
+        assert scan_block_hash(mut ids, 901u32) == mc_hash("farmland")
+    }
+}
+
+priv layer MissingWaterFacts: marrow.WorldRead needs { marrow.WorldRead } {
+    fn block_facts(states: [u32], mut out: [marrow.BlockFacts]) -> u32 {
+        if states.len() > 1u64 { return 0u32 }
+        if states.len() == 1u64 && !out.is_empty() {
+            out[0u64].flags = if states[0u64] == 903u32 { marrow.BLOCK_FLUID_WATER } else { 0u32 }
+            return 1u32
+        }
+        0u32
+    }
+    ..
+}
+
+test "farmland checks the exact water footprint and recovers incomplete host reads" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, -1i32, -1i32, 0i32, true)
+    marrow.sim_set_chunk_loaded(sim, -1i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 903u32, "minecraft:oak_slab[waterlogged=true]", false, marrow.BLOCK_FLUID_WATER, 1.0f32, [])
+    marrow.sim_register_block_state(sim, 904u32, "minecraft:stone", true, 0u32, 1.0f32, [])
+    provide { marrow.SimHost(sim) } {
+        let center = pos_key(-1i32, 0i32, 64i32, 6i32)
+        marrow.WorldWrite.set_block(-1i32, 5i32, 64i32, 6i32, 903u32)
+        marrow.WorldWrite.set_block(-1i32, 0i32, 63i32, 6i32, 903u32)
+        marrow.WorldWrite.set_block(-1i32, 0i32, 66i32, 6i32, 903u32)
+        assert !farmland_near_water(center)
+        assert !state_is_water(903u32, true)
+        marrow.WorldWrite.set_block(-1i32, -4i32, 64i32, 2i32, 904u32)
+        marrow.WorldWrite.set_block(-1i32, 4i32, 65i32, 10i32, 903u32)
+        assert farmland_near_water(center)
+        provide { TruncatedSoilSnapshot } { assert farmland_near_water(center) }
+        provide { MissingWaterFacts } { assert farmland_near_water(center) }
+        provide { SoilSnapshotOnly } { assert farmland_near_water(center) }
+        marrow.WorldWrite.set_block(-1i32, 4i32, 65i32, 10i32, 0u32)
+        assert !farmland_near_water(center)
+        marrow.WorldWrite.set_block(-1i32, -4i32, 64i32, 2i32, 903u32)
+        assert farmland_near_water(center)
+        // Moving one waterlogged block through the full footprint exercises
+        // every row, both heights and the negative-X chunk boundary.
+        marrow.WorldWrite.set_block(-1i32, -4i32, 64i32, 2i32, 0u32)
+        let i = 0i32
+        while i < 162i32 {
+            let x = i % 9i32 - 4i32
+            let y = 64i32 + i / 81i32
+            let z = 2i32 + i / 9i32 % 9i32
+            marrow.WorldWrite.set_block(-1i32, x, y, z, 903u32)
+            assert farmland_near_water(center)
+            marrow.WorldWrite.set_block(-1i32, x, y, z, 0u32)
+            i += 1i32
+        }
+        assert !farmland_near_water(center)
+    }
+}

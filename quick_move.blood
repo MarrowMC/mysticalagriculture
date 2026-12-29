@@ -1,0 +1,41 @@
+namespace mysticalagriculture
+
+/// Upstream container quick-move routing for one of the six FE-powered machines when the
+/// source is a player inventory slot (`VSLOT_PLAYER_BASE..VSLOT_PLAYER_BASE + 36`).
+pub fn apply_machine_quick_move(
+    cat: MaCatalog,
+    rb: MaRecipeBook,
+    mut n: MaNode,
+    mut pinv: [MaStack; 36],
+    vslot: i32,
+    ctx: ClickContext,
+) -> ClickOutcome needs { marrow.WorldRead, marrow.Data } {
+    let .Some(pi) = player_slot_index(vslot) else { return unchanged_click() }
+    let cur: MaStack = pinv[pi]
+    if stack_is_empty(cur) { return unchanged_click() }
+    if !be_is_powered(n.kind) { return unchanged_click() }
+    if cat_upgrade_tier(cat, cur.item_hash) > 0u8 {
+        return move_one_upgrade(mut n, mut pinv[pi])
+    }
+
+    // Commit to one destination. A full input never spills into the fuel
+    // slot or player inventory, even when the item could also be burned.
+    let limit = stack_limit_or_default(cat, cur.item_hash, ctx.src_max)
+    let fuel = machine_fuel_slot(n.kind)
+    let left = if n.kind == BE_SOUL_EXTRACTOR && cur.item_hash == cat.h_soul_jar {
+        insert_stacks(mut n.slots[2u64..3u64], cur, node_slot_limit(n.kind, 2u64, limit))
+    } else if machine_quick_input_valid(cat, rb, n.kind, n.pos.dim, cur) {
+        // The ore infuser has two equivalent inputs. Other machines have one.
+        let end = if n.kind == BE_ORE_INFUSER { 2u64 } else { 1u64 }
+        insert_stacks(mut n.slots[0u64..end], cur, node_slot_limit(n.kind, 0u64, limit))
+    } else if ctx.src_is_fuel {
+        insert_stacks(mut n.slots[fuel..fuel + 1u64], cur, node_slot_limit(n.kind, fuel, limit))
+    } else if pi >= 9u64 {
+        insert_stacks(mut pinv[0u64..9u64], cur, limit)
+    } else {
+        insert_stacks(mut pinv[9u64..36u64], cur, limit)
+    }
+    if left == cur { return unchanged_click() }
+    pinv[pi] = left
+    completed_move()
+}
