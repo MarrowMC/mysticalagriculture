@@ -380,25 +380,38 @@ pub fn render_config_screen(mut ui_st: ConfigScreenUi, scroll_delta: f32) -> Con
     let d: MaConfig = ui_st.draft
     // Light readable row backing inside the recessed well so dark ink stays crisp.
     g_fill(inner.x, inner.y, inner.w, inner.h, 0xB8B8B8FFu32)
-    d.inferium_drop_bps = cfg_row_step(th, "c0", ma_config_option_label(0u8), "${d.inferium_drop_bps / 100u32}%", d.inferium_drop_bps, 500u32, 0u32, 10000u32, rx, y0 + 0.0f32 * row_h, rw)
-    d.infusion_crystal_uses = cfg_row_step(th, "c1", ma_config_option_label(1u8), "${d.infusion_crystal_uses}", d.infusion_crystal_uses, 100u32, 10u32, CONFIG_INT_MAX, rx, y0 + 1.0f32 * row_h, rw)
-    d.growth_accelerator_cooldown = cfg_row_step(th, "c2", ma_config_option_label(2u8), "${d.growth_accelerator_cooldown}s", d.growth_accelerator_cooldown, 1u32, 1u32, CONFIG_INT_MAX, rx, y0 + 2.0f32 * row_h, rw)
-    d.fertilized_essence_bps = cfg_row_step(th, "c3", ma_config_option_label(3u8), "${d.fertilized_essence_bps / 100u32}%", d.fertilized_essence_bps, 500u32, 0u32, 10000u32, rx, y0 + 3.0f32 * row_h, rw)
-    d.secondary_seed_drops = cfg_row_bool(th, "c4", ma_config_option_label(4u8), d.secondary_seed_drops, rx, y0 + 4.0f32 * row_h, rw)
-    d.requires_effective_farmland = cfg_row_bool(th, "c5", ma_config_option_label(5u8), d.requires_effective_farmland, rx, y0 + 5.0f32 * row_h, rw)
-    d.wither_drops_essence = cfg_row_bool(th, "c6", ma_config_option_label(6u8), d.wither_drops_essence, rx, y0 + 6.0f32 * row_h, rw)
-    d.wither_drops_cognizant = cfg_row_bool(th, "c7", ma_config_option_label(7u8), d.wither_drops_cognizant, rx, y0 + 7.0f32 * row_h, rw)
-    d.dragon_drops_essence = cfg_row_bool(th, "c8", ma_config_option_label(8u8), d.dragon_drops_essence, rx, y0 + 8.0f32 * row_h, rw)
-    d.dragon_drops_cognizant = cfg_row_bool(th, "c9", ma_config_option_label(9u8), d.dragon_drops_cognizant, rx, y0 + 9.0f32 * row_h, rw)
-    d.essence_farmland_conversion = cfg_row_bool(th, "c10", ma_config_option_label(10u8), d.essence_farmland_conversion, rx, y0 + 10.0f32 * row_h, rw)
-    d.seed_crafting_recipes = cfg_row_bool(th, "c11", ma_config_option_label(11u8), d.seed_crafting_recipes, rx, y0 + 11.0f32 * row_h, rw)
-    d.unbreakable_supremium_armor = cfg_row_bool(th, "c12", ma_config_option_label(12u8), d.unbreakable_supremium_armor, rx, y0 + 12.0f32 * row_h, rw)
-    d.fake_player_watering = cfg_row_bool(th, "c13", ma_config_option_label(13u8), d.fake_player_watering, rx, y0 + 13.0f32 * row_h, rw)
-    d.awakened_supremium_set_bonus = cfg_row_bool(th, "c14", ma_config_option_label(14u8), d.awakened_supremium_set_bonus, rx, y0 + 14.0f32 * row_h, rw)
-    d.generate_prosperity_ore = cfg_row_bool(th, "c15", ma_config_option_label(15u8), d.generate_prosperity_ore, rx, y0 + 15.0f32 * row_h, rw)
-    d.generate_inferium_ore = cfg_row_bool(th, "c16", ma_config_option_label(16u8), d.generate_inferium_ore, rx, y0 + 16.0f32 * row_h, rw)
-    d.generate_soulstone = cfg_row_bool(th, "c17", ma_config_option_label(17u8), d.generate_soulstone, rx, y0 + 17.0f32 * row_h, rw)
-    d.soulium_ore_bps = cfg_row_step(th, "c18", ma_config_option_label(18u8), "${d.soulium_ore_bps / 100u32}%", d.soulium_ore_bps, 100u32, 0u32, 10000u32, rx, y0 + 18.0f32 * row_h, rw)
+    // The clip masks pixels but does not skip layout, input or translation.
+    let row = 0u8
+    while row < MA_CONFIG_OPTION_COUNT {
+        let index = row
+        row += 1u8
+        let y = y0 + index.to_f32() * row_h
+        if y >= inner.y + inner.h { break }
+        if y + row_h <= inner.y { continue }
+        let label = ma_config_option_label(index)
+        match index {
+            0u8 => { d.inferium_drop_bps = cfg_row_step(th, "c0", label, "${d.inferium_drop_bps / 100u32}%", d.inferium_drop_bps, 500u32, 0u32, 10000u32, rx, y, rw) },
+            1u8 => { d.infusion_crystal_uses = cfg_row_step(th, "c1", label, "${d.infusion_crystal_uses}", d.infusion_crystal_uses, 100u32, 10u32, CONFIG_INT_MAX, rx, y, rw) },
+            2u8 => { d.growth_accelerator_cooldown = cfg_row_step(th, "c2", label, "${d.growth_accelerator_cooldown}s", d.growth_accelerator_cooldown, 1u32, 1u32, CONFIG_INT_MAX, rx, y, rw) },
+            3u8 => { d.fertilized_essence_bps = cfg_row_step(th, "c3", label, "${d.fertilized_essence_bps / 100u32}%", d.fertilized_essence_bps, 500u32, 0u32, 10000u32, rx, y, rw) },
+            4u8 => { d.secondary_seed_drops = cfg_row_bool(th, "c4", label, d.secondary_seed_drops, rx, y, rw) },
+            5u8 => { d.requires_effective_farmland = cfg_row_bool(th, "c5", label, d.requires_effective_farmland, rx, y, rw) },
+            6u8 => { d.wither_drops_essence = cfg_row_bool(th, "c6", label, d.wither_drops_essence, rx, y, rw) },
+            7u8 => { d.wither_drops_cognizant = cfg_row_bool(th, "c7", label, d.wither_drops_cognizant, rx, y, rw) },
+            8u8 => { d.dragon_drops_essence = cfg_row_bool(th, "c8", label, d.dragon_drops_essence, rx, y, rw) },
+            9u8 => { d.dragon_drops_cognizant = cfg_row_bool(th, "c9", label, d.dragon_drops_cognizant, rx, y, rw) },
+            10u8 => { d.essence_farmland_conversion = cfg_row_bool(th, "c10", label, d.essence_farmland_conversion, rx, y, rw) },
+            11u8 => { d.seed_crafting_recipes = cfg_row_bool(th, "c11", label, d.seed_crafting_recipes, rx, y, rw) },
+            12u8 => { d.unbreakable_supremium_armor = cfg_row_bool(th, "c12", label, d.unbreakable_supremium_armor, rx, y, rw) },
+            13u8 => { d.fake_player_watering = cfg_row_bool(th, "c13", label, d.fake_player_watering, rx, y, rw) },
+            14u8 => { d.awakened_supremium_set_bonus = cfg_row_bool(th, "c14", label, d.awakened_supremium_set_bonus, rx, y, rw) },
+            15u8 => { d.generate_prosperity_ore = cfg_row_bool(th, "c15", label, d.generate_prosperity_ore, rx, y, rw) },
+            16u8 => { d.generate_inferium_ore = cfg_row_bool(th, "c16", label, d.generate_inferium_ore, rx, y, rw) },
+            17u8 => { d.generate_soulstone = cfg_row_bool(th, "c17", label, d.generate_soulstone, rx, y, rw) },
+            18u8 => { d.soulium_ore_bps = cfg_row_step(th, "c18", label, "${d.soulium_ore_bps / 100u32}%", d.soulium_ore_bps, 100u32, 0u32, 10000u32, rx, y, rw) },
+            _ => {},
+        }
+    }
     ui_st.draft = d
     marrow.Ui.pop_clip()
 

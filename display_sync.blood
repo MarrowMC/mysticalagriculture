@@ -299,33 +299,35 @@ priv fn display_collect(w: MaWorld, pid: u32, mut out: Vec<DisplayNode>) needs {
     let pp: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
     if !std.f64.is_finite(pp.x) || !std.f64.is_finite(pp.y) || !std.f64.is_finite(pp.z) { return }
     let dim: i32 = marrow.WorldRead.player_dim(pid)
-    let i: u64 = 0u64
+    // A positive result can be shared only within this viewer's snapshot.
+    let tracked: Option<(i32, i32)> = .None
+    let i = 0u64
     while i < w.nodes.len() && out.len() < DISPLAY_MAX_NODES {
-        let nd: MaNode = w.nodes[i]
-        if be_is_display_kind(nd.kind) && nd.pos.dim == dim {
-            let cx: i32 = nd.pos.x >> 4i32
-            let cz: i32 = nd.pos.z >> 4i32
-            if marrow.WorldRead.is_loaded(dim, cx, cz)
-                && marrow.WorldRead.player_tracks_chunk(pid, dim, cx, cz)
-            {
-                let dx: f64 = pp.x - (nd.pos.x.to_f64() + 0.5f64)
-                let dy: f64 = pp.y - (nd.pos.y.to_f64() + 0.5f64)
-                let dz: f64 = pp.z - (nd.pos.z.to_f64() + 0.5f64)
-                if dx * dx + dy * dy + dz * dz <= DISPLAY_RADIUS_SQ {
-                    let (slot, stack) = display_visible_slot(nd.kind, nd)
-                    let ph: u64 = if nd.kind == BE_INFUSION_ALTAR || nd.kind == BE_AWAKENING_ALTAR {
-                        nd.preview_hash
-                    } else {
-                        0u64
-                    }
-                    out.push(DisplayNode {
-                        pos: nd.pos, kind: nd.kind, facing: nd.facing,
-                        active: nd.active, slot, stack, preview_hash: ph,
-                    })
-                }
-            }
-        }
+        let node: view MaNode = w.nodes[i]
         i += 1u64
+        let pos = node.pos
+        if pos.dim != dim || !be_is_display_kind(node.kind) { continue }
+        let dx = pp.x - (pos.x.to_f64() + 0.5f64)
+        let dy = pp.y - (pos.y.to_f64() + 0.5f64)
+        let dz = pp.z - (pos.z.to_f64() + 0.5f64)
+        if dx * dx + dy * dy + dz * dz > DISPLAY_RADIUS_SQ { continue }
+        let cx = pos.x >> 4i32
+        let cz = pos.z >> 4i32
+        let known = match tracked {
+            .Some((x, z)) => x == cx && z == cz,
+            .None => false,
+        }
+        if !known {
+            if !marrow.WorldRead.is_loaded(dim, cx, cz) { continue }
+            if !marrow.WorldRead.player_tracks_chunk(pid, dim, cx, cz) { continue }
+            tracked = .Some((cx, cz))
+        }
+        let (slot, stack) = display_visible_slot(node.kind, node)
+        let altar = node.kind == BE_INFUSION_ALTAR || node.kind == BE_AWAKENING_ALTAR
+        out.push(DisplayNode {
+            pos, kind: node.kind, facing: node.facing, active: node.active,
+            slot, stack, preview_hash: if altar { node.preview_hash } else { 0u64 },
+        })
     }
 }
 
@@ -344,6 +346,7 @@ pub fn display_sync_tick(mut sync: MaDisplaySync, w: MaWorld, tick: u64, chan_s2
             qi += 1u64
         }
     }
+    let nodes = Vec.new<DisplayNode>()
     let pi: u64 = 0u64
     while pi < count {
         let pid: u32 = pids[pi]
@@ -356,7 +359,7 @@ pub fn display_sync_tick(mut sync: MaDisplaySync, w: MaWorld, tick: u64, chan_s2
             }
             let peer: DisplayPeer = sync.peers[idx]
             if tick >= peer.next_tick {
-                let nodes: Vec<DisplayNode> = Vec.with_capacity<DisplayNode>(16u64)
+                nodes.clear()
                 display_collect(w, pid, mut nodes)
                 if nodes.is_empty() && !peer.has_sent {
                     peer.next_tick = tick + DISPLAY_SYNC_PERIOD

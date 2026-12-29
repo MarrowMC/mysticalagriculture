@@ -249,3 +249,31 @@ test "awakened gear displays tier five without reducing accelerator range" {
         assert accelerator[1u64] == "§7Range: §c54§7 Blocks"
     }
 }
+
+priv layer RejectHiddenLabel(hidden: u64): marrow.Assets needs { marrow.Assets } {
+    fn localize(key: u64, mut _out: [u8]) -> u32 {
+        assert key != hidden
+        0u32
+    }
+    ..
+}
+
+test "config rendering skips hidden translations at both ends without editing the draft" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let ui = ConfigScreenUi.new()
+    ui.open = true
+    ui.draft.inferium_drop_bps = 1700u32
+    let before = ui.draft
+    provide { marrow.SimHost(sim) } {
+        provide { RejectHiddenLabel(ma_lang_hash("config.mysticalagriculture.souliumOreChance")) } {
+            let result = render_config_screen(mut ui, 0.0f32)
+            assert !result.close && ui.scroll_y == 0.0f32
+        }
+        provide { RejectHiddenLabel(ma_lang_hash("config.mysticalagriculture.inferiumDropChance")) } {
+            let result = render_config_screen(mut ui, -100.0f32)
+            assert !result.close && ui.scroll_y > 0.0f32
+        }
+        assert ui.draft == before
+    }
+}

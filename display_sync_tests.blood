@@ -363,3 +363,36 @@ priv fn ds_tick(mut sync: MaDisplaySync, w: MaWorld, tick: u64, channel: u64) ne
     let count = marrow.WorldRead.player_list(mut players).to_u64()
     display_sync_tick(mut sync, w, tick, channel, players[0u64..count])
 }
+
+priv layer NearColumnsOnly: marrow.WorldRead needs { marrow.WorldRead } {
+    fn is_loaded(_dim: i32, cx: i32, _cz: i32) -> bool {
+        assert cx == 0i32
+        true
+    }
+    ..
+}
+
+test "display queries skip distant chunks and recheck tracking separately for each viewer" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 2u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_set_player_tracks_chunk(sim, 1u32, 0i32, 0i32, 0i32, true)
+    marrow.sim_set_player_tracks_chunk(sim, 2u32, 0i32, 0i32, 0i32, false)
+    let world = MaWorld.new()
+    let _ = world_upsert_node(mut world, pos_key(0i32, 128i32, 64i32, 2i32), BE_ESSENCE_VESSEL, 2u8)
+    let _ = world_upsert_node(mut world, pos_key(0i32, 3i32, 64i32, 2i32), BE_ESSENCE_VESSEL, 2u8)
+    let _ = world_upsert_node(mut world, pos_key(0i32, 4i32, 64i32, 2i32), BE_INFUSION_PEDESTAL, 2u8)
+    provide { marrow.SimHost(sim) } {
+        provide { NearColumnsOnly } {
+            let visible = Vec.new<DisplayNode>()
+            display_collect(world, 1u32, mut visible)
+            assert visible.len() == 2u64
+            assert visible[0u64].pos.x == 3i32 && visible[1u64].pos.x == 4i32
+            visible.clear()
+            display_collect(world, 2u32, mut visible)
+            assert visible.is_empty()
+        }
+    }
+}
