@@ -15,9 +15,10 @@
 ## Verification and open comparisons
 
 - The spawner matches Cucumber 9.0.7: `randInt(0, 49)` includes both endpoints. Index 49 gives offset (−3, +4), one column beyond the square, on 1 in 50 draws.
-- `marrow test`: 146/146 passed (including the 17 historical cases), no cached verdicts, skips or refusals. Blood lint and strict wiring passed; Marrow reported 10 English-name warnings for nine essence models and the unused guidebook model. All 593 item definitions have English names.
+- `marrow test`: 154/154 passed (including the 17 historical cases), no cached verdicts, skips or refusals. Blood lint and strict wiring passed; Marrow reported 10 English-name warnings for nine essence models and the unused guidebook model. All 593 item definitions have English names.
 - Release fuse and three fault profiles: 200 × 100 steps at 5%, 200 × 100 at 25%, 630 × 100 at 25%. No traps or violations; the last profile reaches 210/210 blocks. These checks do not compare two game clients.
-- Machine tick build SHA-256: `233540f477429d9a101f6650f5f6ab5256fac58c8c3cd467afe45ba40fb587d9`. The four strict Minecraft 26.4.1 scenarios passed with the runtime required: working slice 510/510 including relaunch, ultrawide 87/87, full scenario 874/874 and world generation 84/84. These are 1,555 checks, not an exhaustive equivalence proof.
+- Refactored build (`aeff094`) SHA-256: `bb0f2e1279db465ec4d12e6f799be90e33978f13310b74a9b0ee2a4802281b86`. The four strict Minecraft 26.4.1 scenarios passed with the runtime required: working slice 510/510 including relaunch, ultrawide 87/87, full scenario 874/874 and world generation 84/84. These are 1,555 checks, not an exhaustive equivalence proof.
+- Compatibility: `save_codec_tests.blood`, `menu_tests.blood` and `config_tests.blood` pin the byte fingerprints from `361dc9f` for both MAS1 and MAPD versions, the component-bearing menu and config, plus literal click and close packets. The refactored server loaded a pre-refactor world and served both the old (`361dc9f`) and new clients simultaneously. Both saw the same three iron; the old client disconnected with five gold on its cursor and rejoined with exactly five. After retrieval the server reported the original inventories. This is a local offline-profile test, not public-server authentication testing.
 - Parity checkpoint dedicated loopback retest: English and Traditional Chinese clients saw the same 3 iron in one furnace while only the second held 5 gold. After disconnecting and rejoining, that player had exactly 5 gold; the first retrieved the 3 iron. Server inventory queries confirmed the totals, and both clients reported one active mod and zero traps.
 - Previous archive (`6586b266…`), dedicated loopback retest after restart: English and German clients opened the same furnace. Both saw the three iron A inserted; only B saw five gold on the cursor. B disconnected while carrying it, then rejoined with exactly five gold and could still see the three iron. After A retrieved the iron, server queries confirmed both original inventories. Both clients reported one active mod and zero traps.
 - Earlier dedicated smoke test (archive `0cb95be4…`): a private loopback server and two separate 960×540 clients. Both opened different furnaces. A shift-clicked 3 raw iron while B held 5 raw gold on the cursor. B disconnected, rejoined with exactly 5 gold, and saw A's 3 iron in the shared furnace. A retrieved the iron; B inserted gold and both screens showed 5. B retrieved the gold. A placed and removed iron on a pedestal in view of B. Server inventory queries ended at 3 iron and 5 gold; both clients reported one active mod and zero traps. This was a local offline-profile test, not an authenticated public-server or latency test. Both clients and the server were stopped.
@@ -32,7 +33,19 @@ The baseline is `769e646`. A tick-local `ProcessingTick` shares successful smelt
 
 - Dedicated loopback, two headless players, 256 raw-iron furnaces, 256 diamond seed reprocessors, 1,024 crop columns with four accelerators each. Minecraft random ticks were disabled; accelerator pulses were enabled. Temporary Blood probes seeded inventories and measured elapsed time with `Core.monotonic_ns()` every third tick from tick 61 through 658. Both builds reported 512 active machines, 4,096 accelerators and identical aggregate output at all 200 samples, ending at 2,478 items.
 - With the server pinned to the same three cores and clients on separate cores, median machine time fell from 680 to 257 µs. The measured section from the node loop through display sync fell from 855 to 453 µs (p95: 1,480 to 1,005 µs). Without CPU pinning the median also fell, but p95 rose from 1,772 to 2,174 µs. These are workload-specific samples, not a general TPS guarantee. Distinct recipes that collide can still require one host call per machine.
-- Without probes, each release loaded a copy of the same saved farm with two clients. After a 200-tick warmup, three `tick sprint 600t` runs reported 1.28/1.12/1.19 ms per tick on the checkpoint, 0.68/0.47/0.40 on the new build, then 1.17/0.95/0.85 back on the checkpoint. The first baseline overlapped the headless test suite; the final baseline did not. Sprint timing includes the entire server, not just this mod.
+- Without probes, each of those two releases loaded a copy of the same saved farm with two clients. After a 200-tick warmup, three `tick sprint 600t` runs reported 1.28/1.12/1.19 ms per tick on the checkpoint, 0.68/0.47/0.40 on the new build, then 1.17/0.95/0.85 back on the checkpoint. The first baseline overlapped the headless test suite; the final baseline did not. Sprint timing includes the entire server, not just this mod.
+
+### Refactor versus optimized baseline
+
+Same two-player workload and CPU affinity as above. Two runs per version, 200 samples per run. The temporary probes measure the node loop through display synchronization, not the entire server tick. All 400 paired samples matched the baseline's player, machine, accelerator and aggregate output counts. Each run ended at 2,478 output items.
+
+| Version | Machine median | Machine p95 | Measured section median | Measured section p95 |
+|---|---:|---:|---:|---:|
+| Optimized baseline `361dc9f` | 253 µs | 847 µs | 446 µs | 962 µs |
+| Domain split `4544fc2` | 247 µs | 846 µs | 446 µs | 1,019 µs |
+| Indexed stack limits `aeff094` | 198 µs | 804 µs | 388 µs | 959 µs |
+
+The structural changes alone did not improve the section median. The final build checks fixed unstackable item membership through a set rather than scanning the tool catalog for every occupied comparator slot. The final section p95 is effectively unchanged from baseline. Timings vary with workload and host scheduling.
 
 ## World generation comparison
 
@@ -49,9 +62,18 @@ The baseline is `769e646`. A tick-local `ProcessingTick` shares successful smelt
 
 ## Where parity rules live
 
-- `cultivation.blood` separates mod availability from live ingredient tags. `essence_recipes.blood` resolves optional outputs. A missing target must never create an unregistered item.
-- `altars.blood` resolves all remainders before mutating any slot; `processing.blood` checks capacity and energy before advancing a machine. `world.blood` owns node and accelerator storage. `inventory.blood` and `quick_move.blood` solve transactions; `menu_clicks.blood` commits them. `save_codec.blood` and `metadata.blood` own persisted bytes and component remapping.
-- `watering.blood` owns manual and active watering. `area_harvest.blood` queues secondary breaks through the host. `hooks.blood` coordinates world lifecycle and server ticks. `block_events.blood`, `item_actions.blood`, `network.blood` and `client.blood` handle their respective SDK events.
+The files share the `mysticalagriculture` namespace. Start with the owner of a decision rather than adding another branch to an SDK callback.
+
+| Change | Start here | Invariant to verify |
+|---|---|---|
+| Tick or session lifecycle | `hooks.blood`, `world.blood` | Recover components and pending drops, validate actions, tick loaded nodes and accelerators, then synchronize viewers. |
+| Fuel, processing or automation | `machine_rules.blood`, `machines.blood`, `processing.blood`, `ports.blood` | Refuel before work; keep recipe lookups tick-local. Harvest and spawn rules live in `harvester.blood` and `spawner.blood`. |
+| Container interaction | `menus.blood`, `menu_clicks.blood`, `inventory.blood`, `quick_move.blood` | Stage the cursor and node until slot writes succeed. `slots.blood` owns capacity and merging. Enchanter preview and collection must use the same plan. |
+| Saves and recovery | `persistence.blood`, `save_codec.blood`, `metadata.blood`, `drops.blood` | A corrupt blob blocks writes. Shutdown backfill uses only this session's saved component tables. |
+| Transport and display | `network.blood`, `client_actions.blood`, `menu_wire.blood`, `display_sync.blood` | The transport supplies the player. A session serial guards actions. Only public display slots go to other viewers. |
+| Growth, harvest or crafting | `growth.blood`, `cultivation.blood`, `watering.blood`, `area_harvest.blood`, `recipes.blood`, `crafting.blood` | Keep ordered seed grids distinct from unordered altar matching. `altars.blood` resolves remainders before consuming inputs. Optional outputs must exist. |
+| Player, gear or loot | `block_events.blood`, `item_actions.blood`, `player_effects.blood`, `augment_effects.blood`, `mob_drops.blood` | Server state owns drops and effects. Preserve the component formats in `components.blood`. |
+| Screens and settings | `client.blood`, `gui.blood`, `render.blood`, `tooltips.blood`, `config_runtime.blood` | Render snapshots, not authoritative inventory. Keep persisted keys and wire layout in `config.blood`. |
 
 ## 1. Blocks (210 total: 74 with block items + 136 crops)
 

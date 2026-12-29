@@ -23,6 +23,10 @@ An **unofficial, clean-room Marrow port** of [Mystical Agriculture](https://gith
 - **World generation:** Reopen the world after changing generation toggles. Minecraft applies the biome modifiers to new terrain; existing chunks are not repopulated.
 - **`unbreakableSupremiumArmor`:** Toggling this option at runtime updates the default component map for newly created or reloaded `ItemStack`s; already-held in-memory stacks keep their prior prototype until reloaded (`MarrowMC/marrow#886`).
 
+## Working on the mod
+
+Start with [the module map](PARITY.md#where-parity-rules-live). The Blood files share one namespace. Keep registered callback names, saved bytes and packet layouts stable when moving logic.
+
 ## Build, Test & Verify
 
 ```powershell
@@ -32,7 +36,7 @@ marrow fuse --compile . -o mysticalagriculture.clot --mc 26.4.1 --sdk <marrow-sd
 marrow fuzz --clot mysticalagriculture.clot --dll <marrow.dll> --seed 0x6D6172726F77 --runs 200 --steps 100 --fault-rate 0.05 --timeout-sec 300 --out-dir <fuzz-dir> --json
 ```
 
-Marrow `0.3.22` on Linux ARM64: 146 native tests (including 17 historical regression cases), 103,000 fuzz steps and 1,555 live single-player checks across four scenarios, including a relaunch. A separate two-client dedicated-server run exercised concurrent menus, shared inventory, disconnect refunds, reconnects and pedestal rendering. See [the verification notes](PARITY.md#verification-and-open-comparisons) for scope and remaining differences.
+Marrow `0.3.22` on Linux ARM64: 154 native tests (including 17 historical regression cases), 103,000 fuzz steps and 1,555 live single-player checks across four scenarios, including a relaunch. A dedicated server with one pre-refactor and one current client verified shared furnace access and cursor refunds on reconnect. See [the verification notes](PARITY.md#verification-and-open-comparisons) for scope and remaining differences.
 
 ## License & Credits
 
