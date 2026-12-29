@@ -53,17 +53,24 @@ pub fn handle_menu_click(mut st: MaLiveState, pid: u32, screen: u16, click: Menu
 
 priv fn click_context(cat: MaCatalog, menu: ServerMenu, n: MaNode, click: MenuClick, creative: bool) -> ClickContext needs { marrow.WorldRead } {
     let slot = click.vslot
-    let source = if slot >= 0i32 && slot.to_u64() < be_slot_count(n.kind) {
-        if click.act == ACT_HOTBAR_SWAP && click.arg <= 8u8 { menu.pinv[click.arg.to_u64()] } else { n.slots[slot.to_u64()] }
-    } else if slot >= VSLOT_PLAYER_BASE && slot < VSLOT_PLAYER_BASE + 36i32 {
-        menu.pinv[(slot - VSLOT_PLAYER_BASE).to_u64()]
-    } else { stack_empty() }
+    let on_node = slot >= 0i32 && slot.to_u64() < be_slot_count(n.kind)
+    let on_player = slot >= VSLOT_PLAYER_BASE && slot < VSLOT_PLAYER_BASE + 36i32
+    let swap = click.act == ACT_HOTBAR_SWAP
+    let transfer = click.act == ACT_PICKUP_ALL || click.act == ACT_PICKUP_HALF
+        || click.act == ACT_PLACE_ALL || click.act == ACT_PLACE_ONE
+    let source = if on_node {
+        if swap && click.arg <= 8u8 { menu.pinv[click.arg.to_u64()] } else { n.slots[slot.to_u64()] }
+    } else if on_player { menu.pinv[(slot - VSLOT_PLAYER_BASE).to_u64()] } else { stack_empty() }
     let cursor = menu.carried
+    let fuel_slot = be_is_powered(n.kind) && slot == machine_fuel_slot(n.kind).to_i32()
+    let route_to_machine = on_player && click.act == ACT_QUICK_MOVE && be_is_powered(n.kind)
+    let cursor_limit = click.act == ACT_PICKUP_MATCHING || (transfer && (on_node || on_player))
+    let source_limit = click.act != ACT_PICKUP_MATCHING && !(on_player && swap)
     ClickContext {
-        carried_is_fuel: lookup_fuel(menu.pos.dim, cursor.item_hash, cursor.meta_id).0 > 0i32,
-        src_is_fuel: lookup_fuel(menu.pos.dim, source.item_hash, source.meta_id).0 > 0i32,
-        carried_max: item_max_stack_live(cat, cursor.item_hash, cursor.meta_id),
-        src_max: item_max_stack_live(cat, source.item_hash, source.meta_id),
+        carried_is_fuel: transfer && fuel_slot && lookup_fuel(menu.pos.dim, cursor.item_hash, cursor.meta_id).0 > 0i32,
+        src_is_fuel: (route_to_machine || (swap && fuel_slot)) && lookup_fuel(menu.pos.dim, source.item_hash, source.meta_id).0 > 0i32,
+        carried_max: if cursor_limit { item_max_stack_live(cat, cursor.item_hash, cursor.meta_id) } else { 0u32 },
+        src_max: if source_limit { item_max_stack_live(cat, source.item_hash, source.meta_id) } else { 0u32 },
         creative,
     }
 }

@@ -116,6 +116,38 @@ priv fn unregister_node_ports(pos: PosKey, kind: u8) needs { marrow.WorldWrite }
     }
 }
 
+// The host may set a natural limit anywhere from 1 to MAX_LIVE_STACK. If
+// both extremes accept the same amount in each eligible slot, the cheaper
+// lower bound produces exactly the same insertion, including simulation.
+priv fn needs_port_limit(cat: MaCatalog, node: MaNode, face: u8, input: MaStack, fuel: bool) -> bool {
+    let count = be_slot_count(node.kind)
+    let slot = 0u64
+    while slot < count {
+        let current = node.slots[slot]
+        if (stack_is_empty(current) || stack_same(current, input)) && node_side_insert_allowed(cat, node, face, slot, input.item_hash, fuel) {
+            let low = node_slot_limit(node.kind, slot, 1u32)
+            let high = node_slot_limit(node.kind, slot, MAX_LIVE_STACK)
+            let used = if stack_is_empty(current) { 0u32 } else { current.count }
+            if low != high && used < high && used + input.count > low { return true }
+        }
+        slot += 1u64
+    }
+    false
+}
+
+priv fn insert_from_port(cat: MaCatalog, rb: MaRecipeBook, mut node: MaNode, face: u8, input: MaStack, simulate: bool) -> u32 needs { marrow.WorldRead, marrow.Data } {
+    if face > 5u8 || stack_is_empty(input) { return 0u32 }
+    // Ask about fuel only on faces that can actually route to the fuel slot.
+    let fuel = be_is_powered(node.kind)
+        && node_side_insert_allowed(cat, node, face, machine_fuel_slot(node.kind), input.item_hash, true)
+        && lookup_fuel(node.pos.dim, input.item_hash, input.meta_id).0 > 0i32
+    if !machine_accepts_input(cat, rb, node.kind, face, input, fuel) { return 0u32 }
+    let limit = if needs_port_limit(cat, node, face, input, fuel) {
+        item_max_stack_live(cat, input.item_hash, input.meta_id)
+    } else { 1u32 }
+    node_port_insert_item(cat, mut node, face, input, fuel, limit, simulate)
+}
+
 /// Extended `.PortIo` hook for sided `PortBus` item (hoppers/pipes) and FE energy transfer.
 pub fn on_port_io() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
     let .Some(req) = marrow.WorldWrite.port_io_request() else { return }
@@ -175,12 +207,8 @@ pub fn on_port_io() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, ma
     }
     let amt: u32 = if req.amount <= 0i64 { 0u32 } else if req.amount > 512i64 { 512u32 } else { req.amount.to_u32() }
     if req.op == marrow.PORT_IO_OP_INSERT {
-        let is_fuel: bool = lookup_fuel(pos.dim, req.resource_hash, req.meta_id).0 > 0i32
-        let im: u32 = item_max_stack_live(sl[0u64].cat, req.resource_hash, req.meta_id)
         let input = stack_new(req.resource_hash, amt, req.meta_id)
-        let moved: u32 = if machine_accepts_input(sl[0u64].cat, sl[0u64].rb, n.kind, req.face, input, is_fuel) {
-            node_port_insert_item(sl[0u64].cat, mut n, req.face, input, is_fuel, im, req.simulate)
-        } else { 0u32 }
+        let moved = insert_from_port(sl[0u64].cat, sl[0u64].rb, mut n, req.face, input, req.simulate)
         if moved > 0u32 && !req.simulate {
             sl[0u64].world.nodes[ni] = n
             hk_cache_meta(mut sl[0u64], req.meta_id)

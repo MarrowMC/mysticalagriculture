@@ -85,9 +85,9 @@ priv struct ProcessingJob {
     ticks: i32
 }
 
-// Each server tick has one bounded, stack-local set of host replies. The
-// recipe manager and item definitions are stable during that synchronous
-// pass. Keep mutable slot contents, energy and upgrade effects out of it.
+// Each server tick has one bounded, stack-local set of host replies.
+// Smelting answers are furnace-only; all processors share the larger limit
+// table. Neither table retains mutable inventory, energy or upgrade state.
 @derive(Copy)
 priv struct SmeltingEntry {
     dim: i32
@@ -102,22 +102,27 @@ priv struct LimitEntry {
 }
 
 pub struct ProcessingTick {
-    smelting: [Option<SmeltingEntry>; 8]
-    limits: [Option<LimitEntry>; 8]
+    smelting: [Option<SmeltingEntry>; 32]
+    limits: [Option<LimitEntry>; 64]
     save_notified: bool
 }
 
 pub fn ProcessingTick.new() -> ProcessingTick {
-    ProcessingTick { smelting: [.None; 8], limits: [.None; 8], save_notified: false }
+    ProcessingTick { smelting: [.None; 32], limits: [.None; 64], save_notified: false }
 }
 
-// Hash collisions replace one entry; only full identities can hit. A missing
-// host reply is never stored, so a failed query cannot poison other machines.
+// A mixed row of machines can alternate inputs and outputs with identical
+// low hash bits. Probe to the first free slot or wrap once and replace the
+// home entry. A failed host lookup must leave the whole table intact.
 priv fn ProcessingTick.smelt(mut batch: ProcessingTick, n: MaNode) -> Option<marrow.CookingMatch> needs { marrow.WorldRead } {
     let input = n.slots[0u64]
-    let slot = input.item_hash & 7u64
-    if batch.smelting[slot] is .Some(entry) {
+    let home = input.item_hash % batch.smelting.len()
+    let slot = home
+    while true {
+        let .Some(entry) = batch.smelting[slot] else { break }
         if entry.dim == n.pos.dim && stack_same(entry.input, input) { return .Some(entry.recipe) }
+        slot = (slot + 1u64) % batch.smelting.len()
+        if slot == home { break }
     }
     let .Some(recipe) = furnace_recipe(n) else { return .None }
     batch.smelting[slot] = .Some(SmeltingEntry { dim: n.pos.dim, input, recipe })
@@ -125,9 +130,13 @@ priv fn ProcessingTick.smelt(mut batch: ProcessingTick, n: MaNode) -> Option<mar
 }
 
 priv fn ProcessingTick.output_limit(mut batch: ProcessingTick, cat: MaCatalog, output: MaStack) -> u32 needs { marrow.WorldRead } {
-    let slot = output.item_hash & 7u64
-    if batch.limits[slot] is .Some(entry) {
+    let home = output.item_hash % batch.limits.len()
+    let slot = home
+    while true {
+        let .Some(entry) = batch.limits[slot] else { break }
         if stack_same(entry.output, output) { return entry.limit }
+        slot = (slot + 1u64) % batch.limits.len()
+        if slot == home { break }
     }
     let .Some(limit) = known_stack_limit(cat, output.item_hash, output.meta_id) else { return 64u32 }
     batch.limits[slot] = .Some(LimitEntry { output, limit })

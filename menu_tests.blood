@@ -366,3 +366,47 @@ test "C2S codec round-trip and spoofed packet rejection" {
     wire.put_u32_le(mut bad_cfg, 1u64, 99999u32)
     assert decode_c2s(bad_cfg).is_none()
 }
+
+test "menu fuel checks follow the destination for pickup, hotbar swap and shift-click" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let stick = mc_hash("stick")
+    marrow.sim_set_item_fuel(sim, stick, marrow.FuelInfo {
+        burn_ticks: 100i32, speed_mult: 1.0f32, remainder_hash: 0u64, remainder_meta_id: 0u32,
+    })
+    pt_limit(sim, stick, 0u32, 12u32)
+    let node = MaNode.new(pos_key(0i32, 1i32, 64i32, 2i32), BE_FURNACE, 2u8)
+    node.slots[2u64] = stack_new(mc_hash("iron_ingot"), 2u32, 0u32)
+    let menu = ServerMenu.new(1u32, SCREEN_FURNACE, node.pos, 1u32)
+    menu.carried = stack_new(stick, 3u32, 0u32)
+    menu.pinv[0u64] = stack_new(stick, 4u32, 0u32)
+    let click = MenuClick { vslot: 0i32, act: ACT_PLACE_ALL, arg: 0u8 }
+    provide { marrow.SimHost(sim) } {
+        provide { NoFuelQuery } {
+            let input = click_context(cat, menu, node, click, false)
+            assert input.carried_max == 12u32
+            click.vslot = 2i32
+            click.act = ACT_QUICK_MOVE
+            let output = click_context(cat, menu, node, click, false)
+            assert output.src_max == 64u32
+            click.vslot = VSLOT_PLAYER_BASE
+            click.act = ACT_HOTBAR_SWAP
+            provide { NoRepeatMachineQueries } {
+                let swap = click_context(cat, menu, node, click, false)
+                assert !swap.src_is_fuel && !swap.carried_is_fuel
+            }
+        }
+        click.vslot = 1i32
+        click.act = ACT_PLACE_ALL
+        let placed = click_context(cat, menu, node, click, false)
+        assert placed.carried_is_fuel && placed.carried_max == 12u32
+        click.act = ACT_HOTBAR_SWAP
+        let hotbar = click_context(cat, menu, node, click, false)
+        assert hotbar.src_is_fuel && hotbar.src_max == 12u32
+        click.act = ACT_QUICK_MOVE
+        click.vslot = VSLOT_PLAYER_BASE
+        let shifted = click_context(cat, menu, node, click, false)
+        assert shifted.src_is_fuel && shifted.src_max == 12u32
+    }
+}

@@ -141,12 +141,14 @@ pub fn give_or_drop_player(cat: MaCatalog, player_id: u32, s: MaStack) -> u32 ne
     0u32
 }
 
+priv const MAX_LIVE_STACK: u32 = 99u32
+
 /// Resolve a stack limit without treating a missing host reply as a known limit.
 pub fn known_stack_limit(cat: MaCatalog, item_hash: u64, meta_id: u32) -> Option<u32> needs { marrow.WorldRead } {
     if item_hash == 0u64 { return .None }
     if cat_is_unstackable(cat, item_hash) { return .Some(1u32) }
     let .Some(d) = marrow.WorldRead.item_details_for(item_hash, meta_id) else { return .None }
-    if d.max_stack >= 1u32 && d.max_stack <= 99u32 { .Some(d.max_stack) } else { .None }
+    if d.max_stack >= 1u32 && d.max_stack <= MAX_LIVE_STACK { .Some(d.max_stack) } else { .None }
 }
 
 /// Unknown items use the vanilla default without caching it.
