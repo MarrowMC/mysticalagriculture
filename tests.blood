@@ -118,3 +118,35 @@ test "MCNT content blob builds and validates exact 210 blocks and 593 items" {
     let clot: Vec<u8> = build_mysticalagriculture_mcnt_clot()
     assert clot.len() > raw.len()
 }
+
+test "stack limits cover every tool family without changing machine comparator levels" {
+    let cat = MaCatalog.new()
+    let i = 0u64
+    while i < cat.tinkerables.len() {
+        assert cat_max_stack_default(cat, cat.tinkerables[i].item_hash) == 1u32
+        i += 1u64
+    }
+    i = 0u64
+    while i < cat.harvest_tools.len() {
+        assert cat_max_stack_default(cat, cat.harvest_tools[i].item_hash) == 1u32
+        i += 1u64
+    }
+    i = 0u64
+    while i < cat.watering_cans.len() {
+        assert cat_max_stack_default(cat, cat.watering_cans[i].item_hash) == 1u32
+        i += 1u64
+    }
+    let single = [cat.h_crystal, cat.h_master_crystal, cat.h_soul_jar, cat.h_xp_capsule, cat.h_wand,
+        cat.h_daggers[0u64], cat.h_daggers[1u64], cat.h_daggers[2u64], cat.h_daggers[3u64]]
+    i = 0u64
+    while i < single.len() {
+        assert cat_max_stack_default(cat, single[i]) == 1u32
+        i += 1u64
+    }
+    let n = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_FURNACE, 2u8)
+    n.slots[0u64] = stack_new(mc_hash("raw_iron"), 1u32, 0u32)
+    assert node_comparator_level(cat, n) == 1u8
+    n.slots[0u64] = stack_new(cat.h_wand, 1u32, 0u32)
+    assert node_comparator_level(cat, n) == 5u8
+    assert cat_max_stack_default(cat, ma_hash("diamond_essence")) == 64u32
+}

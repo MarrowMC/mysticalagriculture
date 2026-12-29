@@ -80,7 +80,7 @@ pub struct MaCatalog {
     /// Block hashes of the 5 ores.
     pub ores: [u64; 5]
     /// Item hashes of unstackable MA items (max stack 1).
-    pub unstackable_hashes: Vec<u64>
+    unstackable_hashes: Set<u64>
 
     // Frequently used hashes
     /// `mysticalagriculture:infusion_crystal`.
@@ -161,13 +161,13 @@ pub struct MaCatalog {
     pub chan_s2c: u64
 }
 
-priv fn push_one_tink(mut tv: Vec<TinkerableSpec>, mut uv: Vec<u64>, p: str, tier: u8, mt: u8, suf: str, gk: u8, mask: u32, sl: u8, ar: u8, elem: bool, d: u16, b: u16) {
+priv fn push_one_tink(mut tv: Vec<TinkerableSpec>, mut uv: Set<u64>, p: str, tier: u8, mt: u8, suf: str, gk: u8, mask: u32, sl: u8, ar: u8, elem: bool, d: u16, b: u16) {
     let h: u64 = ma_hash("${p}_${suf}")
     tv.push(TinkerableSpec { item_hash: h, tier, mat_tier: mt, slots: sl, gear_kind: gk, type_mask: mask, aoe_range: ar, is_elemental: elem, draw_speed_pct: d, bonus_dmg_tenths: b })
-    uv.push(h)
+    let _ = uv.insert(h)
 }
 
-priv fn push_tier_tinkerables(mut t: Vec<TinkerableSpec>, mut ht: Vec<HarvestToolSpec>, mut unstack: Vec<u64>, mt: u8) {
+priv fn push_tier_tinkerables(mut t: Vec<TinkerableSpec>, mut ht: Vec<HarvestToolSpec>, mut unstack: Set<u64>, mt: u8) {
     let p: str = tier_prefix(mt)
     let tier: u8 = if mt == 6u8 { 5u8 } else { mt }
     let slots: u8 = if mt == 6u8 { 2u8 } else { 1u8 }
@@ -210,7 +210,7 @@ pub fn MaCatalog.new() -> MaCatalog {
     let soul_entities: Vec<SoulEntityMap> = build_soul_entity_map()
     let tinkerables: Vec<TinkerableSpec> = Vec.with_capacity<TinkerableSpec>(102u64)
     let harvest_tools: Vec<HarvestToolSpec> = Vec.with_capacity<HarvestToolSpec>(26u64)
-    let unstack: Vec<u64> = Vec.with_capacity<u64>(140u64)
+    let unstack = Set.new<u64>()
 
     let mt: u8 = 1u8
     while mt <= 6u8 {
@@ -229,8 +229,8 @@ pub fn MaCatalog.new() -> MaCatalog {
         let hc: u64 = ma_hash("${vn}_scythe")
         harvest_tools.push(HarvestToolSpec { item_hash: hs, is_scythe: false, range: vr, tier: 0u8 })
         harvest_tools.push(HarvestToolSpec { item_hash: hc, is_scythe: true, range: vr, tier: 0u8 })
-        unstack.push(hs)
-        unstack.push(hc)
+        let _ = unstack.insert(hs)
+        let _ = unstack.insert(hc)
         vi += 1u64
     }
 
@@ -249,7 +249,7 @@ pub fn MaCatalog.new() -> MaCatalog {
         let (wn, wr, wc, wt) = wc_defs[wi]
         let wh: u64 = ma_hash(wn)
         watering_cans.push(WateringCanSpec { item_hash: wh, range: wr, chance_pct: wc, tier: wt })
-        unstack.push(wh)
+        let _ = unstack.insert(wh)
         wi += 1u64
     }
 
@@ -264,15 +264,15 @@ pub fn MaCatalog.new() -> MaCatalog {
         ma_hash("hostile_soulium_dagger"),
         ma_hash("creative_soulium_dagger"),
     ]
-    unstack.push(h_crystal)
-    unstack.push(h_master_crystal)
-    unstack.push(h_soul_jar)
-    unstack.push(h_xp_capsule)
-    unstack.push(h_wand)
-    unstack.push(h_daggers[0u64])
-    unstack.push(h_daggers[1u64])
-    unstack.push(h_daggers[2u64])
-    unstack.push(h_daggers[3u64])
+    let _ = unstack.insert(h_crystal)
+    let _ = unstack.insert(h_master_crystal)
+    let _ = unstack.insert(h_soul_jar)
+    let _ = unstack.insert(h_xp_capsule)
+    let _ = unstack.insert(h_wand)
+    let _ = unstack.insert(h_daggers[0u64])
+    let _ = unstack.insert(h_daggers[1u64])
+    let _ = unstack.insert(h_daggers[2u64])
+    let _ = unstack.insert(h_daggers[3u64])
 
 
     MaCatalog {
@@ -531,12 +531,7 @@ pub fn cat_ore_xp(cat: MaCatalog, bh: u64) -> (i32, i32) {
 /// Returns `true` when `ih` is a known unstackable MA item (max stack 1).
 @budget(max_heap_allocs: 0)
 pub fn cat_is_unstackable(cat: MaCatalog, ih: u64) -> bool {
-    let i: u64 = 0u64
-    while i < cat.unstackable_hashes.len() {
-        if cat.unstackable_hashes[i] == ih { return true }
-        i += 1u64
-    }
-    false
+    cat.unstackable_hashes.contains(ih)
 }
 
 /// Returns `true` when `ih` is a valid Essence Vessel item (4 elemental essences).
