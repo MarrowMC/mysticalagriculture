@@ -78,7 +78,7 @@ priv fn transact_click(mut st: MaLiveState, mut menu: ServerMenu, ni: u64, click
         if click.act != ACT_PICKUP_ALL && click.act != ACT_PICKUP_HALF && click.act != ACT_QUICK_MOVE { return }
         let .Some(plan) = plan_enchantment(st.cat, st.rb, node) else { return }
         if click.act == ACT_QUICK_MOVE {
-            let remaining = pinv_insert(st.cat, mut menu.pinv, plan.output, 1u32)
+            let remaining = insert_stacks(mut menu.pinv, plan.output, 1u32)
             if !stack_is_empty(remaining) { menu.pinv = before; return }
         } else {
             if !stack_is_empty(cursor) { return }

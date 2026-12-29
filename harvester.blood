@@ -29,7 +29,7 @@ pub fn harvester_next_pos(pos: PosKey, facing: u8, range: i32, mut scan_index: i
 }
 
 priv fn store_harvest(mut st: MaLiveState, mut n: MaNode, pos: PosKey, stack: MaStack, limit: u32) needs { marrow.WorldRead, marrow.WorldWrite } {
-    let remaining = node_insert_range(st.cat, mut n, 1u64, 16u64, stack, limit, false)
+    let remaining = insert_stacks(mut n.slots[1u64..16u64], stack, limit)
     if !stack_is_empty(remaining) { hk_drop_or_queue(mut st, pos, remaining) }
 }
 

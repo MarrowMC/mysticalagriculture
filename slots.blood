@@ -110,36 +110,28 @@ pub fn node_comparator_level(cat: MaCatalog, n: MaNode) -> u8 {
     if lvl > 15u64 { 15u8 } else { lvl.to_u8() }
 }
 
-/// Inserts `stack` into `n.slots[lo..hi]`, returning leftover `MaStack`.
+/// Insert into an already eligible range of equal-capacity slots. Merge
+/// matching components in order before filling holes; return the surplus.
 @budget(max_heap_allocs: 0)
-pub fn node_insert_range(cat: MaCatalog, mut n: MaNode, lo: u64, hi: u64, stack: MaStack, item_max: u32, simulate: bool) -> MaStack {
+pub fn insert_stacks(mut slots: [MaStack], stack: MaStack, im: u32) -> MaStack {
     if stack_is_empty(stack) { return stack_empty() }
     let rem: u32 = stack.count
-    let im: u32 = if item_max == 0u32 { cat_max_stack_default(cat, stack.item_hash) } else { item_max }
-    // Pass 1: merge with matching non-empty slots.
-    let i: u64 = lo
-    while i < hi && rem > 0u32 {
-        let cur: MaStack = n.slots[i]
-        if stack_same(cur, stack) {
-            let lim: u32 = node_slot_limit(n.kind, i, im)
-            if cur.count < lim {
-                let take: u32 = std.num.min(rem, lim - cur.count)
-                if !simulate { n.slots[i] = stack_new(cur.item_hash, cur.count + take, cur.meta_id) }
-                rem -= take
-            }
+    let i: u64 = 0u64
+    while i < slots.len() && rem > 0u32 {
+        let cur: MaStack = slots[i]
+        if stack_same(cur, stack) && cur.count < im {
+            let take: u32 = std.num.min(rem, im - cur.count)
+            slots[i] = stack_new(cur.item_hash, cur.count + take, cur.meta_id)
+            rem -= take
         }
         i += 1u64
     }
-    // Pass 2: fill empty slots.
-    let j: u64 = lo
-    while j < hi && rem > 0u32 {
-        if stack_is_empty(n.slots[j]) {
-            let lim: u32 = node_slot_limit(n.kind, j, im)
-            let take: u32 = std.num.min(rem, lim)
-            if take > 0u32 {
-                if !simulate { n.slots[j] = stack_new(stack.item_hash, take, stack.meta_id) }
-                rem -= take
-            }
+    let j: u64 = 0u64
+    while j < slots.len() && rem > 0u32 {
+        if stack_is_empty(slots[j]) {
+            let take: u32 = std.num.min(rem, im)
+            slots[j] = stack_new(stack.item_hash, take, stack.meta_id)
+            rem -= take
         }
         j += 1u64
     }

@@ -57,34 +57,6 @@ pub struct ClickOutcome {
     pub tink_slot_changed: u8
 }
 
-/// Inserts `stack` into a 36-slot player inventory, returning any leftover.
-@budget(max_heap_allocs: 0)
-pub fn pinv_insert(cat: MaCatalog, mut pinv: [MaStack; 36], stack: MaStack, item_max: u32) -> MaStack {
-    if stack_is_empty(stack) { return stack_empty() }
-    let im: u32 = if item_max == 0u32 { cat_max_stack_default(cat, stack.item_hash) } else { item_max }
-    let rem: u32 = stack.count
-    let i: u64 = 0u64
-    while i < 36u64 && rem > 0u32 {
-        let cur: MaStack = pinv[i]
-        if stack_same(cur, stack) && cur.count < im {
-            let take: u32 = std.num.min(rem, im - cur.count)
-            pinv[i] = stack_new(cur.item_hash, cur.count + take, cur.meta_id)
-            rem -= take
-        }
-        i += 1u64
-    }
-    let j: u64 = 0u64
-    while j < 36u64 && rem > 0u32 {
-        if stack_is_empty(pinv[j]) {
-            let take: u32 = std.num.min(rem, im)
-            pinv[j] = stack_new(stack.item_hash, take, stack.meta_id)
-            rem -= take
-        }
-        j += 1u64
-    }
-    stack_new(stack.item_hash, rem, stack.meta_id)
-}
-
 @budget(max_heap_allocs: 0)
 priv fn click_single_slot(
     mut slot: MaStack,
@@ -239,7 +211,7 @@ pub fn apply_node_click(
     let noop: ClickOutcome = ClickOutcome { changed: false, dropped: stack_empty(), tink_slot_changed: 0u8 }
     if act == ACT_NONE { return noop }
     let sc: u64 = be_slot_count(n.kind)
-    let cm: u32 = if carried_max == 0u32 { cat_max_stack_default(cat, carried.item_hash) } else { carried_max }
+    let cm: u32 = stack_limit_or_default(cat, carried.item_hash, carried_max)
 
     if act == ACT_PICKUP_MATCHING {
         if stack_is_empty(carried) || carried.count >= cm { return noop }
@@ -268,7 +240,7 @@ pub fn apply_node_click(
         if !be_is_powered(n.kind) { return noop }
         if act == ACT_QUICK_MOVE {
             if stack_is_empty(n.upgrade) { return noop }
-            let left: MaStack = pinv_insert(cat, mut pinv, n.upgrade, 64u32)
+            let left: MaStack = insert_stacks(mut pinv, n.upgrade, 64u32)
             if left.count == n.upgrade.count { return noop }
             n.upgrade = left
             return ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: 0u8 }
@@ -284,13 +256,13 @@ pub fn apply_node_click(
     if vslot >= 0i32 && vslot.to_u64() < sc {
         let si: u64 = vslot.to_u64()
         let cur: MaStack = n.slots[si]
-        let sm: u32 = if src_max == 0u32 { cat_max_stack_default(cat, cur.item_hash) } else { src_max }
+        let sm: u32 = stack_limit_or_default(cat, cur.item_hash, src_max)
         let tflag: u8 = if n.kind == BE_TINKERING_TABLE {
             if si == 0u64 { 1u8 } else if si == 1u64 || si == 2u64 { 2u8 } else { 0u8 }
         } else { 0u8 }
         if act == ACT_QUICK_MOVE {
             if stack_is_empty(cur) { return noop }
-            let left: MaStack = pinv_insert(cat, mut pinv, cur, sm)
+            let left: MaStack = insert_stacks(mut pinv, cur, sm)
             if left.count == cur.count { return noop }
             n.slots[si] = left
             return ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: tflag }
@@ -323,7 +295,7 @@ pub fn apply_node_click(
     if vslot >= VSLOT_PLAYER_BASE && vslot < VSLOT_PLAYER_BASE + 36i32 {
         let pi: u64 = (vslot - VSLOT_PLAYER_BASE).to_u64()
         let cur: MaStack = pinv[pi]
-        let sm: u32 = if src_max == 0u32 { cat_max_stack_default(cat, cur.item_hash) } else { src_max }
+        let sm: u32 = stack_limit_or_default(cat, cur.item_hash, src_max)
         if act == ACT_QUICK_MOVE {
             if stack_is_empty(cur) { return noop }
             // Try upgrade slot first for machine upgrades.

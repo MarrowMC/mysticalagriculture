@@ -33,7 +33,7 @@ pub fn node_port_insert_item(cat: MaCatalog, mut n: MaNode, face: u8, stack: MaS
     if stack_is_empty(stack) { return 0u32 }
     let sc: u64 = be_slot_count(n.kind)
     let rem: u32 = stack.count
-    let im: u32 = if item_max == 0u32 { cat_max_stack_default(cat, stack.item_hash) } else { item_max }
+    let im: u32 = stack_limit_or_default(cat, stack.item_hash, item_max)
     let i: u64 = 0u64
     while i < sc && rem > 0u32 {
         if node_side_insert_allowed(cat, n, face, i, stack.item_hash, is_fuel) {

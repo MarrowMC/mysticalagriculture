@@ -10,203 +10,6 @@ priv fn qm_changed() -> ClickOutcome {
     ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: 0u8 }
 }
 
-/// `moveItemStackTo`-style merge-then-fill into player slots `[lo, hi)` in ascending index
-/// order, skipping `skip` (the source slot). Returns the leftover stack.
-priv fn qm_move_pinv(mut pinv: [MaStack; 36], stack: MaStack, lo: u64, hi: u64, skip: u64, im: u32) -> MaStack {
-    if stack_is_empty(stack) || lo >= hi { return stack }
-    let rem: u32 = stack.count
-    let i: u64 = lo
-    while i < hi && rem > 0u32 {
-        if i != skip {
-            let cur: MaStack = pinv[i]
-            if stack_same(cur, stack) && cur.count < im {
-                let take: u32 = std.num.min(rem, im - cur.count)
-                pinv[i] = stack_new(cur.item_hash, cur.count + take, cur.meta_id)
-                rem -= take
-            }
-        }
-        i += 1u64
-    }
-    let j: u64 = lo
-    while j < hi && rem > 0u32 {
-        if j != skip && stack_is_empty(pinv[j]) {
-            let take: u32 = std.num.min(rem, im)
-            if take > 0u32 {
-                pinv[j] = stack_new(stack.item_hash, take, stack.meta_id)
-                rem -= take
-            }
-        }
-        j += 1u64
-    }
-    stack_new(stack.item_hash, rem, stack.meta_id)
-}
-
-/// Merge-then-fill into machine inventory slots `[lo, hi)` respecting `node_can_insert_gui`
-/// and `node_slot_limit`. Returns the leftover stack.
-priv fn qm_move_slots(cat: MaCatalog, mut n: MaNode, lo: u64, hi: u64, stack: MaStack, im: u32, is_fuel: bool) -> MaStack {
-    if stack_is_empty(stack) || lo >= hi { return stack }
-    let rem: u32 = stack.count
-    let i: u64 = lo
-    while i < hi && rem > 0u32 {
-        if node_can_insert_gui(cat, n, i, stack.item_hash, is_fuel) {
-            let lim: u32 = node_slot_limit(n.kind, i, im)
-            let cur: MaStack = n.slots[i]
-            if stack_same(cur, stack) && cur.count < lim {
-                let take: u32 = std.num.min(rem, lim - cur.count)
-                n.slots[i] = stack_new(cur.item_hash, cur.count + take, cur.meta_id)
-                rem -= take
-            }
-        }
-        i += 1u64
-    }
-    let j: u64 = lo
-    while j < hi && rem > 0u32 {
-        if node_can_insert_gui(cat, n, j, stack.item_hash, is_fuel) {
-            if stack_is_empty(n.slots[j]) {
-                let lim: u32 = node_slot_limit(n.kind, j, im)
-                let take: u32 = std.num.min(rem, lim)
-                if take > 0u32 {
-                    n.slots[j] = stack_new(stack.item_hash, take, stack.meta_id)
-                    rem -= take
-                }
-            }
-        }
-        j += 1u64
-    }
-    stack_new(stack.item_hash, rem, stack.meta_id)
-}
-
-priv fn qm_upgrade_only(mut n: MaNode, mut pinv: [MaStack; 36], pi: u64, cur: MaStack) -> ClickOutcome {
-    if !stack_is_empty(n.upgrade) { return qm_noop() }
-    n.upgrade = stack_new(cur.item_hash, 1u32, cur.meta_id)
-    pinv[pi] = stack_new(cur.item_hash, cur.count - 1u32, cur.meta_id)
-    qm_changed()
-}
-
-priv fn qm_to_slots(
-    cat: MaCatalog,
-    mut n: MaNode,
-    mut pinv: [MaStack; 36],
-    pi: u64,
-    cur: MaStack,
-    lo: u64,
-    hi: u64,
-    im: u32,
-    is_fuel: bool,
-) -> ClickOutcome {
-    let left: MaStack = qm_move_slots(cat, mut n, lo, hi, cur, im, is_fuel)
-    if left == cur { return qm_noop() }
-    pinv[pi] = left
-    qm_changed()
-}
-
-priv fn qm_to_pinv(mut pinv: [MaStack; 36], pi: u64, cur: MaStack, lo: u64, hi: u64, im: u32) -> ClickOutcome {
-    let left: MaStack = qm_move_pinv(mut pinv, cur, lo, hi, pi, im)
-    if left == cur { return qm_noop() }
-    pinv[pi] = left
-    qm_changed()
-}
-
-// Essence Furnace and Seed Reprocessor containers share the same `quickMoveStack` shape.
-priv fn qm_furnace_like(
-    cat: MaCatalog,
-    rb: MaRecipeBook,
-    mut n: MaNode,
-    mut pinv: [MaStack; 36],
-    pi: u64,
-    cur: MaStack,
-    im: u32,
-    is_fuel: bool,
-) -> ClickOutcome needs { marrow.WorldRead, marrow.Data } {
-    if cat_upgrade_tier(cat, cur.item_hash) > 0u8 { return qm_upgrade_only(mut n, mut pinv, pi, cur) }
-    if machine_quick_input_valid(cat, rb, n.kind, n.pos.dim, cur) {
-        return qm_to_slots(cat, mut n, mut pinv, pi, cur, 0u64, 1u64, im, false)
-    }
-    if is_fuel { return qm_to_slots(cat, mut n, mut pinv, pi, cur, 1u64, 2u64, im, true) }
-    if pi >= 9u64 { return qm_to_pinv(mut pinv, pi, cur, 0u64, 9u64, im) }
-    qm_to_pinv(mut pinv, pi, cur, 9u64, 36u64, im)
-}
-
-// Soulium Spawner container: upgrade, recipe input (slot 0), fuel (slot 1), player fallback.
-priv fn qm_spawner(
-    cat: MaCatalog,
-    rb: MaRecipeBook,
-    mut n: MaNode,
-    mut pinv: [MaStack; 36],
-    pi: u64,
-    cur: MaStack,
-    im: u32,
-    is_fuel: bool,
-) -> ClickOutcome needs { marrow.WorldRead, marrow.Data } {
-    if cat_upgrade_tier(cat, cur.item_hash) > 0u8 { return qm_upgrade_only(mut n, mut pinv, pi, cur) }
-    if match_spawner(cat, rb, cur).is_some() {
-        return qm_to_slots(cat, mut n, mut pinv, pi, cur, 0u64, 1u64, im, false)
-    }
-    if is_fuel { return qm_to_slots(cat, mut n, mut pinv, pi, cur, 1u64, 2u64, im, true) }
-    if pi >= 9u64 { return qm_to_pinv(mut pinv, pi, cur, 0u64, 9u64, im) }
-    qm_to_pinv(mut pinv, pi, cur, 9u64, 36u64, im)
-}
-
-// Soul Extractor container: the jar branch precedes the recipe input.
-priv fn qm_soul_extractor(
-    cat: MaCatalog,
-    rb: MaRecipeBook,
-    mut n: MaNode,
-    mut pinv: [MaStack; 36],
-    pi: u64,
-    cur: MaStack,
-    im: u32,
-    is_fuel: bool,
-) -> ClickOutcome needs { marrow.WorldRead, marrow.Data } {
-    if cat_upgrade_tier(cat, cur.item_hash) > 0u8 { return qm_upgrade_only(mut n, mut pinv, pi, cur) }
-    if cur.item_hash == cat.h_soul_jar {
-        return qm_to_slots(cat, mut n, mut pinv, pi, cur, 2u64, 3u64, im, false)
-    }
-    if match_soul_extraction(cat, rb, cur).is_some() {
-        return qm_to_slots(cat, mut n, mut pinv, pi, cur, 0u64, 1u64, im, false)
-    }
-    if is_fuel { return qm_to_slots(cat, mut n, mut pinv, pi, cur, 1u64, 2u64, im, true) }
-    if pi >= 9u64 { return qm_to_pinv(mut pinv, pi, cur, 0u64, 9u64, im) }
-    qm_to_pinv(mut pinv, pi, cur, 9u64, 36u64, im)
-}
-
-// Harvester container: fuel is slot 0; player fallback covers all 27 main slots.
-priv fn qm_harvester(
-    cat: MaCatalog,
-    mut n: MaNode,
-    mut pinv: [MaStack; 36],
-    pi: u64,
-    cur: MaStack,
-    im: u32,
-    is_fuel: bool,
-) -> ClickOutcome {
-    if cat_upgrade_tier(cat, cur.item_hash) > 0u8 { return qm_upgrade_only(mut n, mut pinv, pi, cur) }
-    if is_fuel { return qm_to_slots(cat, mut n, mut pinv, pi, cur, 0u64, 1u64, im, true) }
-    if pi >= 9u64 { return qm_to_pinv(mut pinv, pi, cur, 0u64, 9u64, im) }
-    qm_to_pinv(mut pinv, pi, cur, 9u64, 36u64, im)
-}
-
-// Ore Infuser container: upgrade slot, recipe inputs (slots 0 and 1), fuel slot 2, then
-// the player inventory fallback.
-priv fn qm_ore_infuser(
-    cat: MaCatalog,
-    rb: MaRecipeBook,
-    mut n: MaNode,
-    mut pinv: [MaStack; 36],
-    pi: u64,
-    cur: MaStack,
-    im: u32,
-    is_fuel: bool,
-) -> ClickOutcome needs { marrow.WorldRead, marrow.Data } {
-    if cat_upgrade_tier(cat, cur.item_hash) > 0u8 { return qm_upgrade_only(mut n, mut pinv, pi, cur) }
-    if machine_quick_input_valid(cat, rb, BE_ORE_INFUSER, n.pos.dim, cur) {
-        return qm_to_slots(cat, mut n, mut pinv, pi, cur, 0u64, 2u64, im, false)
-    }
-    if is_fuel { return qm_to_slots(cat, mut n, mut pinv, pi, cur, 2u64, 3u64, im, true) }
-    if pi >= 9u64 { return qm_to_pinv(mut pinv, pi, cur, 0u64, 9u64, im) }
-    qm_to_pinv(mut pinv, pi, cur, 9u64, 36u64, im)
-}
-
 /// Upstream container quick-move routing for one of the six FE-powered machines when the
 /// source is a player inventory slot (`VSLOT_PLAYER_BASE..VSLOT_PLAYER_BASE + 36`).
 pub fn apply_machine_quick_move(
@@ -221,21 +24,32 @@ pub fn apply_machine_quick_move(
     let pi: u64 = (vslot - VSLOT_PLAYER_BASE).to_u64()
     let cur: MaStack = pinv[pi]
     if stack_is_empty(cur) { return qm_noop() }
-    let im: u32 = if ctx.src_max == 0u32 { cat_max_stack_default(cat, cur.item_hash) } else { ctx.src_max }
-    if n.kind == BE_FURNACE || n.kind == BE_REPROCESSOR {
-        return qm_furnace_like(cat, rb, mut n, mut pinv, pi, cur, im, ctx.src_is_fuel)
+    if !be_is_powered(n.kind) { return qm_noop() }
+    if cat_upgrade_tier(cat, cur.item_hash) > 0u8 {
+        if !stack_is_empty(n.upgrade) { return qm_noop() }
+        n.upgrade = stack_new(cur.item_hash, 1u32, cur.meta_id)
+        pinv[pi] = stack_new(cur.item_hash, cur.count - 1u32, cur.meta_id)
+        return qm_changed()
     }
-    if n.kind == BE_SPAWNER {
-        return qm_spawner(cat, rb, mut n, mut pinv, pi, cur, im, ctx.src_is_fuel)
+
+    // Commit to one destination. A full input never spills into the fuel
+    // slot or player inventory, even when the item could also be burned.
+    let limit = stack_limit_or_default(cat, cur.item_hash, ctx.src_max)
+    let fuel = machine_fuel_slot(n.kind)
+    let left = if n.kind == BE_SOUL_EXTRACTOR && cur.item_hash == cat.h_soul_jar {
+        insert_stacks(mut n.slots[2u64..3u64], cur, node_slot_limit(n.kind, 2u64, limit))
+    } else if machine_quick_input_valid(cat, rb, n.kind, n.pos.dim, cur) {
+        // The ore infuser has two equivalent inputs. Other machines have one.
+        let end = if n.kind == BE_ORE_INFUSER { 2u64 } else { 1u64 }
+        insert_stacks(mut n.slots[0u64..end], cur, node_slot_limit(n.kind, 0u64, limit))
+    } else if ctx.src_is_fuel {
+        insert_stacks(mut n.slots[fuel..fuel + 1u64], cur, node_slot_limit(n.kind, fuel, limit))
+    } else if pi >= 9u64 {
+        insert_stacks(mut pinv[0u64..9u64], cur, limit)
+    } else {
+        insert_stacks(mut pinv[9u64..36u64], cur, limit)
     }
-    if n.kind == BE_SOUL_EXTRACTOR {
-        return qm_soul_extractor(cat, rb, mut n, mut pinv, pi, cur, im, ctx.src_is_fuel)
-    }
-    if n.kind == BE_HARVESTER {
-        return qm_harvester(cat, mut n, mut pinv, pi, cur, im, ctx.src_is_fuel)
-    }
-    if n.kind == BE_ORE_INFUSER {
-        return qm_ore_infuser(cat, rb, mut n, mut pinv, pi, cur, im, ctx.src_is_fuel)
-    }
-    qm_noop()
+    if left == cur { return qm_noop() }
+    pinv[pi] = left
+    qm_changed()
 }

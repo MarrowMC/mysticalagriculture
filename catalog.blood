@@ -563,3 +563,9 @@ pub fn cat_can_apply_augment(cat: MaCatalog, t: TinkerableSpec, aug_idx: u8, oth
 pub fn cat_max_stack_default(cat: MaCatalog, ih: u64) -> u32 {
     if cat_is_unstackable(cat, ih) { 1u32 } else { 64u32 }
 }
+
+/// A zero limit means the caller had no live stack information.
+@budget(max_heap_allocs: 0)
+pub fn stack_limit_or_default(cat: MaCatalog, item: u64, limit: u32) -> u32 {
+    if limit == 0u32 { cat_max_stack_default(cat, item) } else { limit }
+}

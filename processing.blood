@@ -23,34 +23,33 @@ priv fn ore_infuser_is_input(cat: MaCatalog, rb: MaRecipeBook, item_hash: u64) -
     false
 }
 
-/// The host supplies one stack at a time. Validate it against the same recipe
-/// book as processing before selecting a sided slot, including simulated inserts.
-pub fn machine_accepts_input(cat: MaCatalog, rb: MaRecipeBook, kind: u8, face: u8, input: MaStack, fuel: bool) -> bool needs { marrow.WorldRead, marrow.Data } {
-    if kind == BE_ORE_INFUSER {
-        if face >= 2u8 && fuel { return true }
-        return ore_infuser_is_input(cat, rb, input.item_hash)
-    }
-    if face != 1u8 { return true }
+/// The same recipe rules govern automation and shift-click. The host decides
+/// furnace recipes only for shift-click; sided insertion has its own policy.
+priv fn matches_machine_input(cat: MaCatalog, rb: MaRecipeBook, kind: u8, input: MaStack) -> bool needs { marrow.WorldRead, marrow.Data } {
     match kind {
         BE_REPROCESSOR => match_reprocessor(cat, rb, input.item_hash).is_some(),
         BE_SOUL_EXTRACTOR => match_soul_extraction(cat, rb, input).is_some(),
         BE_SPAWNER => match_spawner(cat, rb, input).is_some(),
-        _ => true,
+        BE_ORE_INFUSER => ore_infuser_is_input(cat, rb, input.item_hash),
+        _ => false,
     }
 }
 
-/// Recipe-aware validity of a stack a player shift-clicks into a powered machine's input
-/// slot. Mirrors each container's `isRecipeInput` gate; the Harvester has no recipe input.
+pub fn machine_accepts_input(cat: MaCatalog, rb: MaRecipeBook, kind: u8, face: u8, input: MaStack, fuel: bool) -> bool needs { marrow.WorldRead, marrow.Data } {
+    if kind == BE_ORE_INFUSER {
+        if face >= 2u8 && fuel { return true }
+    } else if face != 1u8 || (kind != BE_REPROCESSOR && kind != BE_SOUL_EXTRACTOR && kind != BE_SPAWNER) {
+        return true
+    }
+    matches_machine_input(cat, rb, kind, input)
+}
+
 pub fn machine_quick_input_valid(cat: MaCatalog, rb: MaRecipeBook, kind: u8, dim: i32, input: MaStack) -> bool needs { marrow.WorldRead, marrow.Data } {
     if stack_is_empty(input) { return false }
     if kind == BE_FURNACE {
         return marrow.WorldRead.match_cooking(dim, marrow.COOKING_SMELTING, input.item_hash, input.meta_id).is_some()
     }
-    if kind == BE_REPROCESSOR { return match_reprocessor(cat, rb, input.item_hash).is_some() }
-    if kind == BE_SOUL_EXTRACTOR { return match_soul_extraction(cat, rb, input).is_some() }
-    if kind == BE_SPAWNER { return match_spawner(cat, rb, input).is_some() }
-    if kind == BE_ORE_INFUSER { return ore_infuser_is_input(cat, rb, input.item_hash) }
-    false
+    matches_machine_input(cat, rb, kind, input)
 }
 
 /// A player can remove a partial jar manually; automation must wait for a full jar.
