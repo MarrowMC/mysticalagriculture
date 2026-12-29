@@ -1,0 +1,215 @@
+namespace mysticalagriculture
+
+// SimHost tests for Attack AOE (`augment_effects.blood` `attack_aoe_sweep`) against pinned
+// MysticalAgriculture 26.1.2-9.0.12 `AttackAOEAugment.onHitEntity`:
+// - no fixed 32-entity cap (upstream `getEntitiesOfClass` has no count limit);
+// - dense queries retry once with capacity for all matches (no duplicate hits);
+// - eligibility is `LivingEntity` only, skipping attacker + direct target, with the item
+//   cooldown and primary-target alliance gates;
+// - knockback direction `(sin(yaw), -cos(yaw))` at strength `0.4`, damage
+//   `5.0 + 5.0 * amplifier` from `minecraft:player_attack`.
+
+priv fn augment_blood_attack_ad(cat: MaCatalog) -> AugmentData {
+    let .Some(atk3) = cat_find_augment(cat, ma_hash("attack_aoe_iii_augment")) else {
+        return augment_data_empty()
+    }
+    AugmentData { slot0: atk3, slot1: AUG_SLOT_EMPTY, off_h: 0i8, off_v: 0i8 }
+}
+
+priv fn augment_blood_count_hits(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, eid: ai.EntityId) -> u32 {
+    std.sync.Shared.with_mutex<marrow.SimState, u32>(sim, |mut st: marrow.SimState| -> u32 {
+        let n: u32 = 0u32
+        let i: u64 = 0u64
+        while i < st.automation.damage_ex_calls.len() {
+            if st.automation.damage_ex_calls[i].target.bits == eid.bits { n += 1u32 }
+            i += 1u64
+        }
+        n
+    })
+}
+
+test "attack_aoe_sweep_hits_more_than_32_living_entities_once_each" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat: MaCatalog = MaCatalog.new()
+    let ad: AugmentData = augment_blood_attack_ad(cat)
+    assert augment_amp(cat, ad, AUG_ATTACK_AOE) == 3i32
+    let origin: marrow.Vec3d = marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let pe: ai.EntityId = marrow.sim_add_player(sim, 4242u32, 0i32, origin)
+    // Player is a living entity inside the box, so only the attacker-id exclusion keeps it safe.
+    marrow.sim_set_entity_flags(sim, pe, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_PLAYER)
+    let target: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:zombie", 0i32, origin, 0.25f32, 1.9f32, 20.0f32)
+    marrow.sim_set_entity_flags(sim, target, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
+    // 40 zombies stacked at the same position as the direct target and attacker (co-located
+    // mobs cannot be separated spatially), inside the amp-3 inflated box (x/z +-4.75, y +-0.75).
+    let mobs: [ai.EntityId; 40] = [ai.ENTITY_NULL; 40]
+    let i: u32 = 0u32
+    while i < 40u32 {
+        let e: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:zombie", 0i32, origin, 0.25f32, 1.6f32, 20.0f32)
+        marrow.sim_set_entity_flags(sim, e, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
+        mobs[i.to_u64()] = e
+        i += 1u32
+    }
+    // Non-living entities (item/arrow) inside the box must be skipped.
+    let item0: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:item", 0i32, marrow.Vec3d { x: 0.5f64, y: 64.1f64, z: 0.5f64 }, 0.25f32, 0.25f32, 1.0f32)
+    let item1: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:arrow", 0i32, marrow.Vec3d { x: -0.5f64, y: 64.5f64, z: -0.5f64 }, 0.25f32, 0.25f32, 1.0f32)
+    // Living entities outside the box (x +-4.75) must not be touched.
+    let outside_a: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:zombie", 0i32, marrow.Vec3d { x: 20.0f64, y: 64.0f64, z: 0.0f64 }, 0.25f32, 1.6f32, 20.0f32)
+    marrow.sim_set_entity_flags(sim, outside_a, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
+    let outside_b: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:zombie", 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 20.0f64 }, 0.25f32, 1.6f32, 20.0f32)
+    marrow.sim_set_entity_flags(sim, outside_b, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
+
+    provide { marrow.SimHost(sim) } {
+        attack_aoe_sweep(cat, ad, 4242u32, target, 0.0f32)
+    }
+    let ateid: u64 = live_entity_id(4242u32).bits
+    let dtype: u64 = mc_hash("player_attack")
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        assert st.automation.damage_ex_calls.len() == 40u64
+        assert st.ei.knockbacks.len() == 40u64
+        let k: u64 = 0u64
+        while k < 40u64 {
+            let c = st.automation.damage_ex_calls[k]
+            assert c.amount == 20.0f32
+            assert c.damage_type == dtype
+            assert c.attacker.bits == ateid
+            assert c.target.bits != target.bits
+            assert c.target.bits != pe.bits
+            assert c.target.bits != live_entity_id(4242u32).bits
+            assert (c.target.bits & 0xFFFF_FFFFu64) != 4242u64
+            assert c.target.bits != item0.bits && c.target.bits != item1.bits
+            assert c.target.bits != outside_a.bits && c.target.bits != outside_b.bits
+            let (kb, ks, kx, kz) = st.ei.knockbacks[k]
+            assert kb == c.target.bits && ks == 0.4f32
+            assert std.f64.abs(kx) < 0.000001f64 && std.f64.abs(kz + 1.0f64) < 0.000001f64
+            k += 1u64
+        }
+    })
+    let j: u32 = 0u32
+    while j < 40u32 {
+        assert augment_blood_count_hits(sim, mobs[j.to_u64()]) == 1u32
+        j += 1u32
+    }
+    assert augment_blood_count_hits(sim, target) == 0u32
+    assert augment_blood_count_hits(sim, pe) == 0u32
+    assert augment_blood_count_hits(sim, item0) == 0u32
+    assert augment_blood_count_hits(sim, item1) == 0u32
+    assert augment_blood_count_hits(sim, outside_a) == 0u32
+    assert augment_blood_count_hits(sim, outside_b) == 0u32
+}
+
+test "attack_aoe_sweep_dense_box_retries_without_loss_or_duplicates" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat: MaCatalog = MaCatalog.new()
+    let ad: AugmentData = augment_blood_attack_ad(cat)
+    let origin: marrow.Vec3d = marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let pe: ai.EntityId = marrow.sim_add_player(sim, 4242u32, 0i32, marrow.Vec3d { x: 30.0f64, y: 64.0f64, z: 30.0f64 })
+    marrow.sim_set_entity_flags(sim, pe, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_PLAYER)
+    let target: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:zombie", 0i32, origin, 0.25f32, 1.9f32, 20.0f32)
+    marrow.sim_set_entity_flags(sim, target, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
+    // 200 living entities in a 20x10 grid inside the box exercise the retry path.
+    let mobs: [ai.EntityId; 200] = [ai.ENTITY_NULL; 200]
+    let i: u32 = 0u32
+    while i < 200u32 {
+        let x: f64 = -4.0f64 + (i % 20u32).to_f64() * 0.4f64
+        let z: f64 = -4.0f64 + (i / 20u32).to_f64() * 0.4f64
+        let e: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:zombie", 0i32, marrow.Vec3d { x: x, y: 64.0f64, z: z }, 0.15f32, 1.6f32, 20.0f32)
+        marrow.sim_set_entity_flags(sim, e, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
+        mobs[i.to_u64()] = e
+        i += 1u32
+    }
+    provide { marrow.SimHost(sim) } {
+        attack_aoe_sweep(cat, ad, 4242u32, target, 0.0f32)
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        assert st.automation.damage_ex_calls.len() == 200u64
+        assert st.ei.knockbacks.len() == 200u64
+        let k: u64 = 0u64
+        while k < 200u64 {
+            assert st.automation.damage_ex_calls[k].amount == 20.0f32
+            k += 1u64
+        }
+    })
+    let j: u32 = 0u32
+    while j < 200u32 {
+        assert augment_blood_count_hits(sim, mobs[j.to_u64()]) == 1u32
+        j += 1u32
+    }
+    assert augment_blood_count_hits(sim, target) == 0u32
+}
+
+test "attack_aoe_sweep_negative_gates_and_target_eligibility" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat: MaCatalog = MaCatalog.new()
+    let ad: AugmentData = augment_blood_attack_ad(cat)
+    let origin: marrow.Vec3d = marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let pe: ai.EntityId = marrow.sim_add_player(sim, 4242u32, 0i32, origin)
+    marrow.sim_set_entity_flags(sim, pe, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_PLAYER)
+    let target: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:zombie", 0i32, origin, 0.25f32, 1.9f32, 20.0f32)
+    marrow.sim_set_entity_flags(sim, target, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
+    let inside: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:cow", 0i32, marrow.Vec3d { x: 2.0f64, y: 64.0f64, z: 0.0f64 }, 0.45f32, 1.4f32, 10.0f32)
+    marrow.sim_set_entity_flags(sim, inside, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
+    let nonliving: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:item", 0i32, marrow.Vec3d { x: -2.0f64, y: 64.0f64, z: 0.0f64 }, 0.25f32, 0.25f32, 1.0f32)
+    let outside: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:cow", 0i32, marrow.Vec3d { x: 20.0f64, y: 64.0f64, z: 0.0f64 }, 0.45f32, 1.4f32, 10.0f32)
+    marrow.sim_set_entity_flags(sim, outside, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
+
+    // Allied primary target blocks the entire sweep (upstream `!player.isAlliedTo(target)`).
+    marrow.sim_set_entity_allied(sim, pe, target, true)
+    provide { marrow.SimHost(sim) } {
+        attack_aoe_sweep(cat, ad, 4242u32, target, 0.0f32)
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        assert st.automation.damage_ex_calls.len() == 0u64
+        assert st.ei.knockbacks.len() == 0u64
+    })
+
+    // Existing item cooldown blocks the sweep as well.
+    marrow.sim_set_entity_allied(sim, pe, target, false)
+    provide { marrow.SimHost(sim) } {
+        attack_aoe_sweep(cat, ad, 4242u32, target, 0.5f32)
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        assert st.automation.damage_ex_calls.len() == 0u64
+        assert st.ei.knockbacks.len() == 0u64
+    })
+
+    // Missing direct target (entity_get fails) does nothing.
+    provide { marrow.SimHost(sim) } {
+        attack_aoe_sweep(cat, ad, 4242u32, ai.EntityId { bits: (1u64 << 32u64) | 9999u64 }, 0.0f32)
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        assert st.automation.damage_ex_calls.len() == 0u64
+        assert st.ei.knockbacks.len() == 0u64
+    })
+
+    // No Attack AOE augment -> no sweep even with cooldown ready.
+    let empty_ad: AugmentData = augment_data_empty()
+    provide { marrow.SimHost(sim) } {
+        attack_aoe_sweep(cat, empty_ad, 4242u32, target, 0.0f32)
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        assert st.automation.damage_ex_calls.len() == 0u64
+        assert st.ei.knockbacks.len() == 0u64
+    })
+
+    // Ready cooldown: only the living entity inside the box (not target, attacker, non-living,
+    // or out-of-box living entity) is hit once with the amp-3 damage and knockback.
+    provide { marrow.SimHost(sim) } {
+        attack_aoe_sweep(cat, ad, 4242u32, target, 0.0f32)
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        assert st.automation.damage_ex_calls.len() == 1u64
+        assert st.ei.knockbacks.len() == 1u64
+        assert st.automation.damage_ex_calls[0u64].target.bits == inside.bits
+        assert st.automation.damage_ex_calls[0u64].amount == 20.0f32
+        assert st.automation.damage_ex_calls[0u64].attacker.bits == live_entity_id(4242u32).bits
+        assert st.ei.knockbacks[0u64].0 == inside.bits
+        assert st.ei.knockbacks[0u64].1 == 0.4f32
+    })
+    assert augment_blood_count_hits(sim, target) == 0u32
+    assert augment_blood_count_hits(sim, pe) == 0u32
+    assert augment_blood_count_hits(sim, nonliving) == 0u32
+    assert augment_blood_count_hits(sim, outside) == 0u32
+}

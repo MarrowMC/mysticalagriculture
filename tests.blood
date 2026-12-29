@@ -45,10 +45,10 @@ test "catalog counts and recipe book completeness" {
     assert rb.reprocessor.len() == 136u64
     assert rb.soul_extraction.len() == 39u64
     assert rb.spawner.len() == 22u64
-    assert rb.smelting.len() == 80u64
+    assert rb.ore_infusion.len() == 39u64
     assert rb.shaped_custom.len() == 94u64
     assert rb.farmland_till.len() == 7u64
-    assert rb.fuels.len() >= 60u64
+    assert rb.spawn_pool.len() == 30u64
 }
 
 test "MCNT content blob builds and validates exact 210 blocks and 593 items" {
@@ -118,6 +118,18 @@ test "augment codec, compatibility, and duplicate-kind rejection" {
     assert awk_chest.slots == 2u8
     assert cat_can_apply_augment(cat, awk_chest, hb1, flight)
     assert !cat_can_apply_augment(cat, awk_chest, hb2, hb1)
+}
+
+test "XP Capsule uses rounded tenths only to choose the deposit branch" {
+    assert xp_to_take_from_player(0i32, 0.0f32) == 0i32
+    assert xp_to_take_from_player(0i32, 1.0f32 / 7.0f32) == 1i32
+    assert xp_to_take_from_player(10i32, 0.0f32) == 25i32
+    assert xp_to_take_from_player(10i32, 1.0f32 / 27.0f32) == 25i32
+    assert xp_to_take_from_player(10i32, 2.0f32 / 27.0f32) == 2i32
+    // Level 28 has a 102-point bar; just below 5% takes level 27's 97 XP.
+    assert xp_to_take_from_player(28i32, 0.04999f32) == 97i32
+    assert xp_to_take_from_player(28i32, 0.05f32) == 5i32
+    assert xp_to_give_to_player(10i32, 1.0f32 / 27.0f32) == 26i32
 }
 
 test "crystal tint, XP math, and upgrade multipliers" {
@@ -237,6 +249,23 @@ test "config command permissions and bounds" {
     assert rst.changed && cfg == MaConfig.default()
 }
 
+test "double click gathers matching components from real slots only" {
+    let cat = MaCatalog.new()
+    let n = MaNode.new(pos_key(0i32, 1i32, 64i32, 1i32), BE_HARVESTER, 2u8)
+    let pinv: [MaStack; 36] = [stack_empty(); 36]
+    let item = ma_hash("iron_essence")
+    let carried = stack_new(item, 1u32, 7u32)
+    n.slots[1u64] = stack_new(item, 40u32, 7u32)
+    n.slots[2u64] = stack_new(item, 15u32, 8u32)
+    pinv[0u64] = stack_new(item, 30u32, 7u32)
+    let ctx = ClickContext { carried_is_fuel: false, src_is_fuel: false, carried_max: 64u32, src_max: 64u32, creative: false }
+    let bad = apply_node_click(cat, mut n, mut pinv, mut carried, 99i32, ACT_PICKUP_MATCHING, 0u8, ctx)
+    assert !bad.changed && carried.count == 1u32
+    let ok = apply_node_click(cat, mut n, mut pinv, mut carried, 1i32, ACT_PICKUP_MATCHING, 0u8, ctx)
+    assert ok.changed && carried.count == 64u32 && pinv[0u64].count == 7u32
+    assert stack_is_empty(n.slots[1u64]) && n.slots[2u64].count == 15u32
+}
+
 test "randomized container click conservation fuzz (Reprocessor, Enchanter 512-cap, Harvester)" {
     let cat: MaCatalog = MaCatalog.new()
     let h_seed: u64 = ma_hash("iron_seeds")
@@ -273,7 +302,8 @@ test "randomized container click conservation fuzz (Reprocessor, Enchanter 512-c
             let arg: u8 = if act == ACT_HOTBAR_SWAP { rng_u32(mut rng, 9u32).to_u8() } else { rng_u32(mut rng, 2u32).to_u8() }
             let cf: bool = carried.item_hash == h_coal
             let sf: bool = if vslot >= VSLOT_PLAYER_BASE { pinv[(vslot - VSLOT_PLAYER_BASE).to_u64()].item_hash == h_coal } else { false }
-            let out: ClickOutcome = apply_node_click(cat, mut n, mut pinv, mut carried, vslot, act, arg, cf, sf, 64u32, 64u32, false)
+            let ctx = ClickContext { carried_is_fuel: cf, src_is_fuel: sf, carried_max: 64u32, src_max: 64u32, creative: false }
+            let out: ClickOutcome = apply_node_click(cat, mut n, mut pinv, mut carried, vslot, act, arg, ctx)
             if !stack_is_empty(out.dropped) {
                 if out.dropped.item_hash == h_seed { d_seed += out.dropped.count }
                 else if out.dropped.item_hash == h_coal { d_coal += out.dropped.count }
@@ -320,11 +350,12 @@ test "harvester scan covers exact 3x3 square in front of facing" {
     let si: i32 = -1i32
     let p: PosKey = pos_key(0i32, 10i32, 64i32, 10i32)
     let first: PosKey = harvester_next_pos(p, 2u8, 1i32, mut si) // north -> center (10, 64, 8)
-    assert first == pos_key(0i32, 9i32, 64i32, 7i32)
-    let k: u32 = 0u32
-    while k < 8u32 {
-        let _ = harvester_next_pos(p, 2u8, 1i32, mut si)
-        k += 1u32
+    assert first == pos_key(0i32, 9i32, 64i32, 9i32)
+    let k: i32 = 1i32
+    while k < 9i32 {
+        let next = harvester_next_pos(p, 2u8, 1i32, mut si)
+        assert next == pos_key(0i32, 9i32 + k % 3i32, 64i32, 9i32 - k / 3i32)
+        k += 1i32
     }
     let wrap: PosKey = harvester_next_pos(p, 2u8, 1i32, mut si)
     assert wrap == first

@@ -1,0 +1,56 @@
+namespace mysticalagriculture
+
+// HND-01 PathfinderMob membership tests derived from Minecraft 26.4.1 client jar
+// (`EntityTypes` field classes traced through `extends` to `PathfinderMob`).
+
+test "vanilla pathfinder membership matches 26.4.1 client jars" {
+    let pathfinder_names: [str; 23] = [
+        "pig", "cow", "zombie", "creeper", "skeleton", "villager", "wolf",
+        "wither", "wither_skeleton", "enderman", "allay", "happy_ghast",
+        "copper_golem", "armadillo", "camel_husk", "nautilus", "parched",
+        "zombie_nautilus", "slime", "magma_cube", "sulfur_cube", "frostbite", "warden",
+    ]
+    let i: u64 = 0u64
+    while i < 23u64 {
+        assert vanilla_entity_pathfinder(mc_hash(pathfinder_names[i])) == .Some(true)
+        i += 1u64
+    }
+    let non_pathfinder_names: [str; 20] = [
+        "armor_stand", "player", "bat", "ghast", "phantom", "ender_dragon",
+        "cushion", "mannequin", "marker", "interaction", "item", "arrow",
+        "experience_orb", "trident", "oak_boat", "minecart", "wither_skull",
+        "ice_ball", "poplar_boat", "breeze_wind_charge",
+    ]
+    let j: u64 = 0u64
+    while j < 20u64 {
+        assert vanilla_entity_pathfinder(mc_hash(non_pathfinder_names[j])) == .Some(false)
+        j += 1u64
+    }
+    assert vanilla_entity_pathfinder(full_hash("mymod:robot")) == .None
+    assert vanilla_entity_pathfinder(0u64) == .None
+}
+
+test "inferium drop candidate uses exact membership and preserves modded mobs" {
+    let cat: MaCatalog = MaCatalog.new()
+    assert inferium_drop_candidate(cat, mc_hash("pig"))
+    assert inferium_drop_candidate(cat, mc_hash("wither"))
+    assert !inferium_drop_candidate(cat, mc_hash("slime"))
+    assert !inferium_drop_candidate(cat, mc_hash("magma_cube"))
+    assert inferium_drop_candidate(cat, mc_hash("sulfur_cube"))
+    assert inferium_drop_candidate(cat, mc_hash("frostbite"))
+    assert inferium_drop_candidate(cat, mc_hash("happy_ghast"))
+
+    assert !inferium_drop_candidate(cat, mc_hash("armor_stand"))
+    assert !inferium_drop_candidate(cat, mc_hash("player"))
+    assert !inferium_drop_candidate(cat, mc_hash("bat"))
+    assert !inferium_drop_candidate(cat, mc_hash("ghast"))
+    assert !inferium_drop_candidate(cat, mc_hash("phantom"))
+    assert !inferium_drop_candidate(cat, mc_hash("ender_dragon"))
+    assert !inferium_drop_candidate(cat, mc_hash("cushion"))
+    assert !inferium_drop_candidate(cat, mc_hash("mannequin"))
+    assert !inferium_drop_candidate(cat, mc_hash("item"))
+    assert !inferium_drop_candidate(cat, mc_hash("arrow"))
+    assert !inferium_drop_candidate(cat, 0u64)
+
+    assert inferium_drop_candidate(cat, full_hash("mymod:robot"))
+}

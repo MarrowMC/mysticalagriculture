@@ -33,7 +33,7 @@ priv fn st_place(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, x: i32, 
 }
 
 priv fn st_interact(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, x: i32, y: i32, z: i32, bh: u64, sneak: bool) needs {
-    marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save
+    marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save
 } {
     let ev: marrow.EventContext = marrow.event_context_empty()
     ev.dim = 0i32
@@ -129,6 +129,97 @@ test "mcnt_view_exact_table_counts" {
     let .Some(mc_ee) = v.item_extras(raw.view_of(), mc_i) else { assert false; return }
     let mc_ex: content.ItemExtras = v.decode_item_extras(raw.view_of(), mc_ee)
     assert mc_ex.craft_remainder == "mysticalagriculture:master_infusion_crystal"
+}
+
+test "infusion returns the milk buckets to their pedestals and a held wand collects output" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let milk = mc_hash("milk_bucket")
+    let bucket = mc_hash("bucket")
+    let altar = ma_hash("infusion_altar")
+    let pedestal = ma_hash("infusion_pedestal")
+    let wand = ma_hash("wand")
+    marrow.sim_set_item_craft_props(sim, milk, 0u32, marrow.ItemCraftProps {
+        fuel_burn_ticks: 0u32, fuel_speed_x1000: 0u32, compost_chance_bps: 0u16,
+        craft_remainder_count: 1u16, craft_remainder_meta_id: 0u32, craft_remainder_hash: bucket,
+        repair_tag_hash: 0u64, repair_count: 0u32,
+    }, [])
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        st_place(sim, 5i32, 64i32, 5i32, altar)
+        let i: u64 = 0u64
+        while i < 8u64 {
+            let (dx, dz) = INFUSION_OFFSETS[i]
+            st_place(sim, 5i32 + dx, 64i32, 5i32 + dz, pedestal)
+            let item = if i % 2u64 == 0u64 { milk } else { ma_hash("imperium_essence") }
+            assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(item, 1u32, 0u32)))
+            st_interact(sim, 1u32, 5i32 + dx, 64i32, 5i32 + dz, pedestal, false)
+            i += 1u64
+        }
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(ma_hash("blank_augment"), 1u32, 0u32)))
+        st_interact(sim, 1u32, 5i32, 64i32, 5i32, altar, false)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(wand, 1u32, 0u32)))
+        st_interact(sim, 1u32, 5i32, 64i32, 5i32, altar, false)
+        let t: u32 = 0u32
+        while t < 100u32 { on_server_tick(); t += 1u32 }
+        st_interact(sim, 1u32, 5i32, 64i32, 5i32, altar, false)
+        assert marrow.WorldRead.player_slot_get(1u32, 0u16).key.bits == wand
+        assert marrow.WorldRead.player_slot_get(1u32, 1u16).key.bits == ma_hash("poison_resistance_augment")
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
+        i = 0u64
+        while i < 8u64 {
+            let (dx, dz) = INFUSION_OFFSETS[i]
+            st_interact(sim, 1u32, 5i32 + dx, 64i32, 5i32 + dz, pedestal, false)
+            let got = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+            if i % 2u64 == 0u64 { assert got.item_hash == bucket && got.count == 1u32 }
+            else { assert stack_is_empty(got) }
+            assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
+            i += 1u64
+        }
+    }
+}
+
+test "sickle queues vertical plant breaks, respects vetoes and skips recursive area harvests" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let plant = mc_hash("short_grass")
+    marrow.sim_register_block_state(sim, 91u32, "minecraft:short_grass", true, 0u32, 0.0f32, [])
+    marrow.sim_register_block_state(sim, 92u32, "minecraft:stone", false, 0u32, 1.5f32, [])
+    marrow.sim_add_named_tag(sim, marrow.TAG_KIND_BLOCK, "mysticalagriculture:mineable/sickle", [plant])
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let sickle = stack_new(ma_hash("iron_sickle"), 1u32, 0u32)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(sickle))
+        marrow.WorldWrite.set_block(0i32, 4i32, 65i32, 4i32, 91u32)
+        marrow.WorldWrite.set_block(0i32, 5i32, 64i32, 4i32, 91u32)
+        marrow.WorldWrite.set_block(0i32, 3i32, 64i32, 4i32, 92u32)
+        let ev = marrow.event_context_empty()
+        ev.player_id = 1u32
+        ev.x = 4i32
+        ev.y = 64i32
+        ev.z = 4i32
+        ev.block_state_id = 91u32
+        ev.block_hash = plant
+        ev.flags = marrow.EV_FLAG_QUEUED
+        marrow.sim_set_event_context(sim, ev)
+        on_block_break()
+        assert marrow.sim_drain_player_break_blocks(sim) == 0u32
+        ev.flags = 0u32
+        marrow.sim_set_event_context(sim, ev)
+        on_block_break()
+        marrow.sim_set_player_break_block_veto(sim, 0i32, 5i32, 64i32, 4i32, true)
+        assert marrow.sim_drain_player_break_blocks(sim) == 1u32
+        let broken = marrow.sim_player_broken_blocks(sim)
+        assert broken.len() == 1u64 && broken[0u64].y == 65i32
+        assert marrow.WorldRead.get_block(0i32, 5i32, 64i32, 4i32) == 91u32
+        assert marrow.WorldRead.get_block(0i32, 3i32, 64i32, 4i32) == 92u32
+    }
 }
 
 test "simhost_infusion_and_awakening_altars_atomic_craft" {
@@ -320,11 +411,11 @@ test "simhost_tinkering_table_install_and_flight_augment" {
         st_interact(sim, 1u32, 1i32, 64i32, 0i32, h_tt, false)
 
         let buf: [u8; 16] = [0u8; 16]
-        let n1: u64 = encode_c2s(.Click { screen_id: SCREEN_TINKERING, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let n1: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_TINKERING, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n1])
-        let n2: u64 = encode_c2s(.Click { screen_id: SCREEN_TINKERING, vslot: 201i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let n2: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_TINKERING, vslot: 201i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n2])
-        let n3: u64 = encode_c2s(.Click { screen_id: SCREEN_TINKERING, vslot: 0i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let n3: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_TINKERING, vslot: 0i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n3])
         on_net_c2s()
 
@@ -338,6 +429,118 @@ test "simhost_tinkering_table_install_and_flight_augment" {
         on_server_tick()
         assert marrow.WorldWrite.set_player_slot(1u32, SLOT_CHESTPLATE, marrow.stack_handle_empty())
         on_server_tick()
+    }
+}
+
+test "inferium excludes armor stands but drops from a pig at 100 percent" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        marrow.Save.cfg_set("ma.inferiumDropChance", "1.0")
+        on_init()
+        on_world_load()
+        let victim: marrow.LivingDeathEvent = marrow.LivingDeathEvent {
+            kind: marrow.LIVING_DEATH_EV_DEATH, flags: 0u32, dim: 0i32, from_dim: 0i32,
+            player_id: 0u32, old_player_id: 0u32,
+            entity_id: live_entity_id(99u32), attacker_id: ai.ENTITY_NULL, direct_id: ai.ENTITY_NULL,
+            damage_type_hash: mc_hash("fall"), entity_type_hash: mc_hash("armor_stand"),
+            pos: marrow.Vec3d { x: 1.0, y: 64.0, z: 1.0 },
+        }
+        marrow.sim_set_living_death_event(sim, .Some(victim))
+        on_living_death()
+        assert marrow.sim_dropped_items_ex(sim).is_empty()
+        victim.entity_type_hash = mc_hash("pig")
+        marrow.sim_set_living_death_event(sim, .Some(victim))
+        on_living_death()
+        assert marrow.sim_dropped_items_ex(sim).len() == 1u64
+    }
+}
+
+priv fn st_use_area(hoe: bool, sneak: bool, attached: bool) -> u32 {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let cat = MaCatalog.new()
+    let id = if hoe { ma_hash("supremium_hoe") } else { ma_hash("supremium_shovel") }
+    let aug = if hoe { ma_hash("tilling_aoe_iv_augment") } else { ma_hash("pathing_aoe_iv_augment") }
+    let .Some(idx) = cat_find_augment(cat, aug) else { assert false; return 0u32 }
+    marrow.sim_register_block_state(sim, 701u32, "minecraft:dirt", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, 702u32, "minecraft:farmland[moisture=0]", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, 703u32, "minecraft:dirt_path", false, 0u32, 0.5f32, [])
+    let changed: u32 = 0u32
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let ad = augment_data_empty()
+        ad.slot0 = idx
+        let meta = if attached { write_augments(0u32, ad) } else { 0u32 }
+        if attached { assert read_augments(cat, meta).slot0 == idx }
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(id, 1u32, meta)))
+        let ev = marrow.event_context_empty()
+        ev.player_id = 1u32
+        ev.item_hash = id
+        ev.meta_id = meta
+        ev.hook_id = 35u16
+        ev.x = 6i32
+        ev.y = 64i32
+        ev.z = 6i32
+        ev.face = 1u8
+        ev.flags = if sneak { EV_SNEAKING } else { 0u32 }
+        let i: i32 = 0i32
+        while i < 81i32 {
+            marrow.WorldWrite.set_block(0i32, 2i32 + i % 9i32, 64i32, 2i32 + i / 9i32, 701u32)
+            i += 1i32
+        }
+        marrow.sim_set_event_context(sim, ev)
+        on_item_action()
+        i = 0i32
+        while i < 81i32 {
+            let sid = marrow.WorldRead.get_block(0i32, 2i32 + i % 9i32, 64i32, 2i32 + i / 9i32)
+            if i != 40i32 && sid != 701u32 {
+                if hoe { assert sid == 702u32 } else { assert sid == 703u32 }
+                changed += 1u32
+            }
+            i += 1i32
+        }
+    }
+    changed
+}
+
+test "area_no_augment_preserves_neighbors" { assert st_use_area(true, false, false) == 0u32 }
+test "area_standing_hoe" { assert st_use_area(true, false, true) == 0u32 }
+test "area_crouching_hoe" { assert st_use_area(true, true, true) == 80u32 }
+test "area_standing_shovel" { assert st_use_area(false, false, true) == 0u32 }
+test "area_crouching_shovel" { assert st_use_area(false, true, true) == 80u32 }
+
+test "absorption last application belongs to player data and survives session removal" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    st_setup_player(sim, 2u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_entity_data_mod_id(sim, MA_NS)
+    let wi = marrow.world_info_empty()
+    wi.game_time = 9601i64
+    marrow.sim_set_world_info(sim, 0i32, wi)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        apply_absorption(1u32, 0u8)
+        assert absorb_last_tick(live_entity_id(1u32)) == 9601i64
+        assert absorb_last_tick(live_entity_id(2u32)) == 0i64
+        let ev = marrow.event_context_empty()
+        ev.player_id = 1u32
+        marrow.sim_set_event_context(sim, ev)
+        on_player_leave()
+        on_player_join()
+        wi.game_time = 19201i64
+        marrow.sim_set_world_info(sim, 0i32, wi)
+        apply_absorption(1u32, 0u8)
+        assert absorb_last_tick(live_entity_id(1u32)) == 9601i64
+        wi.game_time = 19202i64
+        marrow.sim_set_world_info(sim, 0i32, wi)
+        apply_absorption(1u32, 0u8)
+        assert absorb_last_tick(live_entity_id(1u32)) == 19202i64
     }
 }
 
@@ -365,6 +568,15 @@ test "simhost_soulium_dagger_siphon" {
         let j2: SoulJarData = read_soul_jar(cat, stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 2u16)).meta_id)
         assert j1.soul_idx == 0u8 && j1.milli == 1500u32
         assert j2.soul_idx == SOUL_NONE && j2.milli == 0u32
+
+        let enchs: [marrow.ItemEnchantment; 64] = [marrow.ItemEnchantment { hash: 0u64, level: 1u32 }; 64]
+        let i: u64 = 0u64
+        while i < 63u64 { enchs[i].hash = i + 1u64; i += 1u64 }
+        enchs[63u64] = marrow.ItemEnchantment { hash: cat.h_ench_siphoner, level: 2u32 }
+        let details = marrow.sim_item_details_new(1u32, 0u32, 500u32, 0u64, 0u32, "Dagger", "", enchs, [], "", "", [])
+        marrow.sim_set_player_item_details(sim, 1u32, 0u16, move details)
+        assert enchantment_level(1u32, 0u16, cat.h_ench_siphoner) == 2u32
+        assert enchantment_level(1u32, 0u16, cat.h_ench_enlightenment) == 0u32
     }
 }
 test "simhost_powered_machines_reprocessor_furnace_ore_infuser_soul_extractor" {
@@ -391,11 +603,11 @@ test "simhost_powered_machines_reprocessor_furnace_ore_infuser_soul_extractor" {
         assert marrow.WorldWrite.set_player_slot(1u32, 2u16, stack_to_handle(stack_new(ma_hash("iron_seeds"), 2u32, 0u32)))
         st_interact(sim, 1u32, 2i32, 64i32, 0i32, h_rep, false)
         let buf: [u8; 16] = [0u8; 16]
-        let a: u64 = encode_c2s(.Click { screen_id: SCREEN_REPROCESSOR, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let a: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_REPROCESSOR, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..a])
-        let b: u64 = encode_c2s(.Click { screen_id: SCREEN_REPROCESSOR, vslot: 201i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let b: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_REPROCESSOR, vslot: 201i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..b])
-        let c: u64 = encode_c2s(.Click { screen_id: SCREEN_REPROCESSOR, vslot: 202i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let c: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_REPROCESSOR, vslot: 202i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..c])
         on_net_c2s()
 
@@ -405,7 +617,7 @@ test "simhost_powered_machines_reprocessor_furnace_ore_infuser_soul_extractor" {
             t += 1i32
         }
         // Shift-click output slot 2 back to player inventory -> 4 iron_essence (2 seeds * 2)!
-        let d: u64 = encode_c2s(.Click { screen_id: SCREEN_REPROCESSOR, vslot: 2i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let d: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_REPROCESSOR, vslot: 2i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..d])
         on_net_c2s()
         let got: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
@@ -415,20 +627,27 @@ test "simhost_powered_machines_reprocessor_furnace_ore_infuser_soul_extractor" {
         let h_se: u64 = ma_hash("soul_extractor")
         st_place(sim, 3i32, 64i32, 0i32, h_se)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_upg, 1u32, 0u32)))
-        assert marrow.WorldWrite.set_player_slot(1u32, 1u16, stack_to_handle(stack_new(h_coal, 4u32, 0u32)))
+        // Coal is also a valid soul ingredient and therefore goes into slot 0.
+        // Charcoal is unambiguously fuel; verify both routes explicitly.
+        let fuel = mc_hash("charcoal")
+        marrow.sim_set_item_fuel(sim, fuel, marrow.FuelInfo {
+            burn_ticks: 1600i32, speed_mult: 1.0f32, remainder_hash: 0u64, remainder_meta_id: 0u32,
+        })
+        assert machine_quick_input_valid(cat, build_recipe_book(cat.crops.view_of()), BE_SOUL_EXTRACTOR, 0i32, stack_new(h_coal, 1u32, 0u32))
+        assert marrow.WorldWrite.set_player_slot(1u32, 1u16, stack_to_handle(stack_new(fuel, 4u32, 0u32)))
         assert marrow.WorldWrite.set_player_slot(1u32, 2u16, stack_to_handle(stack_new(mc_hash("armadillo_scute"), 2u32, 0u32)))
         assert marrow.WorldWrite.set_player_slot(1u32, 3u16, stack_to_handle(stack_new(cat.h_soul_jar, 1u32, 0u32)))
         st_interact(sim, 1u32, 3i32, 64i32, 0i32, h_se, false)
-        let s0: u64 = encode_c2s(.Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let s0: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..s0])
-        let s1: u64 = encode_c2s(.Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 201i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let s1: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 201i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..s1])
-        let s2: u64 = encode_c2s(.Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 202i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let s2: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 202i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..s2])
         // Pick up soul jar and place into slot 2 (jar slot)
-        let s3: u64 = encode_c2s(.Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 203i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
+        let s3: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 203i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..s3])
-        let s4: u64 = encode_c2s(.Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 2i32, act: ACT_PLACE_ALL, arg: 0u8 }, mut buf)
+        let s4: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 2i32, act: ACT_PLACE_ALL, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..s4])
         on_net_c2s()
         let t2: i32 = 0i32
@@ -436,7 +655,7 @@ test "simhost_powered_machines_reprocessor_furnace_ore_infuser_soul_extractor" {
             on_server_tick()
             t2 += 1i32
         }
-        let s5: u64 = encode_c2s(.Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 2i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let s5: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_SOUL_EXTRACTOR, vslot: 2i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..s5])
         on_net_c2s()
         let jar_out: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
@@ -445,11 +664,148 @@ test "simhost_powered_machines_reprocessor_furnace_ore_infuser_soul_extractor" {
     }
 }
 
+priv fn st_menu_serial(pid: u32) -> u32 needs { marrow.Core } {
+    let .Some(lease) = hk_claim() else { return 0u32 }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let .Some(i) = menu_index(sl[0u64].menus.view_of(), pid) else { return 0u32 }
+    sl[0u64].menus[i].serial
+}
+
+priv fn st_menu_packet(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, channel: u64) -> Vec<u8> {
+    std.sync.Shared.with_mutex<marrow.SimState, Vec<u8>>(sim, |mut host: marrow.SimState| -> Vec<u8> {
+        let i = host.sent.len()
+        while i > 0u64 {
+            i -= 1u64
+            let p: view marrow.SentPacket = host.sent[i]
+            if p.target is .Player { player_id } {
+                if player_id == pid && p.channel == channel && !p.payload.is_empty() && p.payload[0u64] == S2C_MENU {
+                    return clone_bytes_vec(p.payload.view_of())
+                }
+            }
+        }
+        Vec.new<u8>()
+    })
+}
+
+priv fn st_click_furnace(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, channel: u64, pid: u32, slot: i32, action: u8) needs {
+    marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Net, marrow.Save
+} {
+    let bytes: [u8; 16] = [0u8; 16]
+    let size = encode_menu_action(st_menu_serial(pid), .Click { screen_id: SCREEN_FURNACE, vslot: slot, act: action, arg: 0u8 }, mut bytes)
+    marrow.sim_push_packet(sim, channel, pid, bytes[0u64..size])
+    on_net_c2s()
+}
+
+test "concurrent furnace sessions isolate cursors, refund once and support reconnect" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    st_setup_player(sim, 2u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let cat = MaCatalog.new()
+    let furnace = ma_hash("furnace")
+    // SimHost has no vanilla recipe registry unless the test supplies it.
+    marrow.sim_add_cooking_recipe(sim, marrow.COOKING_SMELTING, mc_hash("raw_iron"), marrow.CookingMatch {
+        result: stack_to_handle(stack_new(mc_hash("iron_ingot"), 1u32, 0u32)), experience: 0.7f32, cooking_time: 200u32,
+    })
+    let iron = stack_new(mc_hash("raw_iron"), 3u32, 0u32)
+    let gold = stack_new(mc_hash("raw_gold"), 5u32, 0u32)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        st_place(sim, 1i32, 64i32, 0i32, furnace)
+        st_place(sim, 2i32, 64i32, 0i32, furnace)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(iron))
+        assert marrow.WorldWrite.set_player_slot(2u32, 0u16, stack_to_handle(gold))
+        st_interact(sim, 1u32, 1i32, 64i32, 0i32, furnace, false)
+        st_interact(sim, 2u32, 2i32, 64i32, 0i32, furnace, false)
+        st_click_furnace(sim, cat.chan_c2s, 1u32, VSLOT_PLAYER_BASE, ACT_QUICK_MOVE)
+        st_click_furnace(sim, cat.chan_c2s, 2u32, VSLOT_PLAYER_BASE, ACT_PICKUP_ALL)
+        assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(2u32, 0u16))
+        on_server_tick()
+        let p1 = st_menu_packet(sim, 1u32, cat.chan_s2c)
+        let p2 = st_menu_packet(sim, 2u32, cat.chan_s2c)
+        let .Some(one) = decode_menu(p1.view_of()) else { assert false; return }
+        let .Some(two) = decode_menu(p2.view_of()) else { assert false; return }
+        assert one.node.pos.x == 1i32 && one.node.slots[0u64] == iron && stack_is_empty(one.carried)
+        assert two.node.pos.x == 2i32 && two.carried == gold && stack_is_empty(two.node.slots[0u64])
+        let leave = marrow.event_context_empty()
+        leave.player_id = 2u32
+        marrow.sim_set_event_context(sim, leave)
+        on_player_leave()
+        on_player_leave()
+        assert stack_from_handle(marrow.WorldRead.player_slot_get(2u32, 0u16)) == gold
+        assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(2u32, 1u16))
+        st_click_furnace(sim, cat.chan_c2s, 2u32, VSLOT_PLAYER_BASE, ACT_PICKUP_ALL)
+        assert stack_from_handle(marrow.WorldRead.player_slot_get(2u32, 0u16)) == gold
+        on_player_join()
+        st_interact(sim, 2u32, 1i32, 64i32, 0i32, furnace, false)
+        on_server_tick()
+        let shared = st_menu_packet(sim, 2u32, cat.chan_s2c)
+        let .Some(reopened) = decode_menu(shared.view_of()) else { assert false; return }
+        assert reopened.serial != two.serial && reopened.node.slots[0u64] == iron
+        let stale: [u8; 16] = [0u8; 16]
+        let len = encode_menu_action(two.serial, .Close, mut stale)
+        marrow.sim_push_packet(sim, cat.chan_c2s, 2u32, stale[0u64..len])
+        on_net_c2s()
+        assert st_menu_serial(2u32) == reopened.serial
+        assert stack_is_empty(reopened.carried) && reopened.pinv[0u64] == gold
+        st_click_furnace(sim, cat.chan_c2s, 1u32, 0i32, ACT_PICKUP_ALL)
+        on_server_tick()
+        let update = st_menu_packet(sim, 2u32, cat.chan_s2c)
+        let .Some(second) = decode_menu(update.view_of()) else { assert false; return }
+        assert stack_is_empty(second.node.slots[0u64]) && stack_is_empty(second.carried)
+        marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, false)
+        on_server_tick()
+        assert stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16)) == iron
+        assert stack_from_handle(marrow.WorldRead.player_slot_get(2u32, 0u16)) == gold
+    }
+}
+
+test "remote menus re-intern component patches and reject partial state" {
+    let server = marrow.sim_new()
+    defer marrow.sim_close(move server)
+    let client = marrow.sim_new()
+    defer marrow.sim_close(move client)
+    let cat = MaCatalog.new()
+    let bytes = provide { marrow.SimHost(server) } {
+        let m = MenuView.empty()
+        m.screen = SCREEN_HARVESTER
+        m.serial = 92u32
+        m.node = MaNode.new(pos_key(-1i32, 8i32, 75i32, -4i32), BE_HARVESTER, 3u8)
+        m.node.energy = 5700i32
+        m.node.slots[15u64] = stack_new(mc_hash("wheat"), 64u32, 0u32)
+        let meta = write_watering_can(0u32, true, true)
+        assert meta_id_is_valid(meta)
+        m.carried = stack_new(ma_hash("supremium_watering_can"), 1u32, meta)
+        encode_menu(m)
+    }
+    provide { marrow.SimHost(client) } {
+        on_init()
+        let _ = write_watering_can(0u32, true, false)
+        let short = bytes.len() - 1u64
+        assert decode_menu(bytes.view_of()[0u64..short]).is_none()
+        marrow.sim_push_packet(client, cat.chan_s2c, 0u32, bytes.view_of())
+        on_net_s2c()
+        let .Some(lease) = hk_claim() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let m = sl[0u64].client_menu
+        assert m.serial == 92u32 && m.screen == SCREEN_HARVESTER
+        assert m.node.energy == 5700i32 && m.node.slots[15u64].count == 64u32
+        assert read_watering_can(cat, m.carried.meta_id) == (true, true)
+        assert sl[0u64].world.nodes.is_empty() && sl[0u64].menus.is_empty()
+    }
+}
+
 test "simhost_spoofed_c2s_wrong_player_and_escape_refund" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
     st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
     st_setup_player(sim, 2u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
     let cat: MaCatalog = MaCatalog.new()
     let h_fn: u64 = ma_hash("furnace")
 
@@ -462,21 +818,21 @@ test "simhost_spoofed_c2s_wrong_player_and_escape_refund" {
 
         // Spoofed player 2 click, sender 0, wrong screen ID, and garbage bytes must all be ignored.
         let buf: [u8; 16] = [0u8; 16]
-        let n1: u64 = encode_c2s(.Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
+        let n1: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 2u32, buf[0u64..n1])
         marrow.sim_push_packet(sim, cat.chan_c2s, 0u32, buf[0u64..n1])
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, [0xDEu8, 0xADu8, 0xBEu8])
-        let n_bad: u64 = encode_c2s(.Click { screen_id: SCREEN_HARVESTER, vslot: 200i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
+        let n_bad: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_HARVESTER, vslot: 200i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n_bad])
         on_net_c2s()
         assert stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16)).count == 16u32
 
         // Valid pickup into cursor, then Close -> exact 16 refunded!
-        let n_ok: u64 = encode_c2s(.Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
+        let n_ok: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n_ok])
         on_net_c2s()
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
-        let n_cl: u64 = encode_c2s(.Close, mut buf)
+        let n_cl: u64 = encode_menu_action(st_menu_serial(1u32), .Close, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..n_cl])
         on_net_c2s()
         let ref_s: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
@@ -511,11 +867,11 @@ test "simhost_furnace_match_cooking_and_modded_fuel" {
         assert marrow.WorldWrite.set_player_slot(1u32, 2u16, stack_to_handle(stack_new(h_in, 2u32, 0u32)))
         st_interact(sim, 1u32, 1i32, 64i32, 0i32, h_fn, false)
         let buf: [u8; 16] = [0u8; 16]
-        let a: u64 = encode_c2s(.Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let a: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_FURNACE, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..a])
-        let b: u64 = encode_c2s(.Click { screen_id: SCREEN_FURNACE, vslot: 201i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let b: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_FURNACE, vslot: 201i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..b])
-        let c: u64 = encode_c2s(.Click { screen_id: SCREEN_FURNACE, vslot: 202i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let c: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_FURNACE, vslot: 202i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..c])
         on_net_c2s()
         let t: i32 = 0i32
@@ -523,9 +879,9 @@ test "simhost_furnace_match_cooking_and_modded_fuel" {
             on_server_tick()
             t += 1i32
         }
-        let d: u64 = encode_c2s(.Click { screen_id: SCREEN_FURNACE, vslot: 2i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let d: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_FURNACE, vslot: 2i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..d])
-        let e: u64 = encode_c2s(.Click { screen_id: SCREEN_FURNACE, vslot: 1i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let e: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_FURNACE, vslot: 1i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..e])
         on_net_c2s()
         let got: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
@@ -566,14 +922,15 @@ test "simhost_harvester_vanilla_crop_roll_block_loot" {
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
-        // Harvester at (2, 64, 4) facing north (default 2) scans (1, 64, 1) first for range 1.
+        // North scans the near row first (HarvesterTileEntity.findNextPosition).
         let h_hv: u64 = ma_hash("harvester")
         st_place(sim, 2i32, 64i32, 4i32, h_hv)
+        marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 3i32, sid_w7)
         marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, sid_w7)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_coal, 2u32, 0u32)))
         st_interact(sim, 1u32, 2i32, 64i32, 4i32, h_hv, false)
         let buf: [u8; 16] = [0u8; 16]
-        let a: u64 = encode_c2s(.Click { screen_id: SCREEN_HARVESTER, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let a: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_HARVESTER, vslot: 200i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..a])
         on_net_c2s()
         let t: i32 = 0i32
@@ -581,16 +938,23 @@ test "simhost_harvester_vanilla_crop_roll_block_loot" {
             on_server_tick()
             t += 1i32
         }
-        assert marrow.WorldRead.get_block(0i32, 1i32, 64i32, 1i32) == sid_w0
-        let o1: u64 = encode_c2s(.Click { screen_id: SCREEN_HARVESTER, vslot: 1i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        assert marrow.WorldRead.get_block(0i32, 1i32, 64i32, 3i32) == sid_w0
+        assert marrow.WorldRead.get_block(0i32, 1i32, 64i32, 1i32) == sid_w7
+        let o1: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_HARVESTER, vslot: 1i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..o1])
-        let o2: u64 = encode_c2s(.Click { screen_id: SCREEN_HARVESTER, vslot: 2i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
+        let o2: u64 = encode_menu_action(st_menu_serial(1u32), .Click { screen_id: SCREEN_HARVESTER, vslot: 2i32, act: ACT_QUICK_MOVE, arg: 0u8 }, mut buf)
         marrow.sim_push_packet(sim, cat.chan_c2s, 1u32, buf[0u64..o2])
         on_net_c2s()
         let g0: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
         let g1: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 1u16))
         assert g0.item_hash == h_wheat && g0.count == 1u32
         assert g1.item_hash == h_seeds && g1.count == 2u32
+        // The original far corner is seventh, not skipped.
+        while t < 715i32 {
+            on_server_tick()
+            t += 1i32
+        }
+        assert marrow.WorldRead.get_block(0i32, 1i32, 64i32, 1i32) == sid_w0
     }
 }
 
@@ -862,15 +1226,15 @@ test "simhost_render_essence_vessel_uploads_bundled_png_and_caches" {
                 }
             }
 
-            let mok: bool = ss.mesh_uploads.len() == 1u64
+            // The three parts share one texture; all six quads retain full local UVs.
+            let mok = ss.mesh_uploads.len() == 3u64 && ss.mesh_textures.len() == 3u64
                 && ss.mesh_uploads[0u64].mesh_id == mid
-                && ss.mesh_uploads[0u64].verts_32b.len() == 24u64 * 32u64
-                && ss.mesh_uploads[0u64].indices.len() == 36u64
-                && ss.mesh_textures.len() == 1u64
-                && ss.mesh_textures[0u64].mesh_id == mid
-                && ss.mesh_textures[0u64].tex_id == tid
-            if mok {
-                let vb: [u8] = ss.mesh_uploads[0u64].verts_32b.view_of()
+            let part: u64 = 0u64
+            while part < 3u64 && mok {
+                let vb = ss.mesh_uploads[part].verts_32b.view_of()
+                if vb.len() != 8u64 * 32u64 || ss.mesh_uploads[part].indices.len() != 12u64
+                    || ss.mesh_textures[part].mesh_id != ss.mesh_uploads[part].mesh_id
+                    || ss.mesh_textures[part].tex_id != tid { mok = false; break }
                 let want_uv: [(u16, u16); 4] = [
                     (0u16, 0u16),
                     (0u16, 65535u16),
@@ -878,7 +1242,7 @@ test "simhost_render_essence_vessel_uploads_bundled_png_and_caches" {
                     (65535u16, 0u16),
                 ]
                 let f: u64 = 0u64
-                while f < 6u64 && mok {
+                while f < 2u64 && mok {
                     let c: u64 = 0u64
                     while c < 4u64 && mok {
                         let off: u64 = (f * 4u64 + c) * 32u64
@@ -890,11 +1254,14 @@ test "simhost_render_essence_vessel_uploads_bundled_png_and_caches" {
                     }
                     f += 1u64
                 }
+                part += 1u64
             }
 
             let want_rgba: [u32; 4] = [0xDAD64DFFu32, 0x54DA4DFFu32, 0x4D7EDAFFu32, 0xDA4D4DFFu32]
-            let want_h: [f32; 4] = [0.4f32, 0.2f32, 0.1f32, 0.02f32]
-            let dok: bool = ss.mesh_draws.len() == 1u64
+            let want_h: [f32; 4] = [0.4f32, 0.2f32, 0.1f32, 0.01f32]
+            let dok: bool = ss.mesh_draws.len() == 3u64
+                && ss.mesh_draws[1u64].instances.len() == 4u64
+                && ss.mesh_draws[2u64].instances.len() == 4u64
                 && ss.mesh_draws[0u64].mesh_id == mid
                 && ss.mesh_draws[0u64].instances.len() == 4u64
             if dok {
@@ -902,6 +1269,8 @@ test "simhost_render_essence_vessel_uploads_bundled_png_and_caches" {
                 while j < 4u64 && dok {
                     let inst: marrow.MeshInstance = ss.mesh_draws[0u64].instances[j]
                     if inst.rgba_le != marrow.pack_rgba_le(want_rgba[j])
+                        || !st_approx_f32(inst.rel_pos_sx[3u64], 0.6f32)
+                        || !st_approx_f32(inst.scale_yz[1u64], 0.6f32)
                         || !st_approx_f32(inst.scale_yz[0u64], want_h[j])
                         || inst.uv_rect[0u64] != 0u16
                         || inst.uv_rect[1u64] != 0u16
@@ -939,9 +1308,11 @@ test "simhost_render_essence_vessel_uploads_bundled_png_and_caches" {
         |mut ss: marrow.SimState| -> bool {
             ss.textures.len() == 1u64
                 && ss.textures[0u64].uploads == 1u32
-                && ss.mesh_uploads.len() == 1u64
-                && ss.mesh_draws.len() == 1u64
+                && ss.mesh_uploads.len() == 3u64
+                && ss.mesh_draws.len() == 3u64
                 && ss.mesh_draws[0u64].instances.len() == 4u64
+                && ss.mesh_draws[1u64].instances.len() == 4u64
+                && ss.mesh_draws[2u64].instances.len() == 4u64
         },
     )
     assert cached_ok
@@ -1549,10 +1920,9 @@ test "simhost_shutdown_after_host_teardown_preserves_components" {
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         assert !sl[0u64].dirty
         assert MaMetaCache.put(mut sl[0u64].meta_cache, id_b, pb.view_of())
-        sl[0u64].active_screen = SCREEN_FURNACE
-        sl[0u64].active_player = 1u32
-        sl[0u64].active_pos = pos_key(0i32, 1i32, 64i32, 0i32)
-        sl[0u64].carried = stack_new(h_pick, 1u32, id_b)
+        let menu = ServerMenu.new(1u32, SCREEN_FURNACE, pos_key(0i32, 1i32, 64i32, 0i32), 1u32)
+        menu.carried = stack_new(h_pick, 1u32, id_b)
+        sl[0u64].menus.push(menu)
         marrow.state_release<MaStateAnchor>(move lease)
 
         marrow.sim_set_faults(sim, marrow.SimFaultConfig {

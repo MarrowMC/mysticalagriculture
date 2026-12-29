@@ -1,0 +1,69 @@
+namespace mysticalagriculture
+
+// Minecraft 26.1 WorldgenRandom wraps Xoroshiro128++ as a BitRandomSource.
+// Each next(bits) consumes a fresh word, including both halves of a double.
+@derive(Copy)
+pub struct WgRandom {
+    pub lo: u64
+    pub hi: u64
+}
+
+@overflow(wrap)
+pub fn WgRandom.new(seed: u64) -> WgRandom {
+    // RandomSupport.upgradeSeedTo128bit mixes (seed XOR silver) and that
+    // value plus golden gamma. SplitMix advances before mixing.
+    let mix = prim.SplitMix64.new((seed ^ 0x6A09_E667_F3BC_C909u64) - 0x9E37_79B9_7F4A_7C15u64)
+    let lo = mix.next_u64()
+    let hi = mix.next_u64()
+    WgRandom { lo, hi }
+}
+
+priv fn wg_rotl(value: u64, n: u64) -> u64 {
+    (value << n) | (value >> (64u64 - n))
+}
+
+@overflow(wrap)
+priv fn WgRandom.bits(mut r: WgRandom, n: u64) -> u64 {
+    let word = wg_rotl(r.lo + r.hi, 17u64) + r.lo
+    let mixed = r.hi ^ r.lo
+    r.lo = wg_rotl(r.lo, 49u64) ^ mixed ^ (mixed << 21u64)
+    r.hi = wg_rotl(mixed, 28u64)
+    word >> (64u64 - n)
+}
+
+@overflow(wrap)
+priv fn WgRandom.next_long(mut r: WgRandom) -> u64 {
+    let high = r.bits(32u64) << 32u64
+    let low = r.bits(32u64)
+    // Java adds a sign-extended int; this is not a concatenation.
+    if low >= 0x8000_0000u64 { high + low - 0x1_0000_0000u64 } else { high + low }
+}
+
+/// Positive Java int bound; reject invalid bounds before the sampling loop.
+pub fn WgRandom.next_int(mut r: WgRandom, bound: u32) -> u32 {
+    assert bound > 0u32 && bound <= 0x7FFF_FFFFu32
+    let b = bound.to_u64()
+    let draw = r.bits(31u64)
+    if (b & (b - 1u64)) == 0u64 { return ((b * draw) >> 31u64).to_u32() }
+    let limit = 0x8000_0000u64 - 0x8000_0000u64 % b
+    while draw >= limit { draw = r.bits(31u64) }
+    (draw % b).to_u32()
+}
+
+pub fn WgRandom.next_float(mut r: WgRandom) -> f32 {
+    r.bits(24u64).to_f32() / 16777216.0f32
+}
+
+pub fn WgRandom.next_double(mut r: WgRandom) -> f64 {
+    let high = r.bits(26u64) << 27u64
+    (high + r.bits(27u64)).to_f64() / 9007199254740992.0f64
+}
+
+/// Coordinates are the minimum block X/Z of the decorating chunk, not chunk indices.
+@overflow(wrap)
+pub fn wg_decoration_seed(world: u64, x: i32, z: i32) -> u64 {
+    let rng = WgRandom.new(world)
+    let a = rng.next_long() | 1u64
+    let b = rng.next_long() | 1u64
+    (x.to_i64().to_u64() * a + z.to_i64().to_u64() * b) ^ world
+}

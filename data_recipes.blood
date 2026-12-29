@@ -1,7 +1,7 @@
 namespace mysticalagriculture
 
 // Static recipe tables migrated from Mystical Agriculture 26.1.2-9.0.12
-// plus 26.4.1 vanilla smelting recipes and standard furnace fuel burn times.
+// Smelting and fuel are live host lookups, not copies of vanilla tables.
 
 /// Empty ingredient slot.
 pub const ING_EMPTY: u8 = 0u8
@@ -15,8 +15,6 @@ pub const ING_SOUL_JAR: u8 = 3u8
 pub const ING_XP_CAP: u8 = 4u8
 /// Matches either `hash` or `alt_hash` (exact item IDs).
 pub const ING_ITEM2: u8 = 5u8
-/// Matches any entry in `MaRecipeBook.alt_pool[start..start+len]`.
-pub const ING_ANY: u8 = 6u8
 
 /// Compact recipe ingredient predicate.
 @derive(Copy, Eq)
@@ -25,10 +23,6 @@ pub struct IngSpec {
     pub kind: u8
     /// Soul type index for `ING_SOUL_JAR`, else `0`.
     pub aux: u8
-    /// Pool start/len for `ING_ANY`.
-    pub pool_start: u32
-    /// Pool length for `ING_ANY`.
-    pub pool_len: u32
     /// Primary item or tag hash.
     pub hash: u64
     /// Secondary item hash for `ING_ITEM2`.
@@ -38,29 +32,26 @@ pub struct IngSpec {
 /// Returns an empty `IngSpec`.
 @budget(max_heap_allocs: 0)
 pub fn ing_empty() -> IngSpec {
-    IngSpec { kind: ING_EMPTY, aux: 0u8, pool_start: 0u32, pool_len: 0u32, hash: 0u64, alt_hash: 0u64 }
+    IngSpec { kind: ING_EMPTY, aux: 0u8, hash: 0u64, alt_hash: 0u64 }
 }
-priv fn ing_item(h: u64) -> IngSpec {
-    IngSpec { kind: ING_ITEM, aux: 0u8, pool_start: 0u32, pool_len: 0u32, hash: h, alt_hash: 0u64 }
+pub fn ing_item(h: u64) -> IngSpec {
+    IngSpec { kind: ING_ITEM, aux: 0u8, hash: h, alt_hash: 0u64 }
 }
-priv fn ing_tag(h: u64) -> IngSpec {
-    IngSpec { kind: ING_TAG, aux: 0u8, pool_start: 0u32, pool_len: 0u32, hash: h, alt_hash: 0u64 }
+pub fn ing_tag(h: u64) -> IngSpec {
+    IngSpec { kind: ING_TAG, aux: 0u8, hash: h, alt_hash: 0u64 }
 }
 /// Builds a full-soul-jar ingredient predicate.
 @budget(max_heap_allocs: 0)
 pub fn ing_soul_jar(soul_idx: u8) -> IngSpec {
-    IngSpec { kind: ING_SOUL_JAR, aux: soul_idx, pool_start: 0u32, pool_len: 0u32, hash: 0u64, alt_hash: 0u64 }
+    IngSpec { kind: ING_SOUL_JAR, aux: soul_idx, hash: 0u64, alt_hash: 0u64 }
 }
 /// Builds a full-experience-capsule ingredient predicate.
 @budget(max_heap_allocs: 0)
 pub fn ing_xp_cap() -> IngSpec {
-    IngSpec { kind: ING_XP_CAP, aux: 0u8, pool_start: 0u32, pool_len: 0u32, hash: 0u64, alt_hash: 0u64 }
+    IngSpec { kind: ING_XP_CAP, aux: 0u8, hash: 0u64, alt_hash: 0u64 }
 }
 priv fn ing_item2(a: u64, b: u64) -> IngSpec {
-    IngSpec { kind: ING_ITEM2, aux: 0u8, pool_start: 0u32, pool_len: 0u32, hash: a, alt_hash: b }
-}
-priv fn ing_any(start: u32, len: u32) -> IngSpec {
-    IngSpec { kind: ING_ANY, aux: 0u8, pool_start: start, pool_len: len, hash: 0u64, alt_hash: 0u64 }
+    IngSpec { kind: ING_ITEM2, aux: 0u8, hash: a, alt_hash: b }
 }
 
 /// One Infusion Altar recipe (center input + up to 8 unordered pedestal inputs).
@@ -176,30 +167,13 @@ pub struct SpawnerRecipe {
 /// One Ore Infuser recipe (2 sized ingredients -> ore block).
 @derive(Copy, Eq)
 pub struct OreInfusionRecipe {
-    /// First ingredient (e.g. stone/deepslate).
-    pub ing0: IngSpec
-    /// First ingredient count.
-    pub cnt0: u32
-    /// Second ingredient (e.g. resource essence).
-    pub ing1: IngSpec
-    /// Second ingredient count.
-    pub cnt1: u32
-    /// Output item hash (0 if tag-only modded ore).
-    pub result_hash: u64
-    /// Output count.
-    pub result_count: u32
+    pub base: u64
+    pub essence: u64
+    pub cost: u32
+    /// Exactly one item or tag. Tag outputs resolve against the mounted pack.
+    pub result: IngSpec
 }
 
-/// One Furnace smelting recipe (1 ingredient -> 1 output).
-@derive(Copy, Eq)
-pub struct SmeltRecipe {
-    /// Input ingredient.
-    pub input: IngSpec
-    /// Output item hash.
-    pub result_hash: u64
-    /// Output count.
-    pub result_count: u32
-}
 
 /// One shaped custom crafting recipe (crystal combine or component/damage transfer).
 pub struct ShapedCustomRecipe {
@@ -232,23 +206,9 @@ pub struct FarmlandTillSpec {
     pub result_hash: u64
 }
 
-/// Standard furnace fuel burn-time entry (ticks, multiplied by 20 for FE).
-@derive(Copy, Eq)
-pub struct FuelEntry {
-    /// Item or tag hash.
-    pub hash: u64
-    /// Whether `hash` is a tag.
-    pub is_tag: bool
-    /// Burn duration in ticks.
-    pub ticks: i32
-    /// Optional remainder item hash (e.g. `minecraft:bucket` for `lava_bucket`).
-    pub remainder_hash: u64
-}
 
 /// Complete compiled recipe book stored on the heap inside `MaLiveState`.
 pub struct MaRecipeBook {
-    /// Flat pool of alternative item/tag entries for `ING_ANY`.
-    pub alt_pool: Vec<(u64, bool)>
     /// Infusion Altar recipes (57 static + 135 dynamic crop seed recipes = 192).
     pub infusion: Vec<InfusionRecipe>
     /// Awakening Altar recipes (19).
@@ -263,16 +223,14 @@ pub struct MaRecipeBook {
     pub spawn_pool: Vec<SpawnWeight>
     /// Soulium Spawner recipes (22).
     pub spawner: Vec<SpawnerRecipe>
-    /// Ore Infuser recipes (18 vanilla + 3 fixed-id modded; 18 tag-result noted).
+    /// Ore Infuser recipes (18 vanilla + 3 fixed-id modded; 18 tag results).
     pub ore_infusion: Vec<OreInfusionRecipe>
-    /// Smelting recipes (7 MA + 73 vanilla 26.4.1 = 80).
-    pub smelting: Vec<SmeltRecipe>
     /// Shaped custom crafting recipes (8 crystal + 86 transfer = 94).
     pub shaped_custom: Vec<ShapedCustomRecipe>
+    /// Optional mod and common-tag conversions loaded for the current world.
+    pub conversions: Vec<EssenceConversion>
     /// Shapeless farmland-till recipes (7).
     pub farmland_till: Vec<FarmlandTillSpec>
-    /// Standard vanilla furnace fuel table (arbitrary modded fuels await GAP-MA-04).
-    pub fuels: Vec<FuelEntry>
 }
 
 priv fn push_inf_0(mut v: Vec<InfusionRecipe>) {
@@ -361,52 +319,52 @@ priv fn push_awk_0(mut v: Vec<AwakeningRecipe>) {
 }
 
 priv fn push_ench_0(mut v: Vec<EnchanterRecipe>) {
-    v.push(EnchanterRecipe { ench_id: "minecraft:aqua_affinity".clone(), ench_hash: mc_hash("aqua_affinity"), ing0: ing_item(mc_hash("lily_pad")), cnt0: 6u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 1u8, supported_hash: mc_hash("enchantable/head_armor"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:bane_of_arthropods".clone(), ench_hash: mc_hash("bane_of_arthropods"), ing0: ing_item(mc_hash("spider_eye")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: mc_hash("enchantable/weapon"), supported_is_tag: true, excl_mask: 16u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:blast_protection".clone(), ench_hash: mc_hash("blast_protection"), ing0: ing_item(mc_hash("gunpowder")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 4u8, supported_hash: mc_hash("enchantable/armor"), supported_is_tag: true, excl_mask: 1u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:breach".clone(), ench_hash: mc_hash("breach"), ing0: ing_item(mc_hash("copper_ingot")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 4u8, supported_hash: mc_hash("enchantable/mace"), supported_is_tag: true, excl_mask: 16u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:channeling".clone(), ench_hash: mc_hash("channeling"), ing0: ing_item(mc_hash("lightning_rod")), cnt0: 1u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 1u8, supported_hash: mc_hash("enchantable/trident"), supported_is_tag: true, excl_mask: 64u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:density".clone(), ench_hash: mc_hash("density"), ing0: ing_item(mc_hash("iron_block")), cnt0: 2u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: mc_hash("enchantable/mace"), supported_is_tag: true, excl_mask: 16u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:depth_strider".clone(), ench_hash: mc_hash("depth_strider"), ing0: ing_item(mc_hash("prismarine_shard")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/foot_armor"), supported_is_tag: true, excl_mask: 2u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:efficiency".clone(), ench_hash: mc_hash("efficiency"), ing0: ing_item(mc_hash("redstone")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: mc_hash("enchantable/mining"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:feather_falling".clone(), ench_hash: mc_hash("feather_falling"), ing0: ing_item(mc_hash("feather")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 4u8, supported_hash: mc_hash("enchantable/foot_armor"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:fire_aspect".clone(), ench_hash: mc_hash("fire_aspect"), ing0: ing_item(mc_hash("blaze_rod")), cnt0: 8u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 2u8, supported_hash: mc_hash("enchantable/fire_aspect"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:fire_protection".clone(), ench_hash: mc_hash("fire_protection"), ing0: ing_item(mc_hash("magma_cream")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 4u8, supported_hash: mc_hash("enchantable/armor"), supported_is_tag: true, excl_mask: 1u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:flame".clone(), ench_hash: mc_hash("flame"), ing0: ing_item(mc_hash("blaze_powder")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 1u8, supported_hash: mc_hash("enchantable/bow"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:fortune".clone(), ench_hash: mc_hash("fortune"), ing0: ing_item(mc_hash("gold_ingot")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/mining_loot"), supported_is_tag: true, excl_mask: 32u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:frost_walker".clone(), ench_hash: mc_hash("frost_walker"), ing0: ing_item(mc_hash("ice")), cnt0: 24u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 2u8, supported_hash: mc_hash("enchantable/foot_armor"), supported_is_tag: true, excl_mask: 2u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:impaling".clone(), ench_hash: mc_hash("impaling"), ing0: ing_item(mc_hash("iron_ingot")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: mc_hash("enchantable/trident"), supported_is_tag: true, excl_mask: 16u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:infinity".clone(), ench_hash: mc_hash("infinity"), ing0: ing_item(mc_hash("spectral_arrow")), cnt0: 32u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 1u8, supported_hash: mc_hash("enchantable/bow"), supported_is_tag: true, excl_mask: 4u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:knockback".clone(), ench_hash: mc_hash("knockback"), ing0: ing_item(mc_hash("piston")), cnt0: 4u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 2u8, supported_hash: mc_hash("enchantable/melee_weapon"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:looting".clone(), ench_hash: mc_hash("looting"), ing0: ing_item(mc_hash("emerald")), cnt0: 8u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/melee_weapon"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:loyalty".clone(), ench_hash: mc_hash("loyalty"), ing0: ing_item(mc_hash("lead")), cnt0: 6u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/trident"), supported_is_tag: true, excl_mask: 64u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:luck_of_the_sea".clone(), ench_hash: mc_hash("luck_of_the_sea"), ing0: ing_item(mc_hash("lapis_lazuli")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/fishing"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:lunge".clone(), ench_hash: mc_hash("lunge"), ing0: ing_item(mc_hash("firework_rocket")), cnt0: 32u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/lunge"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:lure".clone(), ench_hash: mc_hash("lure"), ing0: ing_tag(mc_hash("fishes")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/fishing"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:mending".clone(), ench_hash: mc_hash("mending"), ing0: ing_item(mc_hash("wither_skeleton_skull")), cnt0: 3u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 256u32, max_level: 1u8, supported_hash: mc_hash("enchantable/durability"), supported_is_tag: true, excl_mask: 4u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:multishot".clone(), ench_hash: mc_hash("multishot"), ing0: ing_item(mc_hash("bow")), cnt0: 3u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 128u32, max_level: 1u8, supported_hash: mc_hash("enchantable/crossbow"), supported_is_tag: true, excl_mask: 8u16 })
-    v.push(EnchanterRecipe { ench_id: "mysticalagriculture:mystical_enlightenment".clone(), ench_hash: ma_hash("mystical_enlightenment"), ing0: ing_item(ma_hash("supremium_essence")), cnt0: 3u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: ma_hash("enchantable/mystical_enlightenment"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:aqua_affinity", ench_hash: mc_hash("aqua_affinity"), ing0: ing_item(mc_hash("lily_pad")), cnt0: 6u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 1u8, supported_hash: mc_hash("enchantable/head_armor"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:bane_of_arthropods", ench_hash: mc_hash("bane_of_arthropods"), ing0: ing_item(mc_hash("spider_eye")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: mc_hash("enchantable/weapon"), supported_is_tag: true, excl_mask: 16u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:blast_protection", ench_hash: mc_hash("blast_protection"), ing0: ing_item(mc_hash("gunpowder")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 4u8, supported_hash: mc_hash("enchantable/armor"), supported_is_tag: true, excl_mask: 1u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:breach", ench_hash: mc_hash("breach"), ing0: ing_item(mc_hash("copper_ingot")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 4u8, supported_hash: mc_hash("enchantable/mace"), supported_is_tag: true, excl_mask: 16u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:channeling", ench_hash: mc_hash("channeling"), ing0: ing_item(mc_hash("lightning_rod")), cnt0: 1u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 1u8, supported_hash: mc_hash("enchantable/trident"), supported_is_tag: true, excl_mask: 64u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:density", ench_hash: mc_hash("density"), ing0: ing_item(mc_hash("iron_block")), cnt0: 2u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: mc_hash("enchantable/mace"), supported_is_tag: true, excl_mask: 16u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:depth_strider", ench_hash: mc_hash("depth_strider"), ing0: ing_item(mc_hash("prismarine_shard")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/foot_armor"), supported_is_tag: true, excl_mask: 2u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:efficiency", ench_hash: mc_hash("efficiency"), ing0: ing_item(mc_hash("redstone")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: mc_hash("enchantable/mining"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:feather_falling", ench_hash: mc_hash("feather_falling"), ing0: ing_item(mc_hash("feather")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 4u8, supported_hash: mc_hash("enchantable/foot_armor"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:fire_aspect", ench_hash: mc_hash("fire_aspect"), ing0: ing_item(mc_hash("blaze_rod")), cnt0: 8u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 2u8, supported_hash: mc_hash("enchantable/fire_aspect"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:fire_protection", ench_hash: mc_hash("fire_protection"), ing0: ing_item(mc_hash("magma_cream")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 4u8, supported_hash: mc_hash("enchantable/armor"), supported_is_tag: true, excl_mask: 1u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:flame", ench_hash: mc_hash("flame"), ing0: ing_item(mc_hash("blaze_powder")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 1u8, supported_hash: mc_hash("enchantable/bow"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:fortune", ench_hash: mc_hash("fortune"), ing0: ing_item(mc_hash("gold_ingot")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/mining_loot"), supported_is_tag: true, excl_mask: 32u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:frost_walker", ench_hash: mc_hash("frost_walker"), ing0: ing_item(mc_hash("ice")), cnt0: 24u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 2u8, supported_hash: mc_hash("enchantable/foot_armor"), supported_is_tag: true, excl_mask: 2u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:impaling", ench_hash: mc_hash("impaling"), ing0: ing_item(mc_hash("iron_ingot")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: mc_hash("enchantable/trident"), supported_is_tag: true, excl_mask: 16u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:infinity", ench_hash: mc_hash("infinity"), ing0: ing_item(mc_hash("spectral_arrow")), cnt0: 32u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 1u8, supported_hash: mc_hash("enchantable/bow"), supported_is_tag: true, excl_mask: 4u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:knockback", ench_hash: mc_hash("knockback"), ing0: ing_item(mc_hash("piston")), cnt0: 4u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 2u8, supported_hash: mc_hash("enchantable/melee_weapon"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:looting", ench_hash: mc_hash("looting"), ing0: ing_item(mc_hash("emerald")), cnt0: 8u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/melee_weapon"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:loyalty", ench_hash: mc_hash("loyalty"), ing0: ing_item(mc_hash("lead")), cnt0: 6u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/trident"), supported_is_tag: true, excl_mask: 64u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:luck_of_the_sea", ench_hash: mc_hash("luck_of_the_sea"), ing0: ing_item(mc_hash("lapis_lazuli")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/fishing"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:lunge", ench_hash: mc_hash("lunge"), ing0: ing_item(mc_hash("firework_rocket")), cnt0: 32u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/lunge"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:lure", ench_hash: mc_hash("lure"), ing0: ing_tag(mc_hash("fishes")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/fishing"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:mending", ench_hash: mc_hash("mending"), ing0: ing_item(mc_hash("wither_skeleton_skull")), cnt0: 3u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 256u32, max_level: 1u8, supported_hash: mc_hash("enchantable/durability"), supported_is_tag: true, excl_mask: 4u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:multishot", ench_hash: mc_hash("multishot"), ing0: ing_item(mc_hash("bow")), cnt0: 3u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 128u32, max_level: 1u8, supported_hash: mc_hash("enchantable/crossbow"), supported_is_tag: true, excl_mask: 8u16 })
+    v.push(EnchanterRecipe { ench_id: "mysticalagriculture:mystical_enlightenment", ench_hash: ma_hash("mystical_enlightenment"), ing0: ing_item(ma_hash("supremium_essence")), cnt0: 3u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: ma_hash("enchantable/mystical_enlightenment"), supported_is_tag: true, excl_mask: 0u16 })
 }
 
 priv fn push_ench_1(mut v: Vec<EnchanterRecipe>) {
-    v.push(EnchanterRecipe { ench_id: "minecraft:piercing".clone(), ench_hash: mc_hash("piercing"), ing0: ing_item(mc_hash("amethyst_shard")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 4u8, supported_hash: mc_hash("enchantable/crossbow"), supported_is_tag: true, excl_mask: 8u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:power".clone(), ench_hash: mc_hash("power"), ing0: ing_item(mc_hash("flint")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: mc_hash("enchantable/bow"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:projectile_protection".clone(), ench_hash: mc_hash("projectile_protection"), ing0: ing_item(mc_hash("bone")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 4u8, supported_hash: mc_hash("enchantable/armor"), supported_is_tag: true, excl_mask: 1u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:protection".clone(), ench_hash: mc_hash("protection"), ing0: ing_item(mc_hash("leather")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 4u8, supported_hash: mc_hash("enchantable/armor"), supported_is_tag: true, excl_mask: 1u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:punch".clone(), ench_hash: mc_hash("punch"), ing0: ing_item(mc_hash("string")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 2u8, supported_hash: mc_hash("enchantable/bow"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:quick_charge".clone(), ench_hash: mc_hash("quick_charge"), ing0: ing_item(mc_hash("sugar")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/crossbow"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:respiration".clone(), ench_hash: mc_hash("respiration"), ing0: ing_item(mc_hash("glass_bottle")), cnt0: 18u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/head_armor"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:riptide".clone(), ench_hash: mc_hash("riptide"), ing0: ing_item(mc_hash("ender_pearl")), cnt0: 4u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/trident"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:sharpness".clone(), ench_hash: mc_hash("sharpness"), ing0: ing_item(mc_hash("quartz")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: mc_hash("enchantable/sharp_weapon"), supported_is_tag: true, excl_mask: 16u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:silk_touch".clone(), ench_hash: mc_hash("silk_touch"), ing0: ing_item(mc_hash("slime_ball")), cnt0: 32u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 128u32, max_level: 1u8, supported_hash: mc_hash("enchantable/mining_loot"), supported_is_tag: true, excl_mask: 32u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:smite".clone(), ench_hash: mc_hash("smite"), ing0: ing_item(mc_hash("rotten_flesh")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: mc_hash("enchantable/weapon"), supported_is_tag: true, excl_mask: 16u16 })
-    v.push(EnchanterRecipe { ench_id: "mysticalagriculture:soul_siphoner".clone(), ench_hash: ma_hash("soul_siphoner"), ing0: ing_item(ma_hash("soulium_dust")), cnt0: 8u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: ma_hash("enchantable/soul_siphoner"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:soul_speed".clone(), ench_hash: mc_hash("soul_speed"), ing0: ing_item(mc_hash("soul_soil")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/foot_armor"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:sweeping_edge".clone(), ench_hash: mc_hash("sweeping_edge"), ing0: ing_item(mc_hash("diamond")), cnt0: 4u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/sweeping"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:swift_sneak".clone(), ench_hash: mc_hash("swift_sneak"), ing0: ing_item(mc_hash("cocoa_beans")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/leg_armor"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:thorns".clone(), ench_hash: mc_hash("thorns"), ing0: ing_item(mc_hash("rose_bush")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/armor"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:unbreaking".clone(), ench_hash: mc_hash("unbreaking"), ing0: ing_item(mc_hash("obsidian")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/durability"), supported_is_tag: true, excl_mask: 0u16 })
-    v.push(EnchanterRecipe { ench_id: "minecraft:wind_burst".clone(), ench_hash: mc_hash("wind_burst"), ing0: ing_item(mc_hash("wind_charge")), cnt0: 20u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/mace"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:piercing", ench_hash: mc_hash("piercing"), ing0: ing_item(mc_hash("amethyst_shard")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 4u8, supported_hash: mc_hash("enchantable/crossbow"), supported_is_tag: true, excl_mask: 8u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:power", ench_hash: mc_hash("power"), ing0: ing_item(mc_hash("flint")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: mc_hash("enchantable/bow"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:projectile_protection", ench_hash: mc_hash("projectile_protection"), ing0: ing_item(mc_hash("bone")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 4u8, supported_hash: mc_hash("enchantable/armor"), supported_is_tag: true, excl_mask: 1u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:protection", ench_hash: mc_hash("protection"), ing0: ing_item(mc_hash("leather")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 4u8, supported_hash: mc_hash("enchantable/armor"), supported_is_tag: true, excl_mask: 1u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:punch", ench_hash: mc_hash("punch"), ing0: ing_item(mc_hash("string")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 2u8, supported_hash: mc_hash("enchantable/bow"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:quick_charge", ench_hash: mc_hash("quick_charge"), ing0: ing_item(mc_hash("sugar")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/crossbow"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:respiration", ench_hash: mc_hash("respiration"), ing0: ing_item(mc_hash("glass_bottle")), cnt0: 18u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/head_armor"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:riptide", ench_hash: mc_hash("riptide"), ing0: ing_item(mc_hash("ender_pearl")), cnt0: 4u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/trident"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:sharpness", ench_hash: mc_hash("sharpness"), ing0: ing_item(mc_hash("quartz")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: mc_hash("enchantable/sharp_weapon"), supported_is_tag: true, excl_mask: 16u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:silk_touch", ench_hash: mc_hash("silk_touch"), ing0: ing_item(mc_hash("slime_ball")), cnt0: 32u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 128u32, max_level: 1u8, supported_hash: mc_hash("enchantable/mining_loot"), supported_is_tag: true, excl_mask: 32u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:smite", ench_hash: mc_hash("smite"), ing0: ing_item(mc_hash("rotten_flesh")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: mc_hash("enchantable/weapon"), supported_is_tag: true, excl_mask: 16u16 })
+    v.push(EnchanterRecipe { ench_id: "mysticalagriculture:soul_siphoner", ench_hash: ma_hash("soul_siphoner"), ing0: ing_item(ma_hash("soulium_dust")), cnt0: 8u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 5u8, supported_hash: ma_hash("enchantable/soul_siphoner"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:soul_speed", ench_hash: mc_hash("soul_speed"), ing0: ing_item(mc_hash("soul_soil")), cnt0: 16u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/foot_armor"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:sweeping_edge", ench_hash: mc_hash("sweeping_edge"), ing0: ing_item(mc_hash("diamond")), cnt0: 4u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/sweeping"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:swift_sneak", ench_hash: mc_hash("swift_sneak"), ing0: ing_item(mc_hash("cocoa_beans")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/leg_armor"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:thorns", ench_hash: mc_hash("thorns"), ing0: ing_item(mc_hash("rose_bush")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/armor"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:unbreaking", ench_hash: mc_hash("unbreaking"), ing0: ing_item(mc_hash("obsidian")), cnt0: 12u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/durability"), supported_is_tag: true, excl_mask: 0u16 })
+    v.push(EnchanterRecipe { ench_id: "minecraft:wind_burst", ench_hash: mc_hash("wind_burst"), ing0: ing_item(mc_hash("wind_charge")), cnt0: 20u32, ing1: ing_item(ma_hash("experience_essence")), cnt1: 64u32, max_level: 3u8, supported_hash: mc_hash("enchantable/mace"), supported_is_tag: true, excl_mask: 0u16 })
 }
 
 priv fn push_rep_0(mut v: Vec<ReprocessorRecipe>) {
@@ -655,118 +613,45 @@ priv fn push_sp_0(mut v: Vec<SpawnerRecipe>) {
 }
 
 priv fn push_oi_0(mut v: Vec<OreInfusionRecipe>) {
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("sand")), cnt0: 1u32, ing1: ing_item(ma_hash("aquamarine_essence")), cnt1: 4u32, result_hash: content.id_hash("astralsorcery", "aquamarine_shale"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("stone")), cnt0: 1u32, ing1: ing_item(ma_hash("rock_crystal_essence")), cnt1: 8u32, result_hash: content.id_hash("astralsorcery", "rock_crystal_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("stone")), cnt0: 1u32, ing1: ing_item(ma_hash("lead_essence")), cnt1: 4u32, result_hash: content.id_hash("mekanism", "lead_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("stone")), cnt0: 1u32, ing1: ing_item(ma_hash("tin_essence")), cnt1: 4u32, result_hash: content.id_hash("mekanism", "tin_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("stone")), cnt0: 1u32, ing1: ing_item(ma_hash("uranium_essence")), cnt1: 6u32, result_hash: content.id_hash("mekanism", "uranium_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("stone")), cnt0: 1u32, ing1: ing_item(ma_hash("draconium_essence")), cnt1: 8u32, result_hash: content.id_hash("draconicevolution", "draconium_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("stone")), cnt0: 1u32, ing1: ing_item(ma_hash("fluorite_essence")), cnt1: 6u32, result_hash: content.id_hash("mekanism", "fluorite_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("stone")), cnt0: 1u32, ing1: ing_item(ma_hash("osmium_essence")), cnt1: 6u32, result_hash: content.id_hash("mekanism", "osmium_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("stone")), cnt0: 1u32, ing1: ing_item(ma_hash("coal_essence")), cnt1: 3u32, result_hash: mc_hash("coal_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("stone")), cnt0: 1u32, ing1: ing_item(ma_hash("copper_essence")), cnt1: 4u32, result_hash: mc_hash("copper_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("deepslate")), cnt0: 1u32, ing1: ing_item(ma_hash("coal_essence")), cnt1: 3u32, result_hash: mc_hash("deepslate_coal_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("deepslate")), cnt0: 1u32, ing1: ing_item(ma_hash("copper_essence")), cnt1: 4u32, result_hash: mc_hash("deepslate_copper_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("deepslate")), cnt0: 1u32, ing1: ing_item(ma_hash("diamond_essence")), cnt1: 8u32, result_hash: mc_hash("deepslate_diamond_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("deepslate")), cnt0: 1u32, ing1: ing_item(ma_hash("emerald_essence")), cnt1: 8u32, result_hash: mc_hash("deepslate_emerald_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("deepslate")), cnt0: 1u32, ing1: ing_item(ma_hash("gold_essence")), cnt1: 6u32, result_hash: mc_hash("deepslate_gold_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("deepslate")), cnt0: 1u32, ing1: ing_item(ma_hash("iron_essence")), cnt1: 4u32, result_hash: mc_hash("deepslate_iron_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("deepslate")), cnt0: 1u32, ing1: ing_item(ma_hash("lapis_lazuli_essence")), cnt1: 6u32, result_hash: mc_hash("deepslate_lapis_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("deepslate")), cnt0: 1u32, ing1: ing_item(ma_hash("redstone_essence")), cnt1: 4u32, result_hash: mc_hash("deepslate_redstone_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("stone")), cnt0: 1u32, ing1: ing_item(ma_hash("diamond_essence")), cnt1: 8u32, result_hash: mc_hash("diamond_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("stone")), cnt0: 1u32, ing1: ing_item(ma_hash("emerald_essence")), cnt1: 8u32, result_hash: mc_hash("emerald_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("stone")), cnt0: 1u32, ing1: ing_item(ma_hash("gold_essence")), cnt1: 6u32, result_hash: mc_hash("gold_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("stone")), cnt0: 1u32, ing1: ing_item(ma_hash("iron_essence")), cnt1: 4u32, result_hash: mc_hash("iron_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("stone")), cnt0: 1u32, ing1: ing_item(ma_hash("lapis_lazuli_essence")), cnt1: 6u32, result_hash: mc_hash("lapis_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("netherrack")), cnt0: 1u32, ing1: ing_item(ma_hash("gold_essence")), cnt1: 4u32, result_hash: mc_hash("nether_gold_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("netherrack")), cnt0: 1u32, ing1: ing_item(ma_hash("nether_quartz_essence")), cnt1: 4u32, result_hash: mc_hash("nether_quartz_ore"), result_count: 1u32 })
-    v.push(OreInfusionRecipe { ing0: ing_item(mc_hash("stone")), cnt0: 1u32, ing1: ing_item(ma_hash("redstone_essence")), cnt1: 4u32, result_hash: mc_hash("redstone_ore"), result_count: 1u32 })
-}
-
-priv fn push_sm_0(mut v: Vec<SmeltRecipe>) {
-    v.push(SmeltRecipe { input: ing_item(mc_hash("potato")), result_hash: mc_hash("baked_potato"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("black_terracotta")), result_hash: mc_hash("black_glazed_terracotta"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("blue_terracotta")), result_hash: mc_hash("blue_glazed_terracotta"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("clay_ball")), result_hash: mc_hash("brick"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("brown_terracotta")), result_hash: mc_hash("brown_glazed_terracotta"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_tag(mc_hash("logs_that_burn")), result_hash: mc_hash("charcoal"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("coal_ore")), result_hash: mc_hash("coal"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("deepslate_coal_ore")), result_hash: mc_hash("coal"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("beef")), result_hash: mc_hash("cooked_beef"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("chicken")), result_hash: mc_hash("cooked_chicken"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("cod")), result_hash: mc_hash("cooked_cod"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("mutton")), result_hash: mc_hash("cooked_mutton"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("porkchop")), result_hash: mc_hash("cooked_porkchop"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("rabbit")), result_hash: mc_hash("cooked_rabbit"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("salmon")), result_hash: mc_hash("cooked_salmon"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("copper_ore")), result_hash: mc_hash("copper_ingot"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("deepslate_copper_ore")), result_hash: mc_hash("copper_ingot"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("raw_copper")), result_hash: mc_hash("copper_ingot"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_any(0u32, 12u32), result_hash: mc_hash("copper_nugget"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("deepslate_bricks")), result_hash: mc_hash("cracked_deepslate_bricks"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("deepslate_tiles")), result_hash: mc_hash("cracked_deepslate_tiles"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("nether_bricks")), result_hash: mc_hash("cracked_nether_bricks"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("polished_blackstone_bricks")), result_hash: mc_hash("cracked_polished_blackstone_bricks"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("stone_bricks")), result_hash: mc_hash("cracked_stone_bricks"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("cyan_terracotta")), result_hash: mc_hash("cyan_glazed_terracotta"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("cobbled_deepslate")), result_hash: mc_hash("deepslate"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("deepslate_diamond_ore")), result_hash: mc_hash("diamond"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("diamond_ore")), result_hash: mc_hash("diamond"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("kelp")), result_hash: mc_hash("dried_kelp"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("deepslate_emerald_ore")), result_hash: mc_hash("emerald"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("emerald_ore")), result_hash: mc_hash("emerald"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_tag(mc_hash("smelts_to_glass")), result_hash: mc_hash("glass"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("deepslate_gold_ore")), result_hash: mc_hash("gold_ingot"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("gold_ore")), result_hash: mc_hash("gold_ingot"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("nether_gold_ore")), result_hash: mc_hash("gold_ingot"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("raw_gold")), result_hash: mc_hash("gold_ingot"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_any(12u32, 12u32), result_hash: mc_hash("gold_nugget"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("gray_terracotta")), result_hash: mc_hash("gray_glazed_terracotta"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("cactus")), result_hash: mc_hash("green_dye"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("green_terracotta")), result_hash: mc_hash("green_glazed_terracotta"), result_count: 1u32 })
-}
-
-priv fn push_sm_1(mut v: Vec<SmeltRecipe>) {
-    v.push(SmeltRecipe { input: ing_item(mc_hash("deepslate_iron_ore")), result_hash: mc_hash("iron_ingot"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("iron_ore")), result_hash: mc_hash("iron_ingot"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("raw_iron")), result_hash: mc_hash("iron_ingot"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_any(24u32, 16u32), result_hash: mc_hash("iron_nugget"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("deepslate_lapis_ore")), result_hash: mc_hash("lapis_lazuli"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("lapis_ore")), result_hash: mc_hash("lapis_lazuli"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_tag(mc_hash("leaves")), result_hash: mc_hash("leaf_litter"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("light_blue_terracotta")), result_hash: mc_hash("light_blue_glazed_terracotta"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("light_gray_terracotta")), result_hash: mc_hash("light_gray_glazed_terracotta"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("sea_pickle")), result_hash: mc_hash("lime_dye"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("lime_terracotta")), result_hash: mc_hash("lime_glazed_terracotta"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("magenta_terracotta")), result_hash: mc_hash("magenta_glazed_terracotta"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("netherrack")), result_hash: mc_hash("nether_brick"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("ancient_debris")), result_hash: mc_hash("netherite_scrap"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("orange_terracotta")), result_hash: mc_hash("orange_glazed_terracotta"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("pink_terracotta")), result_hash: mc_hash("pink_glazed_terracotta"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("chorus_fruit")), result_hash: mc_hash("popped_chorus_fruit"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("purple_terracotta")), result_hash: mc_hash("purple_glazed_terracotta"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("nether_quartz_ore")), result_hash: mc_hash("quartz"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("red_terracotta")), result_hash: mc_hash("red_glazed_terracotta"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("deepslate_redstone_ore")), result_hash: mc_hash("redstone"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("redstone_ore")), result_hash: mc_hash("redstone"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("resin_clump")), result_hash: mc_hash("resin_brick"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("basalt")), result_hash: mc_hash("smooth_basalt"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("quartz_block")), result_hash: mc_hash("smooth_quartz"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("red_sandstone")), result_hash: mc_hash("smooth_red_sandstone"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("sandstone")), result_hash: mc_hash("smooth_sandstone"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("stone")), result_hash: mc_hash("smooth_stone"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("wet_sponge")), result_hash: mc_hash("sponge"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("cobblestone")), result_hash: mc_hash("stone"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("clay")), result_hash: mc_hash("terracotta"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("white_terracotta")), result_hash: mc_hash("white_glazed_terracotta"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(mc_hash("yellow_terracotta")), result_hash: mc_hash("yellow_glazed_terracotta"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_tag(content.id_hash("c", "ores/inferium")), result_hash: ma_hash("inferium_essence"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_tag(content.id_hash("c", "ores/prosperity")), result_hash: ma_hash("prosperity_shard"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(ma_hash("soulstone_smooth")), result_hash: ma_hash("soul_dust"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_tag(content.id_hash("c", "ores/soulium")), result_hash: ma_hash("soulium_dust"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(ma_hash("soulstone_bricks")), result_hash: ma_hash("soulstone_cracked_bricks"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(ma_hash("soulstone_cobble")), result_hash: ma_hash("soulstone"), result_count: 1u32 })
-    v.push(SmeltRecipe { input: ing_item(ma_hash("soulstone")), result_hash: ma_hash("soulstone_smooth"), result_count: 1u32 })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("certus_quartz_essence"), cost: 4u32, result: ing_tag(content.id_hash("c", "ores/certus_quartz")) })
+    v.push(OreInfusionRecipe { base: mc_hash("sand"), essence: ma_hash("aquamarine_essence"), cost: 4u32, result: ing_item(content.id_hash("astralsorcery", "aquamarine_shale")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("rock_crystal_essence"), cost: 8u32, result: ing_item(content.id_hash("astralsorcery", "rock_crystal_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("aluminum_essence"), cost: 3u32, result: ing_tag(content.id_hash("c", "ores/aluminum")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("iridium_essence"), cost: 8u32, result: ing_tag(content.id_hash("c", "ores/iridium")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("lead_essence"), cost: 4u32, result: ing_tag(content.id_hash("c", "ores/lead")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("nickel_essence"), cost: 6u32, result: ing_tag(content.id_hash("c", "ores/nickel")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("platinum_essence"), cost: 4u32, result: ing_tag(content.id_hash("c", "ores/platinum")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("saltpeter_essence"), cost: 3u32, result: ing_tag(content.id_hash("c", "ores/saltpeter")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("sulfur_essence"), cost: 3u32, result: ing_tag(content.id_hash("c", "ores/sulfur")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("tin_essence"), cost: 4u32, result: ing_tag(content.id_hash("c", "ores/tin")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("uranium_essence"), cost: 6u32, result: ing_tag(content.id_hash("c", "ores/uranium")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("zinc_essence"), cost: 4u32, result: ing_tag(content.id_hash("c", "ores/zinc")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("draconium_essence"), cost: 8u32, result: ing_item(content.id_hash("draconicevolution", "draconium_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("yellorium_essence"), cost: 8u32, result: ing_tag(content.id_hash("c", "ores/yellorium")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("apatite_essence"), cost: 6u32, result: ing_tag(content.id_hash("c", "ores/apatite")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("peridot_essence"), cost: 6u32, result: ing_tag(content.id_hash("c", "ores/peridot")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("ruby_essence"), cost: 6u32, result: ing_tag(content.id_hash("c", "ores/ruby")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("sapphire_essence"), cost: 6u32, result: ing_tag(content.id_hash("c", "ores/sapphire")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("fluorite_essence"), cost: 6u32, result: ing_tag(content.id_hash("c", "ores/fluorite")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("osmium_essence"), cost: 6u32, result: ing_tag(content.id_hash("c", "ores/osmium")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("coal_essence"), cost: 3u32, result: ing_item(mc_hash("coal_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("copper_essence"), cost: 4u32, result: ing_item(mc_hash("copper_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("deepslate"), essence: ma_hash("coal_essence"), cost: 3u32, result: ing_item(mc_hash("deepslate_coal_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("deepslate"), essence: ma_hash("copper_essence"), cost: 4u32, result: ing_item(mc_hash("deepslate_copper_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("deepslate"), essence: ma_hash("diamond_essence"), cost: 8u32, result: ing_item(mc_hash("deepslate_diamond_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("deepslate"), essence: ma_hash("emerald_essence"), cost: 8u32, result: ing_item(mc_hash("deepslate_emerald_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("deepslate"), essence: ma_hash("gold_essence"), cost: 6u32, result: ing_item(mc_hash("deepslate_gold_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("deepslate"), essence: ma_hash("iron_essence"), cost: 4u32, result: ing_item(mc_hash("deepslate_iron_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("deepslate"), essence: ma_hash("lapis_lazuli_essence"), cost: 6u32, result: ing_item(mc_hash("deepslate_lapis_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("deepslate"), essence: ma_hash("redstone_essence"), cost: 4u32, result: ing_item(mc_hash("deepslate_redstone_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("diamond_essence"), cost: 8u32, result: ing_item(mc_hash("diamond_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("emerald_essence"), cost: 8u32, result: ing_item(mc_hash("emerald_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("gold_essence"), cost: 6u32, result: ing_item(mc_hash("gold_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("iron_essence"), cost: 4u32, result: ing_item(mc_hash("iron_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("lapis_lazuli_essence"), cost: 6u32, result: ing_item(mc_hash("lapis_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("netherrack"), essence: ma_hash("gold_essence"), cost: 4u32, result: ing_item(mc_hash("nether_gold_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("netherrack"), essence: ma_hash("nether_quartz_essence"), cost: 4u32, result: ing_item(mc_hash("nether_quartz_ore")) })
+    v.push(OreInfusionRecipe { base: mc_hash("stone"), essence: ma_hash("redstone_essence"), cost: 4u32, result: ing_item(mc_hash("redstone_ore")) })
 }
 
 priv fn push_sc_0(mut v: Vec<ShapedCustomRecipe>) {
@@ -882,118 +767,6 @@ priv fn push_ft_0(mut v: Vec<FarmlandTillSpec>) {
     v.push(FarmlandTillSpec { id_hash: ma_hash("tertium_farmland_till"), essence_hash: ma_hash("tertium_essence"), result_hash: ma_hash("tertium_farmland") })
 }
 
-priv fn push_alt_0(mut v: Vec<(u64, bool)>) {
-    v.push((mc_hash("copper_pickaxe"), false))
-    v.push((mc_hash("copper_shovel"), false))
-    v.push((mc_hash("copper_axe"), false))
-    v.push((mc_hash("copper_hoe"), false))
-    v.push((mc_hash("copper_sword"), false))
-    v.push((mc_hash("copper_spear"), false))
-    v.push((mc_hash("copper_helmet"), false))
-    v.push((mc_hash("copper_chestplate"), false))
-    v.push((mc_hash("copper_leggings"), false))
-    v.push((mc_hash("copper_boots"), false))
-    v.push((mc_hash("copper_horse_armor"), false))
-    v.push((mc_hash("copper_nautilus_armor"), false))
-    v.push((mc_hash("golden_pickaxe"), false))
-    v.push((mc_hash("golden_shovel"), false))
-    v.push((mc_hash("golden_axe"), false))
-    v.push((mc_hash("golden_hoe"), false))
-    v.push((mc_hash("golden_sword"), false))
-    v.push((mc_hash("golden_spear"), false))
-    v.push((mc_hash("golden_helmet"), false))
-    v.push((mc_hash("golden_chestplate"), false))
-    v.push((mc_hash("golden_leggings"), false))
-    v.push((mc_hash("golden_boots"), false))
-    v.push((mc_hash("golden_horse_armor"), false))
-    v.push((mc_hash("golden_nautilus_armor"), false))
-    v.push((mc_hash("iron_pickaxe"), false))
-    v.push((mc_hash("iron_shovel"), false))
-    v.push((mc_hash("iron_axe"), false))
-    v.push((mc_hash("iron_hoe"), false))
-    v.push((mc_hash("iron_sword"), false))
-    v.push((mc_hash("iron_spear"), false))
-    v.push((mc_hash("iron_helmet"), false))
-    v.push((mc_hash("iron_chestplate"), false))
-    v.push((mc_hash("iron_leggings"), false))
-    v.push((mc_hash("iron_boots"), false))
-    v.push((mc_hash("iron_horse_armor"), false))
-    v.push((mc_hash("chainmail_helmet"), false))
-    v.push((mc_hash("chainmail_chestplate"), false))
-    v.push((mc_hash("chainmail_leggings"), false))
-    v.push((mc_hash("chainmail_boots"), false))
-    v.push((mc_hash("iron_nautilus_armor"), false))
-}
-
-priv fn push_fuel_0(mut v: Vec<FuelEntry>) {
-    v.push(FuelEntry { hash: mc_hash("lava_bucket"), is_tag: false, ticks: 20000i32, remainder_hash: mc_hash("bucket") })
-    v.push(FuelEntry { hash: mc_hash("coal_block"), is_tag: false, ticks: 16000i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("dried_kelp_block"), is_tag: false, ticks: 4000i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("blaze_rod"), is_tag: false, ticks: 2400i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("coal"), is_tag: false, ticks: 1600i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("charcoal"), is_tag: false, ticks: 1600i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("boats"), is_tag: true, ticks: 1200i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("bamboo_mosaic"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("bamboo_mosaic_stairs"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("bamboo_mosaic_slab"), is_tag: false, ticks: 150i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("logs_that_burn"), is_tag: true, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("planks"), is_tag: true, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("wooden_stairs"), is_tag: true, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("wooden_slabs"), is_tag: true, ticks: 150i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("wooden_trapdoors"), is_tag: true, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("wooden_pressure_plates"), is_tag: true, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("wooden_fences"), is_tag: true, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("fence_gates"), is_tag: true, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("wooden_doors"), is_tag: true, ticks: 200i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("signs"), is_tag: true, ticks: 200i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("hanging_signs"), is_tag: true, ticks: 800i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("wooden_buttons"), is_tag: true, ticks: 100i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("saplings"), is_tag: true, ticks: 100i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("wool"), is_tag: true, ticks: 100i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("wool_carpets"), is_tag: true, ticks: 67i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("banners"), is_tag: true, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("stick"), is_tag: false, ticks: 100i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("bowl"), is_tag: false, ticks: 100i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("bamboo"), is_tag: false, ticks: 50i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("scaffolding"), is_tag: false, ticks: 50i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("ladder"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("crafting_table"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("chest"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("trapped_chest"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("barrel"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-}
-
-priv fn push_fuel_1(mut v: Vec<FuelEntry>) {
-    v.push(FuelEntry { hash: mc_hash("bookshelf"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("chiseled_bookshelf"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("lectern"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("jukebox"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("note_block"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("daylight_detector"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("composter"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("cartography_table"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("fletching_table"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("smithing_table"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("loom"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("bow"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("crossbow"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("fishing_rod"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("wooden_pickaxe"), is_tag: false, ticks: 200i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("wooden_shovel"), is_tag: false, ticks: 200i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("wooden_hoe"), is_tag: false, ticks: 200i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("wooden_axe"), is_tag: false, ticks: 200i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("wooden_sword"), is_tag: false, ticks: 200i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("mangrove_roots"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("azalea"), is_tag: false, ticks: 100i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("flowering_azalea"), is_tag: false, ticks: 100i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("dead_bush"), is_tag: false, ticks: 100i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("leaf_litter"), is_tag: false, ticks: 100i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("short_dry_grass"), is_tag: false, ticks: 100i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("tall_dry_grass"), is_tag: false, ticks: 100i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("bamboo_block"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-    v.push(FuelEntry { hash: mc_hash("stripped_bamboo_block"), is_tag: false, ticks: 300i32, remainder_hash: 0u64 })
-}
-
 priv fn push_dynamic_seed_infusions(mut v: Vec<InfusionRecipe>, crops: [CropSpec]) {
     let pros_base: u64 = ma_hash("prosperity_seed_base")
     let soul_base: u64 = ma_hash("soulium_seed_base")
@@ -1028,8 +801,6 @@ priv fn push_dynamic_seed_infusions(mut v: Vec<InfusionRecipe>, crops: [CropSpec
 
 /// Builds the complete `MaRecipeBook` including 135 dynamic crop seed infusion recipes.
 pub fn build_recipe_book(crops: [CropSpec]) -> MaRecipeBook {
-    let alt_pool: Vec<(u64, bool)> = Vec.with_capacity<(u64, bool)>(40u64)
-    push_alt_0(mut alt_pool)
     let infusion: Vec<InfusionRecipe> = Vec.with_capacity<InfusionRecipe>(192u64)
     push_inf_0(mut infusion)
     push_inf_1(mut infusion)
@@ -1049,23 +820,17 @@ pub fn build_recipe_book(crops: [CropSpec]) -> MaRecipeBook {
     push_sp_pool_0(mut spawn_pool)
     let spawner: Vec<SpawnerRecipe> = Vec.with_capacity<SpawnerRecipe>(22u64)
     push_sp_0(mut spawner)
-    let ore_infusion: Vec<OreInfusionRecipe> = Vec.with_capacity<OreInfusionRecipe>(26u64)
+    let ore_infusion: Vec<OreInfusionRecipe> = Vec.with_capacity<OreInfusionRecipe>(39u64)
     push_oi_0(mut ore_infusion)
-    let smelting: Vec<SmeltRecipe> = Vec.with_capacity<SmeltRecipe>(80u64)
-    push_sm_0(mut smelting)
-    push_sm_1(mut smelting)
     let shaped_custom: Vec<ShapedCustomRecipe> = Vec.with_capacity<ShapedCustomRecipe>(94u64)
     push_sc_0(mut shaped_custom)
     push_sc_1(mut shaped_custom)
     push_sc_2(mut shaped_custom)
     let farmland_till: Vec<FarmlandTillSpec> = Vec.with_capacity<FarmlandTillSpec>(7u64)
     push_ft_0(mut farmland_till)
-    let fuels: Vec<FuelEntry> = Vec.with_capacity<FuelEntry>(63u64)
-    push_fuel_0(mut fuels)
-    push_fuel_1(mut fuels)
     MaRecipeBook {
-        alt_pool, infusion, awakening, enchanter, reprocessor,
+        infusion, awakening, enchanter, reprocessor,
         soul_extraction, spawn_pool, spawner, ore_infusion,
-        smelting, shaped_custom, farmland_till, fuels,
+        shaped_custom, farmland_till, conversions: Vec.new<EssenceConversion>(),
     }
 }

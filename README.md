@@ -4,13 +4,13 @@ An **unofficial, clean-room Marrow port** of [Mystical Agriculture](https://gith
 
 > Not made by, endorsed by, or affiliated with BlakeBr0 or upstream contributors.
 >
-> **Status:** `v0.0.2` pre-release (71/71 applicable parity rows `done`, 3 optional external-mod rows `n/a`; see [`PARITY.md`](PARITY.md)). Requires Marrow `v0.3.10+` (post-`v0.3.9` main `22ea7d81+`, `SDK_SCHEMA_HASH = 0xCFFF218DBBE7C501`).
+> **Development build:** `0.0.2` for Marrow `^0.3.22` (remote chunk tracking) and Blood `0.0.25`. Use the same build on the server and clients: menu actions now include a session number. See [parity and verification limits](PARITY.md).
 
 ![Mystical Agriculture on standalone Marrow](docs/cover.webp)
 
 ## Features
 
-- **210 blocks & 593 items** (`mcnt=809`, `mtag=731` with `320` `c:*` tags via `include_c_tags: true`, `mrcp2=515`, `mmdl=1078`, `mloc2=17090` across 15 locales): all 8 material sets (storage, ingot, gemstone blocks, ingots, nuggets, gemstones), 6 in-world-tinted Infused Farmlands, 6 Growth Accelerators, 5 ores (with Fortune/Silk Touch and XP orbs), Soulstone family (slabs, stairs, walls, and `soul_glass` with adjacent-face culling), explosion-immune Witherproof blocks/bricks/glass, 136 `BLK_CROP` crops (53 core vanilla/MA active, 83 tag/mod-gated, `rightclickharvest` compatible), 55 two-layer-tinted augments, and 6 tiers of essence tools and 3D-rendered armor.
+- **210 blocks & 593 items** (`mcnt=809`, `mtag=768` with `349` `c:*` tags via `include_c_tags: true`, `mrcp2=516`, `mmdl=1078`, `mloc2=18410` across 15 locales): all 8 material sets (storage, ingot, gemstone blocks, ingots, nuggets, gemstones), 6 in-world-tinted Infused Farmlands, 6 Growth Accelerators, 5 ores (with Fortune/Silk Touch and XP orbs), Soulstone family (slabs, stairs, walls, and `soul_glass` with adjacent-face culling), explosion-immune Witherproof blocks/bricks/glass, 136 `BLK_CROP` crops (53 core, 24 common with tag-based seed recipes, 59 mod-gated, `rightclickharvest` compatible), 55 two-layer-tinted augments, and 6 tiers of essence tools and 3D-rendered armor.
 - **Infusion & Awakening Altars:** Full 8-pedestal Infusion Altar (192 recipes) and 4-pedestal + 4-Essence-Vessel Awakening Altar (19 recipes) with translucent ghost pedestal/vessel placement previews, bobbing/spinning 3D floating items, tinted 3D Essence Vessel fill cuboids, arcing item-stream and enchantment particles, crosshair output preview, Wand or redstone activation, and atomic consumption.
 - **8 Native Minecraft GUIs + Config Screen:** Tinkering Table (zero-dupe augment sync, flat 3D tabletop item), Enchanter (43 recipes, 512-cap ingredient slots, live `enchantment_check`, preserves existing enchantments), Furnace (live `match_cooking` + `COOKING_FUEL` with remainders), Seed Reprocessor (136 recipes), Soul Extractor (39 recipes), Harvester (5x3 output grid, harvests MA and vanilla/modded crops via `roll_block_loot` and replants), Soulium Spawner (22 weighted recipes with spinning miniature 3D mob inside the cage), Ore Infuser, and a scrollable 19-option config screen (`/mysticalagriculture config` and Mod Menu `OPEN_CONFIG`).
 - **Full Essence Gear & Augments:** Native `26.4.1` `BLOCK_TRANSFORMER` on axes, shovels, and hoes; `BowItem` and `CrossbowItem` subclasses with `1.1x` to `2.1x` draw speed, `+1.0` to `+4.0` bonus arrow damage, and firework support; 6 Essence Spears with exact `26.4.1` kinetic/piercing/range/stab components; `ShearsItem` and `FishingRodItem` subclasses; `DataComponents.UNBREAKABLE` on Supremium and Awakened Supremium tools (and config-gated armor via `unbreakableSupremiumArmor`); all 55 augments including Flight, No Fall Damage, AOE tools with `Ctrl+Arrow` offset, all 8 Resistance augments, and automatic augment refund on vanilla durability break.
@@ -20,6 +20,7 @@ An **unofficial, clean-room Marrow port** of [Mystical Agriculture](https://gith
 ## Notes on Optional External Mods & Config
 
 - **External-mod rows (`n/a`):** Patchouli guidebook, CraftTweaker scripts, and Jade/TOP/JEI plugin adapters are excluded (see [`PARITY.md`](PARITY.md)). `EssenceStaffItem` is marked `Not Yet Implemented` upstream.
+- **World generation:** Reopen the world after changing generation toggles. Minecraft applies the biome modifiers to new terrain; existing chunks are not repopulated.
 - **`unbreakableSupremiumArmor`:** Toggling this option at runtime updates the default component map for newly created or reloaded `ItemStack`s; already-held in-memory stacks keep their prior prototype until reloaded (`MarrowMC/marrow#886`).
 
 ## Build, Test & Verify
@@ -31,7 +32,7 @@ marrow fuse --compile . -o mysticalagriculture.clot --mc 26.4.1 --sdk <marrow-sd
 marrow fuzz --clot mysticalagriculture.clot --dll <marrow.dll> --seed 0x6D6172726F77 --runs 200 --steps 100 --fault-rate 0.05 --timeout-sec 300 --out-dir <fuzz-dir> --json
 ```
 
-Verified on standalone Minecraft `26.4.1` (`snap-22ea7d81`): `26/26` `marrow test`, `0` violations / `0` traps across `103,000` `marrow fuzz` steps (`210/210` blocks covered), `1,459/1,459` standalone E2E checks (`1280x720` `guiScale: 2` with `relaunch=true` and `3440x1440` `guiScale: 3`), and `31/31` `rightclickharvest` co-load E2E checks.
+Marrow `0.3.22` on Linux ARM64: 143 native tests (including 17 historical regression cases), 103,000 fuzz steps and 1,555 live single-player checks across four scenarios, including a relaunch. A separate two-client dedicated-server run exercised concurrent menus, shared inventory, disconnect refunds, reconnects and pedestal rendering. See [the verification notes](PARITY.md#verification-and-open-comparisons) for scope and remaining differences.
 
 ## License & Credits
 

@@ -1,0 +1,92 @@
+namespace mysticalagriculture
+
+// Unit tests for BLK-04/23/24, ITM-06/10 crop growth, fertilizer, farmland and watering
+// rules compared against pinned upstream c1597f2 (`CropTier`, `Crop`, `MysticalCropBlock`,
+// `InfusedFarmlandBlock`, `FertilizedEssenceItem`, `MysticalFertilizerItem`, cucumber
+// `BaseWateringCanItem`).
+
+test "effective farmland is exact tier or always-effective awakened supremium" {
+    assert crop_effective_farmland(1u8, 1u8)
+    assert crop_effective_farmland(2u8, 2u8)
+    assert crop_effective_farmland(5u8, 5u8)
+    // Awakened Supremium farmland (tier 6) is tagged always_effective_farmland.
+    assert crop_effective_farmland(1u8, 6u8)
+    assert crop_effective_farmland(5u8, 6u8)
+    // Higher or lower tiers are not effective, and vanilla farmland is never effective.
+    assert !crop_effective_farmland(1u8, 2u8)
+    assert !crop_effective_farmland(2u8, 1u8)
+    assert !crop_effective_farmland(3u8, 5u8)
+    assert !crop_effective_farmland(1u8, 0u8)
+    assert !crop_effective_farmland(6u8, 5u8)
+}
+
+test "requiresEffectiveFarmland exempts inferium and gates other crops" {
+    // Config off: any soil/air allows growth.
+    assert crop_farmland_allows("inferium", 1u8, 0u8, false)
+    assert crop_farmland_allows("diamond", 5u8, 0u8, false)
+    // Config on: inferium ignores the effective farmland requirement.
+    assert crop_farmland_allows("inferium", 1u8, 0u8, true)
+    assert crop_farmland_allows("inferium", 1u8, 1u8, true)
+    // Resource crops need their exact tier (or awakened) farmland.
+    assert crop_farmland_allows("diamond", 5u8, 5u8, true)
+    assert crop_farmland_allows("diamond", 5u8, 6u8, true)
+    assert !crop_farmland_allows("diamond", 5u8, 4u8, true)
+    assert !crop_farmland_allows("iron", 3u8, 0u8, true)
+    assert !crop_farmland_allows("iron", 3u8, 2u8, true)
+}
+
+test "soil growth contribution maps moisture (-1 absent, 0 dry, >0 moist)" {
+    assert crop_soil_value(-1i32) == 0u8
+    assert crop_soil_value(-5i32) == 0u8
+    assert crop_soil_value(0i32) == 1u8
+    assert crop_soil_value(1i32) == 3u8
+    assert crop_soil_value(7i32) == 3u8
+}
+
+test "vanilla crop growth denominators with neighbor soil and same-crop halving" {
+    // No farmland anywhere: speed 1.0 -> nextInt(26).
+    assert crop_growth_denom(0u8, 0u32, false, false, false) == 26u32
+    // Isolated moist farmland: speed 4.0 -> nextInt(7).
+    assert crop_growth_denom(3u8, 0u32, false, false, false) == 7u32
+    // Isolated dry farmland: speed 2.0 -> nextInt(13).
+    assert crop_growth_denom(1u8, 0u32, false, false, false) == 13u32
+    // All 8 neighbors moist: speed 10.0 -> nextInt(3).
+    assert crop_growth_denom(3u8, 24u32, false, false, false) == 3u32
+    // Dry center with 4 moist neighbors (12): speed 5.0 -> nextInt(6).
+    assert crop_growth_denom(1u8, 12u32, false, false, false) == 6u32
+    // Same crop on both axes halves speed: 4.0 -> 2.0 -> nextInt(13).
+    assert crop_growth_denom(3u8, 0u32, true, true, false) == 13u32
+    // Same crop on one axis alone does not halve.
+    assert crop_growth_denom(3u8, 0u32, true, false, false) == 7u32
+    assert crop_growth_denom(3u8, 0u32, false, true, false) == 7u32
+    // A diagonal same-crop neighbor halves speed even without axis matches.
+    assert crop_growth_denom(3u8, 0u32, false, false, true) == 13u32
+    // Same-crop halving also applies with no farmland (speed 1.0 -> 0.5 -> nextInt(51)).
+    assert crop_growth_denom(0u8, 0u32, true, true, false) == 51u32
+    // Halved full-neighbor case: 10.0 -> 5.0 -> nextInt(6).
+    assert crop_growth_denom(3u8, 24u32, false, false, true) == 6u32
+}
+
+test "watering can half-width and single area-level chance roll" {
+    assert watering_half(3u8) == 1i32
+    assert watering_half(5u8) == 2i32
+    assert watering_half(7u8) == 3i32
+    assert watering_half(9u8) == 4i32
+    assert watering_half(11u8) == 5i32
+    assert watering_half(13u8) == 6i32
+    // Degenerate ranges clamp to a 1x1 footprint.
+    assert watering_half(1u8) == 0i32
+    assert watering_half(0u8) == 0i32
+
+    // 25% can: rolls 0..2499 tick, 2500..9999 do not.
+    assert watering_should_tick(0u32, 25u8)
+    assert watering_should_tick(2499u32, 25u8)
+    assert !watering_should_tick(2500u32, 25u8)
+    assert !watering_should_tick(9999u32, 25u8)
+    // 50% can boundary.
+    assert watering_should_tick(4999u32, 50u8)
+    assert !watering_should_tick(5000u32, 50u8)
+    // 0% never ticks; 100% always ticks.
+    assert !watering_should_tick(0u32, 0u8)
+    assert watering_should_tick(9999u32, 100u8)
+}

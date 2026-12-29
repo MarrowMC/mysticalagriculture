@@ -3,14 +3,17 @@ namespace mysticalagriculture
 // All 19 upstream `ModConfigs` options with exact defaults, bounds, `Save`
 // persistence, and `/mysticalagriculture` command evaluation.
 
+/// Upper bound for upstream positive Java integer settings, shared by all input paths.
+pub const CONFIG_INT_MAX: u32 = 2_147_483_647u32
+
 /// Complete Mystical Agriculture common configuration (19 upstream options).
 @derive(Copy, Eq)
 pub struct MaConfig {
     /// Chance (`0.0..=1.0`, stored in basis points `0..=10000`) a mob drops Inferium Essence. Default `2000` (`0.2`).
     pub inferium_drop_bps: u32
-    /// Uses of the basic Infusion Crystal (`10..=2_000_000_000`). Default `1000`.
+    /// Uses of the basic Infusion Crystal (`10..=2_147_483_647`). Default `1000`.
     pub infusion_crystal_uses: u32
-    /// Seconds between Growth Accelerator growth ticks (`1..=86400`). Default `10`.
+    /// Seconds between Growth Accelerator growth ticks (`1..=2_147_483_647`). Default `10`.
     pub growth_accelerator_cooldown: u32
     /// Chance (`0..=10000` bps) a mature resource crop drops Fertilized Essence. Default `1000` (`0.1`).
     pub fertilized_essence_bps: u32
@@ -101,8 +104,8 @@ priv fn parse_u32_range(s: str, lo: u32, hi: u32) -> Option<u32> {
 /// Formats basis points (`0..=10000`) as a decimal `0.00`..`1.00` string.
 pub fn format_bps(bps: u32) -> str {
     let c: u32 = if bps > 10000u32 { 10000u32 } else { bps }
-    if c == 10000u32 { return "1.0".clone() }
-    if c == 0u32 { return "0.0".clone() }
+    if c == 10000u32 { return "1.0" }
+    if c == 0u32 { return "0.0" }
     let pct: u32 = c / 100u32
     let rem: u32 = c % 100u32
     let p_str: str = if pct < 10u32 { "0${pct}" } else { "${pct}" }
@@ -136,8 +139,8 @@ pub fn config_load() -> MaConfig needs { marrow.Save } {
     let d: MaConfig = MaConfig.default()
     MaConfig {
         inferium_drop_bps: cfg_bps("ma.inferiumDropChance", d.inferium_drop_bps)
-        infusion_crystal_uses: cfg_u32("ma.infusionCrystalUses", d.infusion_crystal_uses, 10u32, 2_000_000_000u32)
-        growth_accelerator_cooldown: cfg_u32("ma.growthAcceleratorCooldown", d.growth_accelerator_cooldown, 1u32, 86400u32)
+        infusion_crystal_uses: cfg_u32("ma.infusionCrystalUses", d.infusion_crystal_uses, 10u32, CONFIG_INT_MAX)
+        growth_accelerator_cooldown: cfg_u32("ma.growthAcceleratorCooldown", d.growth_accelerator_cooldown, 1u32, CONFIG_INT_MAX)
         fertilized_essence_bps: cfg_bps("ma.fertilizedEssenceChance", d.fertilized_essence_bps)
         secondary_seed_drops: cfg_bool("ma.secondarySeedDrops", d.secondary_seed_drops)
         requires_effective_farmland: cfg_bool("ma.requiresEffectiveFarmland", d.requires_effective_farmland)
@@ -190,12 +193,12 @@ pub fn config_set_key(mut c: MaConfig, key: str, val: str) -> bool {
         return true
     }
     if key == "infusionCrystalUses" {
-        let .Some(v) = parse_u32_range(val, 10u32, 2_000_000_000u32) else { return false }
+        let .Some(v) = parse_u32_range(val, 10u32, CONFIG_INT_MAX) else { return false }
         c.infusion_crystal_uses = v
         return true
     }
     if key == "growthAcceleratorCooldown" {
-        let .Some(v) = parse_u32_range(val, 1u32, 86400u32) else { return false }
+        let .Some(v) = parse_u32_range(val, 1u32, CONFIG_INT_MAX) else { return false }
         c.growth_accelerator_cooldown = v
         return true
     }
@@ -305,8 +308,8 @@ pub fn config_decode(src: [u8]) -> Option<MaConfig> {
     let soul: u32 = wire.get_u32_le(src, 16u64)
     let bits: u32 = wire.get_u32_le(src, 20u64)
     if inf > 10000u32 || fert > 10000u32 || soul > 10000u32 { return .None }
-    if uses < 10u32 || uses > 2_000_000_000u32 { return .None }
-    if cd < 1u32 || cd > 86400u32 { return .None }
+    if uses < 10u32 || uses > CONFIG_INT_MAX { return .None }
+    if cd < 1u32 || cd > CONFIG_INT_MAX { return .None }
     if (bits & (~0x3FFFu32)) != 0u32 { return .None }
     .Some(MaConfig {
         inferium_drop_bps: inf
@@ -357,17 +360,17 @@ pub fn eval_ma_command(mut cfg: MaConfig, raw: str, perm: u8) -> MaCmdReply {
         i += 1u64
     }
     if parts.is_empty() || parts[0u64] != "mysticalagriculture" {
-        return MaCmdReply { matched: false, changed: false, reload: false, open_config: false, message: "".clone() }
+        return MaCmdReply { matched: false, changed: false, reload: false, open_config: false, message: "" }
     }
     if parts.len() == 1u64 || parts[1u64] == "help" {
         return MaCmdReply {
             matched: true, changed: false, reload: false, open_config: false,
-            message: "[Mystical Agriculture] /mysticalagriculture <help|config|get|set <key> <val>|reload|reset>".clone(),
+            message: "[Mystical Agriculture] /mysticalagriculture <help|config|get|set <key> <val>|reload|reset>",
         }
     }
     let sub: str = parts[1u64].clone()
     if sub == "config" {
-        return MaCmdReply { matched: true, changed: false, reload: false, open_config: true, message: "".clone() }
+        return MaCmdReply { matched: true, changed: false, reload: false, open_config: true, message: "" }
     }
     if sub == "get" {
         let msg: str = "[MA] inferiumDrop=${format_bps(cfg.inferium_drop_bps)} crystalUses=${cfg.infusion_crystal_uses} accelCd=${cfg.growth_accelerator_cooldown}s fertChance=${format_bps(cfg.fertilized_essence_bps)} secondarySeeds=${bstr(cfg.secondary_seed_drops)} reqFarmland=${bstr(cfg.requires_effective_farmland)} seedCraft=${bstr(cfg.seed_crafting_recipes)} setBonus=${bstr(cfg.awakened_supremium_set_bonus)} souliumOre=${format_bps(cfg.soulium_ore_bps)}"
@@ -376,15 +379,15 @@ pub fn eval_ma_command(mut cfg: MaConfig, raw: str, perm: u8) -> MaCmdReply {
     if perm < 2u8 {
         return MaCmdReply {
             matched: true, changed: false, reload: false, open_config: false,
-            message: "[MA] Permission level 2 required.".clone(),
+            message: "[MA] Permission level 2 required.",
         }
     }
     if sub == "reload" {
-        return MaCmdReply { matched: true, changed: false, reload: true, open_config: false, message: "[MA] Config reloaded.".clone() }
+        return MaCmdReply { matched: true, changed: false, reload: true, open_config: false, message: "[MA] Config reloaded." }
     }
     if sub == "reset" {
         cfg = MaConfig.default()
-        return MaCmdReply { matched: true, changed: true, reload: false, open_config: false, message: "[MA] Config reset to defaults.".clone() }
+        return MaCmdReply { matched: true, changed: true, reload: false, open_config: false, message: "[MA] Config reset to defaults." }
     }
     if sub == "set" && parts.len() >= 4u64 {
         if config_set_key(mut cfg, parts[2u64], parts[3u64]) {
@@ -400,6 +403,6 @@ pub fn eval_ma_command(mut cfg: MaConfig, raw: str, perm: u8) -> MaCmdReply {
     }
     MaCmdReply {
         matched: true, changed: false, reload: false, open_config: false,
-        message: "[MA] Usage: /mysticalagriculture <help|config|get|set <key> <val>|reload|reset>".clone(),
+        message: "[MA] Usage: /mysticalagriculture <help|config|get|set <key> <val>|reload|reset>",
     }
 }

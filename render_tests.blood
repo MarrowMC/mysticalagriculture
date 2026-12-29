@@ -1,0 +1,678 @@
+namespace mysticalagriculture
+
+// Focused parity tests for `render.blood` transforms against upstream TESRs
+// (InfusionAltarRenderer, AwakeningAltarRenderer, Infusion/AwakeningPedestalRenderer,
+// TinkeringTableRenderer, EnchanterRenderer, EssenceVesselRenderer, SouliumSpawnerRenderer).
+
+priv fn rt_approx(a: f32, b: f32) -> bool {
+    let d: f32 = if a >= b { a - b } else { b - a }
+    d < 0.0002f32
+}
+
+priv fn rt_approx64(a: f64, b: f64) -> bool {
+    let d: f64 = if a >= b { a - b } else { b - a }
+    d < 0.0002f64
+}
+
+priv fn rt_set_camera(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, x: f64, y: f64, z: f64) {
+    let _ = std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        st.pos = marrow.Vec3d { x: x, y: y, z: z }
+        st.dim = 0i32
+    })
+}
+
+priv fn rt_item_draws(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> Vec<marrow.WorldItemInstance> {
+    std.sync.Shared.with_mutex<marrow.SimState, Vec<marrow.WorldItemInstance>>(
+        sim,
+        |mut st: marrow.SimState| -> Vec<marrow.WorldItemInstance> {
+            let out: Vec<marrow.WorldItemInstance> = Vec.with_capacity<marrow.WorldItemInstance>(st.world_item_draws.len())
+            let i: u64 = 0u64
+            while i < st.world_item_draws.len() {
+                out.push(st.world_item_draws[i])
+                i += 1u64
+            }
+            out
+        },
+    )
+}
+
+priv fn rt_rot_axis(v: [f32; 3], axis: u8, deg: f32) -> [f32; 3] {
+    let r: f64 = deg.to_f64() * 0.017453292519943295
+    let c: f32 = std.f64.cos(r).to_f32()
+    let s: f32 = std.f64.sin(r).to_f32()
+    match axis {
+        0u8 => [v[0u64], v[1u64] * c - v[2u64] * s, v[1u64] * s + v[2u64] * c],
+        1u8 => [v[0u64] * c + v[2u64] * s, v[1u64], -v[0u64] * s + v[2u64] * c],
+        _ => [v[0u64] * c - v[1u64] * s, v[0u64] * s + v[1u64] * c, v[2u64]],
+    }
+}
+
+/// Rotates `v` by `q` via the standard quaternion-to-matrix formula (independent of `quat_rotate_vec`).
+priv fn rt_quat_apply(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let (x, y, z, w) = (q[0u64], q[1u64], q[2u64], q[3u64])
+    let r00: f32 = 1.0f32 - 2.0f32 * (y * y + z * z)
+    let r01: f32 = 2.0f32 * (x * y - w * z)
+    let r02: f32 = 2.0f32 * (x * z + w * y)
+    let r10: f32 = 2.0f32 * (x * y + w * z)
+    let r11: f32 = 1.0f32 - 2.0f32 * (x * x + z * z)
+    let r12: f32 = 2.0f32 * (y * z - w * x)
+    let r20: f32 = 2.0f32 * (x * z - w * y)
+    let r21: f32 = 2.0f32 * (y * z + w * x)
+    let r22: f32 = 1.0f32 - 2.0f32 * (x * x + y * y)
+    [
+        r00 * v[0u64] + r01 * v[1u64] + r02 * v[2u64],
+        r10 * v[0u64] + r11 * v[1u64] + r12 * v[2u64],
+        r20 * v[0u64] + r21 * v[1u64] + r22 * v[2u64],
+    ]
+}
+
+priv fn rt_vec3_approx(a: [f32; 3], b: [f32; 3]) -> bool {
+    rt_approx(a[0u64], b[0u64]) && rt_approx(a[1u64], b[1u64]) && rt_approx(a[2u64], b[2u64])
+}
+
+test "render_floating_items_scale_bob_spin_match_upstream" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    rt_set_camera(sim, 0.0, 0.0, 0.0)
+    let cat: MaCatalog = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let w: MaWorld = MaWorld.new()
+
+    // Altar with slot 1 empty -> uses slot 0 (non-block item, scale 0.35).
+    let a0: u64 = world_upsert_node(mut w, pos_key(0i32, 0i32, 0i32, 0i32), BE_INFUSION_ALTAR, 2u8)
+    w.nodes[a0].slots[0u64] = stack_new(ma_hash("inferium_essence"), 1u32, 0u32)
+    // Use the host registry, including blocks outside the MA namespace.
+    marrow.sim_set_item_to_block(sim, mc_hash("stone"), 1u32)
+    marrow.sim_set_item_to_block(sim, ma_hash("inferium_block"), 2u32)
+    let p0: u64 = world_upsert_node(mut w, pos_key(0i32, 4i32, 0i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
+    w.nodes[p0].slots[0u64] = stack_new(mc_hash("stone"), 1u32, 0u32)
+    // Awakening altar with slot 0 + slot 1 -> slot 1 wins (base Y 1.1).
+    let a1: u64 = world_upsert_node(mut w, pos_key(0i32, 8i32, 0i32, 0i32), BE_AWAKENING_ALTAR, 2u8)
+    w.nodes[a1].slots[0u64] = stack_new(ma_hash("inferium_essence"), 1u32, 0u32)
+    w.nodes[a1].slots[1u64] = stack_new(ma_hash("inferium_block"), 1u32, 0u32)
+
+    let rc: MaRenderCache = MaRenderCache.new()
+    let now: u64 = 800_000_000u64 // tick = 1.0
+    provide { marrow.SimHost(sim) } {
+        render_world_nodes(mut rc, cat, rb, w, now)
+    }
+    let draws: Vec<marrow.WorldItemInstance> = rt_item_draws(sim)
+    assert draws.len() == 3u64
+
+    let t: f64 = 1.0
+    let bob: f64 = std.f64.sin(t % 6.283185307179586) * 0.065
+    let spin_rad: f64 = 40.0 * 0.017453292519943295
+    let want_q: [f32; 4] = [
+        0.0f32,
+        std.f64.sin(spin_rad * 0.5).to_f32(),
+        0.0f32,
+        std.f64.cos(spin_rad * 0.5).to_f32(),
+    ]
+
+    // Altar essence: scale 0.35, bob scaled by 0.35, yaw 40 deg/unit.
+    let d0: marrow.WorldItemInstance = draws[0u64]
+    assert d0.item_hash == ma_hash("inferium_essence")
+    assert rt_approx(d0.scale[0u64], 0.35f32) && rt_approx(d0.scale[1u64], 0.35f32)
+    assert rt_approx64(d0.pos[0u64], 0.5) && rt_approx64(d0.pos[2u64], 0.5)
+    assert rt_approx64(d0.pos[1u64], 1.1 + bob * 0.35)
+    let i: u64 = 0u64
+    while i < 4u64 { assert rt_approx(d0.quat[i], want_q[i]); i += 1u64 }
+    assert d0.flags == marrow.WORLD_ITEM_FLAG_AUTO_LIGHT
+
+    // Pedestal block: scale 0.55, base Y 1.2, bob scaled by 0.55.
+    let d1: marrow.WorldItemInstance = draws[1u64]
+    assert d1.item_hash == mc_hash("stone")
+    assert rt_approx(d1.scale[0u64], 0.55f32)
+    assert rt_approx64(d1.pos[1u64], 1.2 + bob * 0.55)
+    assert d1.flags == marrow.WORLD_ITEM_FLAG_AUTO_LIGHT
+
+    // Awakening altar prefers slot 1 over slot 0.
+    let d2: marrow.WorldItemInstance = draws[2u64]
+    assert d2.item_hash == ma_hash("inferium_block")
+    assert rt_approx(d2.scale[0u64], 0.55f32)
+    assert rt_approx64(d2.pos[1u64], 1.1 + bob * 0.55)
+    assert rt_approx64(d2.pos[0u64], 8.5)
+}
+
+test "render_flat_table_and_enchanter_transforms_match_upstream" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    rt_set_camera(sim, 0.0, 0.0, 0.0)
+    let cat: MaCatalog = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let w: MaWorld = MaWorld.new()
+
+    // Four tinkering tables and four enchanters, one per horizontal facing N/S/W/E.
+    let f: u8 = 2u8
+    while f <= 5u8 {
+        let tx: i32 = f.to_i32() * 4i32
+        let ti: u64 = world_upsert_node(mut w, pos_key(0i32, tx, 0i32, 0i32), BE_TINKERING_TABLE, f)
+        w.nodes[ti].slots[0u64] = stack_new(ma_hash("diamond"), 1u32, 0u32)
+        let ei: u64 = world_upsert_node(mut w, pos_key(0i32, tx, 0i32, 4i32), BE_ENCHANTER, f)
+        w.nodes[ei].slots[0u64] = stack_new(ma_hash("inferium_essence"), 1u32, 0u32)
+        w.nodes[ei].slots[2u64] = stack_new(ma_hash("diamond"), 1u32, 0u32)
+        f += 1u8
+    }
+
+    let rc: MaRenderCache = MaRenderCache.new()
+    provide { marrow.SimHost(sim) } {
+        render_world_nodes(mut rc, cat, rb, w, 1_000_000_000u64)
+    }
+    let draws: Vec<marrow.WorldItemInstance> = rt_item_draws(sim)
+    assert draws.len() == 8u64
+
+    let k: u64 = 0u64
+    while k < 4u64 {
+        let facing: u8 = 2u8 + k.to_u8()
+        let horizontal: [u8; 4] = [2u8, 0u8, 1u8, 3u8] // N/S/W/E
+        let idx = horizontal[k]
+        let table_x: f64 = facing.to_i32().to_f64() * 4.0
+
+        // Tinkering table: base (0.5, 0.9, 0.5), scale 0.7, Ry(-90*idx) * Rx(90).
+        let td: marrow.WorldItemInstance = draws[2u64 * k]
+        assert td.item_hash == ma_hash("diamond")
+        assert rt_approx(td.scale[0u64], 0.7f32)
+        assert rt_approx64(td.pos[0u64], table_x + 0.5)
+        assert rt_approx64(td.pos[1u64], 0.9)
+        assert rt_approx64(td.pos[2u64], 0.5)
+        assert td.flags == marrow.WORLD_ITEM_FLAG_AUTO_LIGHT
+        // Sequential upstream matrix applied to +X and +Y basis vectors.
+        let bx: [f32; 3] = rt_rot_axis(rt_rot_axis([1.0f32, 0.0f32, 0.0f32], 0u8, 90.0f32), 1u8, -90.0f32 * idx.to_f32())
+        let by: [f32; 3] = rt_rot_axis(rt_rot_axis([0.0f32, 1.0f32, 0.0f32], 0u8, 90.0f32), 1u8, -90.0f32 * idx.to_f32())
+        assert rt_vec3_approx(rt_quat_apply(td.quat, [1.0f32, 0.0f32, 0.0f32]), bx)
+        assert rt_vec3_approx(rt_quat_apply(td.quat, [0.0f32, 1.0f32, 0.0f32]), by)
+
+        // Enchanter: base (0.5, 0.89, 0.5), scale 0.7, facing-dependent rotation sequence.
+        let ed: marrow.WorldItemInstance = draws[2u64 * k + 1u64]
+        assert ed.item_hash == ma_hash("diamond")
+        assert rt_approx(ed.scale[0u64], 0.7f32)
+        let ex: f64 = table_x
+        // Upstream rotation order (rightmost applied first): XP(-90), then facing yaw, then tilt.
+        let rx_axis: u8 = 0u8
+        let ry_axis: u8 = 1u8
+        let rz_axis: u8 = 2u8
+        let v: [f32; 3] = rt_rot_axis([1.0f32, 0.0f32, 0.0f32], rx_axis, -90.0f32)
+        let vy: [f32; 3] = rt_rot_axis([0.0f32, 1.0f32, 0.0f32], rx_axis, -90.0f32)
+        let off0: [f32; 3] = rt_rot_axis([0.0f32, -0.08f32, 0.0f32], rx_axis, -90.0f32)
+        let (vx2, vy2, off2): ([f32; 3], [f32; 3], [f32; 3]) = if facing == 4u8 || facing == 5u8 {
+            let step: f32 = if facing == 4u8 { -1.0f32 } else { 1.0f32 }
+            let yaw: f32 = 180.0f32 - 90.0f32 * idx.to_f32()
+            let v1: [f32; 3] = rt_rot_axis(v, ry_axis, yaw)
+            let vy1: [f32; 3] = rt_rot_axis(vy, ry_axis, yaw)
+            let o1: [f32; 3] = rt_rot_axis(off0, ry_axis, yaw)
+            (
+                rt_rot_axis(v1, rz_axis, 158.0f32 * step),
+                rt_rot_axis(vy1, rz_axis, 158.0f32 * step),
+                rt_rot_axis(o1, rz_axis, 158.0f32 * step),
+            )
+        } else {
+            let step: f32 = if facing == 2u8 { -1.0f32 } else { 1.0f32 }
+            let yaw: f32 = 180.0f32 + 90.0f32 * idx.to_f32()
+            let v1: [f32; 3] = rt_rot_axis(v, ry_axis, yaw)
+            let vy1: [f32; 3] = rt_rot_axis(vy, ry_axis, yaw)
+            let o1: [f32; 3] = rt_rot_axis(off0, ry_axis, yaw)
+            (
+                rt_rot_axis(v1, rx_axis, -158.0f32 * step),
+                rt_rot_axis(vy1, rx_axis, -158.0f32 * step),
+                rt_rot_axis(o1, rx_axis, -158.0f32 * step),
+            )
+        }
+        assert rt_vec3_approx(rt_quat_apply(ed.quat, [1.0f32, 0.0f32, 0.0f32]), vx2)
+        assert rt_vec3_approx(rt_quat_apply(ed.quat, [0.0f32, 1.0f32, 0.0f32]), vy2)
+        assert rt_approx64(ed.pos[0u64], ex + 0.5 + (off2[0u64] * 0.7f32).to_f64())
+        assert rt_approx64(ed.pos[1u64], 0.89 + (off2[1u64] * 0.7f32).to_f64())
+        assert rt_approx64(ed.pos[2u64], 4.5 + (off2[2u64] * 0.7f32).to_f64())
+        assert ed.flags == marrow.WORLD_ITEM_FLAG_AUTO_LIGHT
+        k += 1u64
+    }
+}
+
+test "render_vessel_fill_geometry_and_ghost_alpha_match_upstream" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    rt_set_camera(sim, 0.0, 0.0, 0.0)
+    let no_boxes: [f32; 0] = []
+    marrow.sim_register_block_state(sim, 602u32, "mysticalagriculture:awakening_pedestal", true, 0u32, 10.0f32, no_boxes)
+    marrow.sim_register_block_state(sim, 603u32, "mysticalagriculture:essence_vessel", true, 0u32, 10.0f32, no_boxes)
+    let cat: MaCatalog = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let w: MaWorld = MaWorld.new()
+    let _ = world_upsert_node(mut w, pos_key(0i32, 0i32, 0i32, 0i32), BE_AWAKENING_ALTAR, 2u8)
+    let v0: u64 = world_upsert_node(mut w, pos_key(0i32, 4i32, 0i32, 0i32), BE_ESSENCE_VESSEL, 2u8)
+    w.nodes[v0].slots[0u64] = stack_new(cat.h_air_ess, 1u32, 0u32)
+    let v1: u64 = world_upsert_node(mut w, pos_key(0i32, 8i32, 0i32, 0i32), BE_ESSENCE_VESSEL, 2u8)
+    w.nodes[v1].slots[0u64] = stack_new(cat.h_fire_ess, 40u32, 0u32)
+    // Empty vessel emits nothing.
+    let _ = world_upsert_node(mut w, pos_key(0i32, 12i32, 0i32, 0i32), BE_ESSENCE_VESSEL, 2u8)
+
+    let rc: MaRenderCache = MaRenderCache.new()
+    provide { marrow.SimHost(sim) } {
+        render_world_nodes(mut rc, cat, rb, w, 1_000_000_000u64)
+    }
+
+    // Awakening ghosts: 4 cardinal pedestals + 4 diagonal vessels, 50% alpha, auto light.
+    let ghosts_ok: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(
+        sim,
+        |mut st: marrow.SimState| -> bool {
+            if st.block_scene.world_blocks.len() != 8u64 { return false }
+            let i: u64 = 0u64
+            while i < 8u64 {
+                let g: marrow.WorldBlockInstance = st.block_scene.world_blocks[i]
+                if g.tint_rgba != ALTAR_GHOST_TINT_RGBA || (g.flags & marrow.WORLD_BLOCK_AUTO_LIGHT) == 0u16 {
+                    return false
+                }
+                if g.state_id != 602u32 && g.state_id != 603u32 { return false }
+                i += 1u64
+            }
+            // Each expected offset must have a ghost with the right state.
+            let k: u64 = 0u64
+            while k < 4u64 {
+                let (px, pz) = AWAKENING_PED_OFFSETS[k]
+                let (vx, vz) = AWAKENING_VESSEL_OFFSETS[k]
+                let found_p: bool = false
+                let found_v: bool = false
+                let j: u64 = 0u64
+                while j < 8u64 {
+                    let g: marrow.WorldBlockInstance = st.block_scene.world_blocks[j]
+                    if g.state_id == 602u32 && g.pos[0u64] == px.to_f64() && g.pos[2u64] == pz.to_f64() {
+                        found_p = true
+                    }
+                    if g.state_id == 603u32 && g.pos[0u64] == vx.to_f64() && g.pos[2u64] == vz.to_f64() {
+                        found_v = true
+                    }
+                    j += 1u64
+                }
+                if !found_p || !found_v { return false }
+                k += 1u64
+            }
+            true
+        },
+    )
+    assert ghosts_ok
+
+    // Vessel fills: count 1/40 -> height 0.01 (no 0.05 minimum clamp), box 0.6 wide,
+    // Y base 0.75, opaque alpha 0xFF, unclamped world light (block 0, sky 15 in SimHost).
+    assert rc.vessels.len() == 2u64
+    let m0: marrow.MeshInstance = rc.vessels[0u64]
+    assert rt_approx(m0.rel_pos_sx[3u64], 0.6f32)
+    assert rt_approx64(m0.rel_pos_sx[1u64].to_f64(), 0.75)
+    assert rt_approx(m0.scale_yz[0u64], 0.4f32 * (1.0f32 / 40.0f32))
+    assert rt_approx(m0.scale_yz[1u64], 0.6f32)
+    assert m0.rgba_le == marrow.pack_rgba_le(0xDAD64DFFu32)
+    assert m0.light_mat[0u64] == marrow.pack_mesh_light(0u8)
+    assert m0.light_mat[1u64] == marrow.pack_mesh_light(15u8)
+    assert (m0.meta[2u64] & marrow.MESH_FLAG_TRANSLUCENT) == 0u16
+
+    let m1: marrow.MeshInstance = rc.vessels[1u64]
+    assert rt_approx(m1.scale_yz[0u64], 0.4f32)
+    assert m1.rgba_le == marrow.pack_rgba_le(0xDA4D4DFFu32)
+    assert rt_approx(m1.rel_pos_sx[3u64], 0.6f32)
+}
+
+test "render_spawner_spin_rates_match_upstream" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat: MaCatalog = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let w: MaWorld = MaWorld.new()
+    let s0: u64 = world_upsert_node(mut w, pos_key(0i32, 0i32, 0i32, 0i32), BE_SPAWNER, 2u8)
+    w.nodes[s0].slots[0u64] = stack_new(ma_hash("cow_essence"), 1u32, 0u32)
+    w.nodes[s0].active = true
+    let s1: u64 = world_upsert_node(mut w, pos_key(0i32, 4i32, 0i32, 0i32), BE_SPAWNER, 2u8)
+    w.nodes[s1].slots[0u64] = stack_new(ma_hash("cow_essence"), 1u32, 0u32)
+    w.nodes[s1].active = false
+
+    let rc: MaRenderCache = MaRenderCache.new()
+    provide { marrow.SimHost(sim) } {
+        render_world_nodes(mut rc, cat, rb, w, 1_000_000_000u64)
+    }
+    assert rc.entities.len() == 2u64
+    // Running 1000 deg/s * 1s = 1000 -> 280; idle 500 deg/s * 1s = 500 -> 140.
+    assert rt_approx(rc.entities[0u64].yaw_deg, 280.0f32)
+    assert rt_approx(rc.entities[1u64].yaw_deg, 140.0f32)
+    assert rc.entities[0u64].flags == marrow.WORLD_ENTITY_FLAG_SPAWNER_FIT
+    assert rt_approx(rc.entities[0u64].scale, 1.0f32)
+    assert rc.entities[0u64].pitch_deg == 0.0f32
+}
+
+// Deterministic 16x16 RGBA8 PNG installed into the `SimHost` asset table for vessel tests.
+priv fn rt_set_vessel_png_asset(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    let px: Vec<u8> = Vec.with_capacity<u8>(16u64 * 16u64 * 4u64)
+    let i: u64 = 0u64
+    while i < 16u64 * 16u64 {
+        let g: u8 = (i % 251u64).to_u8()
+        px.push(g)
+        px.push(g)
+        px.push(g)
+        px.push(255u8)
+        i += 1u64
+    }
+    let png: Vec<u8> = image.encode_png_rgba8(16u32, 16u32, px.view_of(), false)
+    let h: u64 = std.hash.xxh64(ESSENCE_VESSEL_CONTENTS_PATH, 0u64)
+    let _ = std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        let copy: Vec<u8> = Vec.with_capacity<u8>(png.len())
+        let k: u64 = 0u64
+        while k < png.len() {
+            copy.push(png[k])
+            k += 1u64
+        }
+        let _ = st.assets.insert(h, move copy)
+    })
+}
+
+// Independent f64 derivation of upstream `EssenceVesselRenderer` side UV offset
+// `(16 - 11 * fill) / 16` with `fill = amount / 40`, quantized to the 16-bit `uv_rect` scale.
+priv fn rt_clip_u16(count: u32) -> u16 {
+    let f: f64 = count.to_f64() / 40.0f64
+    let t: f64 = (16.0f64 - 11.0f64 * f) / 16.0f64
+    let q: f64 = std.f64.floor(t * 65535.0f64 + 0.5f64)
+    let qf: f32 = q.to_f32()
+    if qf <= 0.0f32 { 0u16 } else { qf.to_u32().to_u16() }
+}
+
+priv fn rt_vpos(vb: [u8], vi: u64, x: f32, y: f32, z: f32) -> bool {
+    let off: u64 = vi * 32u64
+    rt_approx(wire.get_f32_le(vb, off), x)
+        && rt_approx(wire.get_f32_le(vb, off + 4u64), y)
+        && rt_approx(wire.get_f32_le(vb, off + 8u64), z)
+}
+
+priv fn rt_vuv(vb: [u8], vi: u64, u: u16, v: u16) -> bool {
+    let off: u64 = vi * 32u64
+    wire.get_u16_le(vb, off + 20u64) == u && wire.get_u16_le(vb, off + 22u64) == v
+}
+
+priv fn rt_i16_bits(u: u16) -> i16 {
+    if u >= 32768u16 { (u.to_i32() - 65536i32).to_i16() } else { u.to_i16() }
+}
+
+priv fn rt_vnorm(vb: [u8], vi: u64, nx: i16, ny: i16) -> bool {
+    let off: u64 = vi * 32u64
+    rt_i16_bits(wire.get_u16_le(vb, off + 12u64)) == nx
+        && rt_i16_bits(wire.get_u16_le(vb, off + 14u64)) == ny
+}
+
+priv fn rt_check_quad(vb: [u8], q: u64, pts: [f32; 12], uvs: [u16; 8], nx: i16, ny: i16) -> bool {
+    let base: u64 = q * 4u64
+    let c: u64 = 0u64
+    while c < 4u64 {
+        let vi: u64 = base + c
+        let po: u64 = c * 3u64
+        if !rt_vpos(vb, vi, pts[po], pts[po + 1u64], pts[po + 2u64]) { return false }
+        if !rt_vuv(vb, vi, uvs[c * 2u64], uvs[c * 2u64 + 1u64]) { return false }
+        if !rt_vnorm(vb, vi, nx, ny) { return false }
+        c += 1u64
+    }
+    true
+}
+
+// Top/bottom caps keep upstream full-sprite UVs: top `u` along +X, `v` along +Z; bottom mirrored.
+priv fn rt_vessel_caps_mesh_ok(vb: [u8]) -> bool {
+    let top_pts: [f32; 12] = [
+        -0.5f32, 1.0f32, -0.5f32, -0.5f32, 1.0f32, 0.5f32,
+        0.5f32, 1.0f32, 0.5f32, 0.5f32, 1.0f32, -0.5f32,
+    ]
+    let bot_pts: [f32; 12] = [
+        -0.5f32, 0.0f32, 0.5f32, -0.5f32, 0.0f32, -0.5f32,
+        0.5f32, 0.0f32, -0.5f32, 0.5f32, 0.0f32, 0.5f32,
+    ]
+    let uvs: [u16; 8] = [0u16, 0u16, 0u16, 65535u16, 65535u16, 65535u16, 65535u16, 0u16]
+    rt_check_quad(vb, 0u64, top_pts, uvs, 0i16, 32767i16)
+        && rt_check_quad(vb, 1u64, bot_pts, uvs, 0i16, -32767i16)
+}
+
+// East/west sides put the vertical fill axis on mesh U: west `V = Z + 0.5`, east `V = 0.5 - Z`.
+priv fn rt_vessel_sides_x_mesh_ok(vb: [u8]) -> bool {
+    let west_pts: [f32; 12] = [
+        -0.5f32, 0.0f32, -0.5f32, -0.5f32, 0.0f32, 0.5f32,
+        -0.5f32, 1.0f32, 0.5f32, -0.5f32, 1.0f32, -0.5f32,
+    ]
+    let east_pts: [f32; 12] = [
+        0.5f32, 0.0f32, 0.5f32, 0.5f32, 0.0f32, -0.5f32,
+        0.5f32, 1.0f32, -0.5f32, 0.5f32, 1.0f32, 0.5f32,
+    ]
+    let uvs: [u16; 8] = [0u16, 0u16, 0u16, 65535u16, 65535u16, 65535u16, 65535u16, 0u16]
+    rt_check_quad(vb, 0u64, west_pts, uvs, -32767i16, 0i16)
+        && rt_check_quad(vb, 1u64, east_pts, uvs, 32767i16, 0i16)
+}
+
+// North/south sides put the vertical fill axis on mesh V: south `U = 0.5 - X`, north `U = X + 0.5`.
+priv fn rt_vessel_sides_z_mesh_ok(vb: [u8]) -> bool {
+    let south_pts: [f32; 12] = [
+        0.5f32, 0.0f32, 0.5f32, 0.5f32, 1.0f32, 0.5f32,
+        -0.5f32, 1.0f32, 0.5f32, -0.5f32, 0.0f32, 0.5f32,
+    ]
+    let north_pts: [f32; 12] = [
+        -0.5f32, 0.0f32, -0.5f32, -0.5f32, 1.0f32, -0.5f32,
+        0.5f32, 1.0f32, -0.5f32, 0.5f32, 0.0f32, -0.5f32,
+    ]
+    let uvs: [u16; 8] = [0u16, 0u16, 0u16, 65535u16, 65535u16, 65535u16, 65535u16, 0u16]
+    rt_check_quad(vb, 0u64, south_pts, uvs, 0i16, 0i16)
+        && rt_check_quad(vb, 1u64, north_pts, uvs, 32767i16, 32767i16)
+}
+
+// Two CCW quads sharing the `(0,1,2),(0,2,3)` triangle split.
+priv fn rt_quad_indices_ok(idx: [u32], quads: u64) -> bool {
+    let q: u64 = 0u64
+    while q < quads {
+        let b: u32 = (q * 4u64).to_u32()
+        let o: u64 = q * 6u64
+        if idx[o] != b || idx[o + 1u64] != b + 1u32 || idx[o + 2u64] != b + 2u32 { return false }
+        if idx[o + 3u64] != b || idx[o + 4u64] != b + 2u32 || idx[o + 5u64] != b + 3u32 { return false }
+        q += 1u64
+    }
+    true
+}
+
+test "render_vessel_side_uv_clip_meshes_and_geometry_match_upstream" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    rt_set_camera(sim, 0.0, 0.0, 0.0)
+    rt_set_vessel_png_asset(sim)
+    let cat: MaCatalog = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let w: MaWorld = MaWorld.new()
+    let counts: [u32; 3] = [1u32, 20u32, 40u32]
+    let items: [u64; 3] = [cat.h_air_ess, cat.h_fire_ess, cat.h_water_ess]
+    let k: u64 = 0u64
+    while k < 3u64 {
+        let vi: u64 = world_upsert_node(mut w, pos_key(0i32, (k * 4u64).to_i32(), 0i32, 0i32), BE_ESSENCE_VESSEL, 2u8)
+        w.nodes[vi].slots[0u64] = stack_new(items[k], counts[k], 0u32)
+        k += 1u64
+    }
+
+    let rc: MaRenderCache = MaRenderCache.new()
+    provide { marrow.SimHost(sim) } {
+        render_world_nodes(mut rc, cat, rb, w, 1_000_000_000u64)
+    }
+    assert rc.vessel_attempted
+    let mid_caps: u32 = rc.vessel_mesh
+    let mid_x: u32 = rc.vessel_sides_x_mesh
+    let mid_z: u32 = rc.vessel_sides_z_mesh
+    assert mid_caps != 0u32 && mid_x != 0u32 && mid_z != 0u32
+    assert mid_caps != mid_x && mid_caps != mid_z && mid_x != mid_z
+    assert rc.vessels.len() == 3u64 && rc.vessel_sides_x.len() == 3u64 && rc.vessel_sides_z.len() == 3u64
+
+    // Quantized upstream offsets: 1/40 -> 15.725/16, 20/40 -> 10.5/16, 40/40 -> 5/16.
+    assert rt_clip_u16(1u32) == 64409u16
+    assert rt_clip_u16(20u32) == 43007u16
+    assert rt_clip_u16(40u32) == 20480u16
+
+    let j: u64 = 0u64
+    while j < 3u64 {
+        let clip: u16 = rt_clip_u16(counts[j])
+        let frac: f64 = counts[j].to_f64() / 40.0f64
+        let fill: marrow.MeshInstance = rc.vessels[j]
+        assert fill.uv_rect[0u64] == 0u16 && fill.uv_rect[1u64] == 0u16
+        assert fill.uv_rect[2u64] == 65535u16 && fill.uv_rect[3u64] == 65535u16
+        assert rt_approx64(fill.rel_pos_sx[1u64].to_f64(), 0.75f64)
+        assert rt_approx(fill.rel_pos_sx[3u64], 0.6f32)
+        assert rt_approx(fill.scale_yz[0u64], (0.4f64 * frac).to_f32())
+        assert rt_approx(fill.scale_yz[1u64], 0.6f32)
+        let sx: marrow.MeshInstance = rc.vessel_sides_x[j]
+        assert sx.uv_rect[0u64] == clip && sx.uv_rect[1u64] == 0u16
+        assert sx.uv_rect[2u64] == 65535u16 && sx.uv_rect[3u64] == 65535u16
+        let sz: marrow.MeshInstance = rc.vessel_sides_z[j]
+        assert sz.uv_rect[0u64] == 0u16 && sz.uv_rect[1u64] == clip
+        assert sz.uv_rect[2u64] == 65535u16 && sz.uv_rect[3u64] == 65535u16
+        assert sx.rel_pos_sx[0u64] == fill.rel_pos_sx[0u64] && sx.rel_pos_sx[1u64] == fill.rel_pos_sx[1u64]
+        assert sx.rel_pos_sx[2u64] == fill.rel_pos_sx[2u64] && sx.rel_pos_sx[3u64] == fill.rel_pos_sx[3u64]
+        assert sx.scale_yz[0u64] == fill.scale_yz[0u64] && sx.scale_yz[1u64] == fill.scale_yz[1u64]
+        assert sx.rgba_le == fill.rgba_le && sx.light_mat[0u64] == fill.light_mat[0u64]
+        assert sx.meta[2u64] == fill.meta[2u64]
+        assert sz.rgba_le == fill.rgba_le && sz.meta[2u64] == fill.meta[2u64]
+        j += 1u64
+    }
+
+    let gpu_ok: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut ss: marrow.SimState| -> bool {
+        if ss.textures.len() != 1u64 || ss.textures[0u64].uploads != 1u32 { return false }
+        let tid: u32 = ss.textures[0u64].id
+        if tid == 0u32 || ss.mesh_textures.len() != 3u64 || ss.mesh_uploads.len() != 3u64 { return false }
+        if ss.mesh_draws.len() != 3u64 { return false }
+        let bi: u64 = 0u64
+        while bi < 3u64 {
+            if ss.mesh_textures[bi].tex_id != tid { return false }
+            if ss.mesh_uploads[bi].verts_32b.len() != 8u64 * 32u64 || ss.mesh_uploads[bi].indices.len() != 12u64 { return false }
+            if !rt_quad_indices_ok(ss.mesh_uploads[bi].indices.view_of(), 2u64) { return false }
+            bi += 1u64
+        }
+        let ci: u64 = 64u64
+        let xi: u64 = 64u64
+        let zi: u64 = 64u64
+        let ui: u64 = 0u64
+        while ui < 3u64 {
+            let mid: u32 = ss.mesh_uploads[ui].mesh_id
+            if mid == mid_caps { ci = ui }
+            if mid == mid_x { xi = ui }
+            if mid == mid_z { zi = ui }
+            ui += 1u64
+        }
+        if ci == 64u64 || xi == 64u64 || zi == 64u64 { return false }
+        if !rt_vessel_caps_mesh_ok(ss.mesh_uploads[ci].verts_32b.view_of()) { return false }
+        if !rt_vessel_sides_x_mesh_ok(ss.mesh_uploads[xi].verts_32b.view_of()) { return false }
+        if !rt_vessel_sides_z_mesh_ok(ss.mesh_uploads[zi].verts_32b.view_of()) { return false }
+        let di: u64 = 0u64
+        while di < 3u64 {
+            let dm: u32 = ss.mesh_draws[di].mesh_id
+            if ss.mesh_draws[di].instances.len() != 3u64 { return false }
+            if dm != mid_caps && dm != mid_x && dm != mid_z { return false }
+            let dj: u64 = 0u64
+            while dj < 3u64 {
+                let dinst: marrow.MeshInstance = ss.mesh_draws[di].instances[dj]
+                let clip: u16 = rt_clip_u16(counts[dj])
+                if dm == mid_caps {
+                    if dinst.uv_rect[0u64] != 0u16 || dinst.uv_rect[1u64] != 0u16 { return false }
+                } else if dm == mid_x {
+                    if dinst.uv_rect[0u64] != clip || dinst.uv_rect[1u64] != 0u16 { return false }
+                } else {
+                    if dinst.uv_rect[0u64] != 0u16 || dinst.uv_rect[1u64] != clip { return false }
+                }
+                dj += 1u64
+            }
+            di += 1u64
+        }
+        true
+    })
+    assert gpu_ok
+}
+
+test "render_vessel_uv_clip_tracks_fill_without_mesh_or_texture_reupload" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    rt_set_camera(sim, 0.0, 0.0, 0.0)
+    rt_set_vessel_png_asset(sim)
+    let cat: MaCatalog = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let w: MaWorld = MaWorld.new()
+    let vi: u64 = world_upsert_node(mut w, pos_key(0i32, 0i32, 0i32, 0i32), BE_ESSENCE_VESSEL, 2u8)
+    w.nodes[vi].slots[0u64] = stack_new(cat.h_earth_ess, 10u32, 0u32)
+
+    let rc: MaRenderCache = MaRenderCache.new()
+    provide { marrow.SimHost(sim) } {
+        render_world_nodes(mut rc, cat, rb, w, 1_000_000_000u64)
+    }
+    let mid_caps: u32 = rc.vessel_mesh
+    let mid_x: u32 = rc.vessel_sides_x_mesh
+    let mid_z: u32 = rc.vessel_sides_z_mesh
+    assert rc.vessels.len() == 1u64 && rc.vessel_sides_x.len() == 1u64 && rc.vessel_sides_z.len() == 1u64
+    let clip10: u16 = rt_clip_u16(10u32)
+    assert rc.vessel_sides_x[0u64].uv_rect[0u64] == clip10
+    assert rc.vessel_sides_z[0u64].uv_rect[1u64] == clip10
+
+    // Fill rises 10/40 -> 30/40: cached meshes/texture are reused and only per-instance UVs move.
+    w.nodes[vi].slots[0u64] = stack_new(cat.h_earth_ess, 30u32, 0u32)
+    marrow.sim_advance_frame(sim)
+    provide { marrow.SimHost(sim) } {
+        render_world_nodes(mut rc, cat, rb, w, 2_000_000_000u64)
+    }
+    let clip30: u16 = rt_clip_u16(30u32)
+    assert clip30 < clip10
+    assert rc.vessel_mesh == mid_caps && rc.vessel_sides_x_mesh == mid_x && rc.vessel_sides_z_mesh == mid_z
+    assert rc.vessels[0u64].uv_rect[0u64] == 0u16 && rc.vessels[0u64].uv_rect[1u64] == 0u16
+    assert rc.vessel_sides_x[0u64].uv_rect[0u64] == clip30
+    assert rc.vessel_sides_x[0u64].uv_rect[1u64] == 0u16
+    assert rc.vessel_sides_z[0u64].uv_rect[0u64] == 0u16
+    assert rc.vessel_sides_z[0u64].uv_rect[1u64] == clip30
+    assert rt_approx(rc.vessels[0u64].scale_yz[0u64], 0.3f32)
+    let ok: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut ss: marrow.SimState| -> bool {
+        ss.textures.len() == 1u64
+            && ss.textures[0u64].uploads == 1u32
+            && ss.mesh_uploads.len() == 3u64
+            && ss.mesh_draws.len() == 3u64
+    })
+    assert ok
+}
+
+test "render_vessel_missing_sprite_fails_closed_for_caps_and_sides" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    rt_set_camera(sim, 0.0, 0.0, 0.0)
+    let cat: MaCatalog = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let w: MaWorld = MaWorld.new()
+    let vi: u64 = world_upsert_node(mut w, pos_key(0i32, 0i32, 0i32, 0i32), BE_ESSENCE_VESSEL, 2u8)
+    w.nodes[vi].slots[0u64] = stack_new(cat.h_fire_ess, 40u32, 0u32)
+
+    let rc: MaRenderCache = MaRenderCache.new()
+    provide { marrow.SimHost(sim) } {
+        render_world_nodes(mut rc, cat, rb, w, 1_000_000_000u64)
+    }
+    assert rc.vessel_attempted
+    assert rc.vessel_tex == 0u32 && rc.vessel_mesh == 0u32
+    assert rc.vessel_sides_x_mesh == 0u32 && rc.vessel_sides_z_mesh == 0u32
+    // Instances are queued before GPU upload; the failed upload must still draw nothing.
+    assert rc.vessels.len() == 1u64 && rc.vessel_sides_x.len() == 1u64 && rc.vessel_sides_z.len() == 1u64
+    let failed_ok: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut ss: marrow.SimState| -> bool {
+        ss.textures.is_empty()
+            && ss.mesh_uploads.is_empty()
+            && ss.mesh_textures.is_empty()
+            && ss.mesh_draws.is_empty()
+    })
+    assert failed_ok
+}
+
+test "render_vessel_emits_no_instances_for_empty_or_uncolored_items" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    rt_set_camera(sim, 0.0, 0.0, 0.0)
+    rt_set_vessel_png_asset(sim)
+    let cat: MaCatalog = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let w: MaWorld = MaWorld.new()
+    let _ = world_upsert_node(mut w, pos_key(0i32, 0i32, 0i32, 0i32), BE_ESSENCE_VESSEL, 2u8)
+    let vi: u64 = world_upsert_node(mut w, pos_key(0i32, 4i32, 0i32, 0i32), BE_ESSENCE_VESSEL, 2u8)
+    // Non-elemental essence has no vessel color entry and must render nothing.
+    w.nodes[vi].slots[0u64] = stack_new(ma_hash("inferium_essence"), 10u32, 0u32)
+
+    let rc: MaRenderCache = MaRenderCache.new()
+    provide { marrow.SimHost(sim) } {
+        render_world_nodes(mut rc, cat, rb, w, 1_000_000_000u64)
+    }
+    assert rc.vessels.is_empty() && rc.vessel_sides_x.is_empty() && rc.vessel_sides_z.is_empty()
+    assert !rc.vessel_attempted
+    assert rc.vessel_tex == 0u32 && rc.vessel_mesh == 0u32
+    let clean_ok: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut ss: marrow.SimState| -> bool {
+        ss.textures.is_empty() && ss.mesh_uploads.is_empty() && ss.mesh_draws.is_empty()
+    })
+    assert clean_ok
+}

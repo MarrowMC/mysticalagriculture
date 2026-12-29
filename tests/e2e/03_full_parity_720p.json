@@ -1484,8 +1484,8 @@
       "path": "/act",
       "body": {
         "type": "mouse_move",
-        "x": 372,
-        "y": 134,
+        "x": 374,
+        "y": 143,
         "space": "gui"
       }
     },
@@ -1503,8 +1503,8 @@
       "path": "/act",
       "body": {
         "type": "click",
-        "x": 372,
-        "y": 134,
+        "x": 374,
+        "y": 143,
         "button": 0,
         "action": "tap",
         "space": "gui"
@@ -1531,8 +1531,8 @@
       "path": "/act",
       "body": {
         "type": "mouse_move",
-        "x": 276,
-        "y": 141,
+        "x": 270,
+        "y": 147,
         "space": "gui"
       }
     },
@@ -1550,8 +1550,8 @@
       "path": "/act",
       "body": {
         "type": "click",
-        "x": 276,
-        "y": 141,
+        "x": 270,
+        "y": 147,
         "button": 0,
         "action": "tap",
         "space": "gui"
@@ -1693,8 +1693,8 @@
       "path": "/act",
       "body": {
         "type": "mouse_move",
-        "x": 372,
-        "y": 134,
+        "x": 374,
+        "y": 143,
         "space": "gui"
       }
     },
@@ -1712,8 +1712,8 @@
       "path": "/act",
       "body": {
         "type": "click",
-        "x": 372,
-        "y": 134,
+        "x": 374,
+        "y": 143,
         "button": 0,
         "action": "tap",
         "space": "gui"
@@ -1948,8 +1948,8 @@
       "path": "/act",
       "body": {
         "type": "mouse_move",
-        "x": 297,
-        "y": 126,
+        "x": 320,
+        "y": 133,
         "space": "gui"
       }
     },
@@ -1967,8 +1967,8 @@
       "path": "/act",
       "body": {
         "type": "click",
-        "x": 297,
-        "y": 126,
+        "x": 320,
+        "y": 133,
         "button": 0,
         "action": "tap",
         "space": "gui"
@@ -1995,8 +1995,8 @@
       "path": "/act",
       "body": {
         "type": "mouse_move",
-        "x": 315,
-        "y": 126,
+        "x": 338,
+        "y": 133,
         "space": "gui"
       }
     },
@@ -2014,8 +2014,8 @@
       "path": "/act",
       "body": {
         "type": "click",
-        "x": 315,
-        "y": 126,
+        "x": 338,
+        "y": 133,
         "button": 0,
         "action": "tap",
         "space": "gui"
@@ -2058,7 +2058,7 @@
       "pos": [
         -17,
         64,
-        -9
+        -7
       ],
       "block": "minecraft:wheat",
       "props": {
@@ -4203,8 +4203,8 @@
       "path": "/act",
       "body": {
         "type": "mouse_move",
-        "x": 372,
-        "y": 139,
+        "x": 379,
+        "y": 140,
         "space": "gui"
       }
     },
@@ -4222,8 +4222,8 @@
       "path": "/act",
       "body": {
         "type": "click",
-        "x": 372,
-        "y": 139,
+        "x": 379,
+        "y": 140,
         "button": 0,
         "action": "tap",
         "space": "gui"
@@ -4481,8 +4481,8 @@
       "path": "/act",
       "body": {
         "type": "mouse_move",
-        "x": 372,
-        "y": 139,
+        "x": 379,
+        "y": 140,
         "space": "gui"
       }
     },
@@ -4500,8 +4500,8 @@
       "path": "/act",
       "body": {
         "type": "click",
-        "x": 372,
-        "y": 139,
+        "x": 379,
+        "y": 140,
         "button": 0,
         "action": "tap",
         "space": "gui"

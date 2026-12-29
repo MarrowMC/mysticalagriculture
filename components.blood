@@ -1,5 +1,17 @@
 namespace mysticalagriculture
 
+/// Search the entire mirrored enchantment list, including entries past slot 16.
+pub fn enchantment_level(pid: u32, slot: u16, hash: u64) -> u32 needs { marrow.WorldRead } {
+    let entries: [marrow.ItemEnchantment; 64] = [marrow.ItemEnchantment { hash: 0u64, level: 0u32 }; 64]
+    let count = marrow.WorldRead.player_item_enchantments(pid, slot, mut entries).to_u64()
+    let i: u64 = 0u64
+    while i < count {
+        if entries[i].hash == hash { return entries[i].level }
+        i += 1u64
+    }
+    0u32
+}
+
 // Unwrapped canonical `MCP1` item component codecs (never uses legacy
 // `wrap_host_custom_data_mcp1`), plus `minecraft:custom_model_data` visual
 // synchronization via `WorldWrite.component_intern_snbt`, HSB saturation,
@@ -170,15 +182,15 @@ pub fn xp_needed_for_next_level(level: i32) -> i32 {
     7i32 + level * 2i32
 }
 
-/// Exact XP to withdraw from a player on one Experience Capsule RMB (current bar, or 1 full level).
+/// Java rounds progress to tenths only for the branch: below 5% it takes
+/// the previous level's cost. Otherwise it counts points in the original bar.
 @budget(max_heap_allocs: 0)
 pub fn xp_to_take_from_player(level: i32, progress: f32) -> i32 {
-    let p: f32 = if std.f32.is_finite(progress) && progress > 0.0f32 { progress } else { 0.0f32 }
-    let cur_need: i32 = xp_needed_for_next_level(level)
-    let in_bar: i32 = std.f32.floor(p * cur_need.to_f32() + 0.5f32).to_i32()
-    if in_bar > 0i32 { return in_bar }
-    if level > 0i32 { return xp_needed_for_next_level(level - 1i32) }
-    0i32
+    if std.f32.is_finite(progress) && progress >= 0.05f32 {
+        let needed = xp_needed_for_next_level(level)
+        return std.f32.floor(progress * needed.to_f32() + 0.5f32).to_i32()
+    }
+    if level > 0i32 { xp_needed_for_next_level(level - 1i32) } else { 0i32 }
 }
 
 /// Exact XP to give a player on one Experience Capsule sneak-RMB (remainder to next level).

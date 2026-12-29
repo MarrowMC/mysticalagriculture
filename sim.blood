@@ -237,12 +237,35 @@ pub fn node_upgrade_tier(cat: MaCatalog, n: MaNode) -> u8 {
     if stack_is_empty(n.upgrade) { 0u8 } else { cat_upgrade_tier(cat, n.upgrade.item_hash) }
 }
 
+/// Returns the operation time in ticks for powered machine `kind` at upgrade `tier`, given the
+/// matched recipe's `cooking_time` (`0` = no recipe). Upstream
+/// `EssenceFurnaceTileEntity.getOperationTime` uses the smelting recipe's `cookingTime()` in place
+/// of `OPERATION_TIME` before applying the tier multiplier; the other machines only use their
+/// constant base time.
+@budget(max_heap_allocs: 0)
+pub fn node_machine_op_time(kind: u8, tier: u8, cooking_time: i32) -> i32 {
+    let (bt, _, _) = node_machine_base(kind)
+    let base: i32 = if kind == BE_FURNACE && cooking_time > 0i32 { cooking_time } else { bt }
+    upgrade_op_time(base, tier)
+}
+
 /// Returns `(op_time, fuel_usage, fuel_cap)` for powered machine `n`.
 @budget(max_heap_allocs: 0)
 pub fn node_machine_stats(cat: MaCatalog, n: MaNode) -> (i32, i32, i32) {
-    let (bt, bu, _) = node_machine_base(n.kind)
+    let (_, bu, _) = node_machine_base(n.kind)
     let tier: u8 = node_upgrade_tier(cat, n)
-    (upgrade_op_time(bt, tier), upgrade_fuel_usage(bu, tier), upgrade_fuel_cap(BASE_FUEL_CAP, tier))
+    (node_machine_op_time(n.kind, tier, 0i32), upgrade_fuel_usage(bu, tier), upgrade_fuel_cap(BASE_FUEL_CAP, tier))
+}
+
+/// Soulium Spawner input slot capacity (upstream `builder.addSlotLimit(INPUT_SLOT, 512)`).
+pub const SPAWNER_INPUT_CAP: u32 = 512u32
+
+/// Returns the effective `CItemStacksHandler` capacity for a raw `slot_limit`: limits above `64`
+/// are declared for 64-stack items and scale down proportionally for smaller stacks
+/// (`getCapacity`: `(slotLimit * maxStackSize / 64)`).
+@budget(max_heap_allocs: 0)
+pub fn slot_limit_scaled(slot_limit: u32, item_max: u32) -> u32 {
+    if slot_limit > 64u32 && item_max < 64u32 { (slot_limit * item_max) / 64u32 } else { slot_limit }
 }
 
 /// Returns the slot capacity for `slot` of `n.kind` given item's natural `item_max`.
@@ -256,8 +279,9 @@ pub fn node_slot_limit(kind: u8, slot: u64, item_max: u32) -> u32 {
         BE_AWAKENING_ALTAR => 1u32,
         BE_ESSENCE_VESSEL => ESSENCE_VESSEL_CAP,
         BE_TINKERING_TABLE => 1u32,
-        BE_ENCHANTER => if slot < 2u64 { ENCHANTER_SLOT_CAP } else { 1u32 },
+        BE_ENCHANTER => if slot < 2u64 { slot_limit_scaled(ENCHANTER_SLOT_CAP, im) } else { 1u32 },
         BE_SOUL_EXTRACTOR => if slot == 2u64 { 1u32 } else { im },
+        BE_SPAWNER => if slot == 0u64 { slot_limit_scaled(SPAWNER_INPUT_CAP, im) } else { im },
         _ => im,
     }
 }
@@ -441,6 +465,33 @@ pub fn node_insert_range(cat: MaCatalog, mut n: MaNode, lo: u64, hi: u64, stack:
     stack_new(stack.item_hash, rem, stack.meta_id)
 }
 
+/// Returns `true` when sided/`PortBus` insertion of `item_hash` into `slot` of `n` on `face` is
+/// allowed. Mirrors upstream `canInsertStackSided` (every machine with a sided wrapper feeds its
+/// input slots from `UP`, fuel/atomic inputs from the horizontal faces mapped to `NORTH`, and
+/// nothing from `DOWN`) plus `RegisterCapabilityHandler` (machines without an item capability accept
+/// nothing from automation).
+@budget(max_heap_allocs: 0)
+pub fn node_side_insert_allowed(cat: MaCatalog, n: MaNode, face: u8, slot: u64, item_hash: u64, is_fuel: bool) -> bool {
+    if face > 5u8 { return false }
+    match n.kind {
+        BE_FURNACE => if face == 1u8 { slot == 0u64 } else if face == 0u8 { false } else { slot == 1u64 && is_fuel },
+        BE_REPROCESSOR => if face == 1u8 { slot == 0u64 } else if face == 0u8 { false } else { slot == 1u64 && is_fuel },
+        BE_SOUL_EXTRACTOR => {
+            if face == 1u8 { slot == 0u64 && item_hash != cat.h_soul_jar }
+            else if face == 0u8 { false }
+            else { (slot == 1u64 && is_fuel) || (slot == 2u64 && item_hash == cat.h_soul_jar) }
+        },
+        BE_SPAWNER => if face == 1u8 { slot == 0u64 } else if face == 0u8 { false } else { slot == 1u64 && is_fuel },
+        // `INPUT_SLOTS[1]` accepts from UP, `INPUT_SLOTS[0]` and the fuel slot accept from `NORTH`.
+        BE_ORE_INFUSER => if face == 1u8 { slot == 1u64 } else if face == 0u8 { false } else if is_fuel { slot == 2u64 } else { slot == 0u64 },
+        // The Harvester exposes its raw inventory with no direction gating.
+        BE_HARVESTER => slot == 0u64 && is_fuel,
+        BE_ENCHANTER => false,
+        BE_TINKERING_TABLE => false,
+        _ => node_can_insert_gui(cat, n, slot, item_hash, is_fuel),
+    }
+}
+
 /// Sided `PortBus` item insertion (UP=1 -> input, sides 2..5 -> fuel/input, DOWN=0 -> output-only).
 @budget(max_heap_allocs: 0)
 pub fn node_port_insert_item(cat: MaCatalog, mut n: MaNode, face: u8, stack: MaStack, is_fuel: bool, item_max: u32, simulate: bool) -> u32 {
@@ -450,21 +501,7 @@ pub fn node_port_insert_item(cat: MaCatalog, mut n: MaNode, face: u8, stack: MaS
     let im: u32 = if item_max == 0u32 { cat_max_stack_default(cat, stack.item_hash) } else { item_max }
     let i: u64 = 0u64
     while i < sc && rem > 0u32 {
-        let allowed: bool = match n.kind {
-            BE_FURNACE => if face == 1u8 { i == 0u64 } else if face == 0u8 { false } else { i == 1u64 && is_fuel },
-            BE_REPROCESSOR => if face == 1u8 { i == 0u64 } else if face == 0u8 { false } else { i == 1u64 && is_fuel },
-            BE_SOUL_EXTRACTOR => {
-                if face == 1u8 { i == 0u64 }
-                else if face == 0u8 { false }
-                else { (i == 1u64 && is_fuel) || (i == 2u64 && stack.item_hash == cat.h_soul_jar) }
-            },
-            BE_SPAWNER => if face == 1u8 { i == 0u64 } else if face == 0u8 { false } else { i == 1u64 && is_fuel },
-            BE_ORE_INFUSER => if face == 1u8 { i < 2u64 } else if face == 0u8 { false } else { i == 2u64 && is_fuel },
-            BE_HARVESTER => i == 0u64 && is_fuel,
-            BE_TINKERING_TABLE => false,
-            _ => node_can_insert_gui(cat, n, i, stack.item_hash, is_fuel),
-        }
-        if allowed {
+        if node_side_insert_allowed(cat, n, face, i, stack.item_hash, is_fuel) {
             let cur: MaStack = n.slots[i]
             let lim: u32 = node_slot_limit(n.kind, i, im)
             if stack_is_empty(cur) {
@@ -482,6 +519,21 @@ pub fn node_port_insert_item(cat: MaCatalog, mut n: MaNode, face: u8, stack: MaS
     stack.count - rem
 }
 
+/// Returns `true` when a `PortBus` extractor on `face` may pull from `slot` of `kind`.
+/// Upstream `SidedInventoryWrapper.create` passes a null extraction predicate, so automation pulls
+/// through the inventory's own `canExtract` rules from every face: pedestals and vessels expose
+/// their single slot, and every machine exposes its output slot(s).
+@budget(max_heap_allocs: 0)
+pub fn node_side_extract_allowed(kind: u8, face: u8, slot: u64) -> bool {
+    if face > 5u8 { return false }
+    match kind {
+        BE_INFUSION_PEDESTAL => true,
+        BE_AWAKENING_PEDESTAL => true,
+        BE_ESSENCE_VESSEL => true,
+        _ => node_is_output_slot(kind, slot),
+    }
+}
+
 /// Sided `PortBus` item extraction (returns moved count).
 @budget(max_heap_allocs: 0)
 pub fn node_port_extract_item(mut n: MaNode, face: u8, want_hash: u64, want_meta: u32, max_amt: u32, simulate: bool) -> u32 {
@@ -490,20 +542,7 @@ pub fn node_port_extract_item(mut n: MaNode, face: u8, want_hash: u64, want_meta
     let taken: u32 = 0u32
     let i: u64 = 0u64
     while i < sc && taken < max_amt {
-        let can_ext: bool = match n.kind {
-            BE_INFUSION_PEDESTAL => true,
-            BE_AWAKENING_PEDESTAL => true,
-            BE_ESSENCE_VESSEL => true,
-            BE_INFUSION_ALTAR => i == 1u64,
-            BE_AWAKENING_ALTAR => i == 1u64,
-            BE_FURNACE => i == 2u64,
-            BE_REPROCESSOR => i == 2u64,
-            BE_SOUL_EXTRACTOR => i == 2u64 && face == 0u8,
-            BE_HARVESTER => i >= 1u64 && i <= 15u64,
-            BE_ORE_INFUSER => i == 3u64,
-            _ => false,
-        }
-        if can_ext {
+        if node_side_extract_allowed(n.kind, face, i) {
             let cur: MaStack = n.slots[i]
             if !stack_is_empty(cur) && (want_hash == 0u64 || (cur.item_hash == want_hash && cur.meta_id == want_meta)) {
                 let take: u32 = std.num.min(max_amt - taken, cur.count)
@@ -537,7 +576,14 @@ pub fn harvester_next_pos(pos: PosKey, facing: u8, range: i32, mut scan_index: i
     let cz: i32 = pos.z + fz * (r + 1i32)
     let lx: i32 = (scan_index % side) - r
     let lz: i32 = (scan_index / side) - r
-    pos_key(pos.dim, cx + lx, pos.y, cz + lz)
+    // Upstream `HarvesterTileEntity.findNextPosition` mirrors the scan offsets per facing, so the
+    // square in front of the machine is walked in a facing-specific order.
+    match facing {
+        2u8 => pos_key(pos.dim, cx + lx, pos.y, cz - lz), // north
+        3u8 => pos_key(pos.dim, cx - lx, pos.y, cz + lz), // south
+        4u8 => pos_key(pos.dim, cx - lz, pos.y, cz - lx), // west
+        _ => pos_key(pos.dim, cx + lz, pos.y, cz + lx),   // east
+    }
 }
 
 /// Computes exact `(essence_count, seed_count, fertilized_count)` for harvesting a mature MA crop.
@@ -552,9 +598,9 @@ pub fn roll_crop_drops(
     r1_bps: u32,
     r2_bps: u32,
 ) -> (u32, u32, u32) {
-    // Secondary chance: +10% on any IEssenceFarmland, +10% more on effective (matching or higher? upstream: exact tier or higher via isEffectiveFarmland).
+    // Secondary chance: +10% on any essence farmland, +10% on effective farmland.
     let sec_bps: u32 = if farmland_tier > 0u8 {
-        if farmland_tier >= crop_tier_val { 2000u32 } else { 1000u32 }
+        if crop_effective_farmland(crop_tier_val, farmland_tier) { 2000u32 } else { 1000u32 }
     } else {
         0u32
     }
@@ -731,8 +777,24 @@ priv fn click_single_slot(
     (false, none)
 }
 
-/// Applies one strictly conserving container click on `n` and `pinv`.
-/// `carried_is_fuel` and `src_is_fuel` are pre-evaluated by the caller using `MaRecipeBook`.
+/// Live stack limits and fuel properties for the two sides of a click.
+@derive(Copy)
+pub struct ClickContext {
+    pub carried_is_fuel: bool
+    pub src_is_fuel: bool
+    pub carried_max: u32
+    pub src_max: u32
+    pub creative: bool
+}
+
+priv fn gather_stack(mut source: MaStack, mut carried: MaStack, limit: u32) {
+    if !stack_same(source, carried) || carried.count >= limit { return }
+    let take = std.num.min(limit - carried.count, source.count)
+    carried.count += take
+    source = stack_new(source.item_hash, source.count - take, source.meta_id)
+}
+
+/// Applies one strictly conserving container click on the server.
 /// `tink_slot_changed`: `0` none, `1` slot 0 (tinkerable), `2` slot 1 or 2 (augment).
 @budget(max_heap_allocs: 0)
 pub fn apply_node_click(
@@ -743,32 +805,38 @@ pub fn apply_node_click(
     vslot: i32,
     act: u8,
     arg: u8,
-    carried_is_fuel: bool,
-    src_is_fuel: bool,
-    carried_max: u32,
-    src_max: u32,
-    creative: bool,
+    ctx: ClickContext,
 ) -> ClickOutcome {
+    let carried_is_fuel = ctx.carried_is_fuel
+    let src_is_fuel = ctx.src_is_fuel
+    let carried_max = ctx.carried_max
+    let src_max = ctx.src_max
+    let creative = ctx.creative
     let noop: ClickOutcome = ClickOutcome { changed: false, dropped: stack_empty(), tink_slot_changed: 0u8 }
     if act == ACT_NONE { return noop }
     let sc: u64 = be_slot_count(n.kind)
     let cm: u32 = if carried_max == 0u32 { cat_max_stack_default(cat, carried.item_hash) } else { carried_max }
 
-    // Double-click gather matching stacks from player inventory and node output/slots into carried.
     if act == ACT_PICKUP_MATCHING {
         if stack_is_empty(carried) || carried.count >= cm { return noop }
-        let ch: bool = false
-        let i: u64 = 0u64
-        while i < 36u64 && carried.count < cm {
-            if stack_same(pinv[i], carried) {
-                let take: u32 = std.num.min(cm - carried.count, pinv[i].count)
-                carried = stack_new(carried.item_hash, carried.count + take, carried.meta_id)
-                pinv[i] = stack_new(pinv[i].item_hash, pinv[i].count - take, pinv[i].meta_id)
-                ch = true
-            }
+        let node_slot = vslot >= 0i32 && vslot.to_u64() < sc
+        let player_slot = vslot >= VSLOT_PLAYER_BASE && vslot < VSLOT_PLAYER_BASE + 36i32
+        if !node_slot && !player_slot && !(vslot == VSLOT_UPGRADE && be_is_powered(n.kind)) { return noop }
+        let before = carried.count
+        // Tinkering slots mirror components on the installed item. Never collect
+        // those display stacks independently of their owning item.
+        let i: u64 = if n.kind == BE_TINKERING_TABLE { 3u64 } else { 0u64 }
+        while i < sc && carried.count < cm {
+            gather_stack(mut n.slots[i], mut carried, cm)
             i += 1u64
         }
-        return ClickOutcome { changed: ch, dropped: stack_empty(), tink_slot_changed: 0u8 }
+        if be_is_powered(n.kind) { gather_stack(mut n.upgrade, mut carried, cm) }
+        i = 0u64
+        while i < 36u64 && carried.count < cm {
+            gather_stack(mut pinv[i], mut carried, cm)
+            i += 1u64
+        }
+        return ClickOutcome { changed: carried.count != before, dropped: stack_empty(), tink_slot_changed: 0u8 }
     }
 
     // Upgrade slot (powered machines only)
@@ -887,6 +955,268 @@ pub fn apply_node_click(
         return ClickOutcome { changed: ch, dropped: dr, tink_slot_changed: 0u8 }
     }
     noop
+}
+
+// ---- Powered-machine container quick-move (upstream `quickMoveStack`) ----
+
+priv fn qm_noop() -> ClickOutcome {
+    ClickOutcome { changed: false, dropped: stack_empty(), tink_slot_changed: 0u8 }
+}
+
+priv fn qm_changed() -> ClickOutcome {
+    ClickOutcome { changed: true, dropped: stack_empty(), tink_slot_changed: 0u8 }
+}
+
+/// `moveItemStackTo`-style merge-then-fill into player slots `[lo, hi)` in ascending index
+/// order, skipping `skip` (the source slot). Returns the leftover stack.
+priv fn qm_move_pinv(mut pinv: [MaStack; 36], stack: MaStack, lo: u64, hi: u64, skip: u64, im: u32) -> MaStack {
+    if stack_is_empty(stack) || lo >= hi { return stack }
+    let rem: u32 = stack.count
+    let i: u64 = lo
+    while i < hi && rem > 0u32 {
+        if i != skip {
+            let cur: MaStack = pinv[i]
+            if stack_same(cur, stack) && cur.count < im {
+                let take: u32 = std.num.min(rem, im - cur.count)
+                pinv[i] = stack_new(cur.item_hash, cur.count + take, cur.meta_id)
+                rem -= take
+            }
+        }
+        i += 1u64
+    }
+    let j: u64 = lo
+    while j < hi && rem > 0u32 {
+        if j != skip && stack_is_empty(pinv[j]) {
+            let take: u32 = std.num.min(rem, im)
+            if take > 0u32 {
+                pinv[j] = stack_new(stack.item_hash, take, stack.meta_id)
+                rem -= take
+            }
+        }
+        j += 1u64
+    }
+    stack_new(stack.item_hash, rem, stack.meta_id)
+}
+
+/// Merge-then-fill into machine inventory slots `[lo, hi)` respecting `node_can_insert_gui`
+/// and `node_slot_limit`. Returns the leftover stack.
+priv fn qm_move_slots(cat: MaCatalog, mut n: MaNode, lo: u64, hi: u64, stack: MaStack, im: u32, is_fuel: bool) -> MaStack {
+    if stack_is_empty(stack) || lo >= hi { return stack }
+    let rem: u32 = stack.count
+    let i: u64 = lo
+    while i < hi && rem > 0u32 {
+        if node_can_insert_gui(cat, n, i, stack.item_hash, is_fuel) {
+            let lim: u32 = node_slot_limit(n.kind, i, im)
+            let cur: MaStack = n.slots[i]
+            if stack_same(cur, stack) && cur.count < lim {
+                let take: u32 = std.num.min(rem, lim - cur.count)
+                n.slots[i] = stack_new(cur.item_hash, cur.count + take, cur.meta_id)
+                rem -= take
+            }
+        }
+        i += 1u64
+    }
+    let j: u64 = lo
+    while j < hi && rem > 0u32 {
+        if node_can_insert_gui(cat, n, j, stack.item_hash, is_fuel) {
+            if stack_is_empty(n.slots[j]) {
+                let lim: u32 = node_slot_limit(n.kind, j, im)
+                let take: u32 = std.num.min(rem, lim)
+                if take > 0u32 {
+                    n.slots[j] = stack_new(stack.item_hash, take, stack.meta_id)
+                    rem -= take
+                }
+            }
+        }
+        j += 1u64
+    }
+    stack_new(stack.item_hash, rem, stack.meta_id)
+}
+
+priv fn qm_upgrade_only(mut n: MaNode, mut pinv: [MaStack; 36], pi: u64, cur: MaStack) -> ClickOutcome {
+    if !stack_is_empty(n.upgrade) { return qm_noop() }
+    n.upgrade = stack_new(cur.item_hash, 1u32, cur.meta_id)
+    pinv[pi] = stack_new(cur.item_hash, cur.count - 1u32, cur.meta_id)
+    qm_changed()
+}
+
+priv fn qm_to_slots(
+    cat: MaCatalog,
+    mut n: MaNode,
+    mut pinv: [MaStack; 36],
+    pi: u64,
+    cur: MaStack,
+    lo: u64,
+    hi: u64,
+    im: u32,
+    is_fuel: bool,
+) -> ClickOutcome {
+    let left: MaStack = qm_move_slots(cat, mut n, lo, hi, cur, im, is_fuel)
+    if left == cur { return qm_noop() }
+    pinv[pi] = left
+    qm_changed()
+}
+
+priv fn qm_to_pinv(mut pinv: [MaStack; 36], pi: u64, cur: MaStack, lo: u64, hi: u64, im: u32) -> ClickOutcome {
+    let left: MaStack = qm_move_pinv(mut pinv, cur, lo, hi, pi, im)
+    if left == cur { return qm_noop() }
+    pinv[pi] = left
+    qm_changed()
+}
+
+// Essence Furnace and Seed Reprocessor containers share the same `quickMoveStack` shape.
+priv fn qm_furnace_like(
+    cat: MaCatalog,
+    rb: MaRecipeBook,
+    mut n: MaNode,
+    mut pinv: [MaStack; 36],
+    pi: u64,
+    cur: MaStack,
+    im: u32,
+    is_fuel: bool,
+) -> ClickOutcome needs { marrow.WorldRead, marrow.Data } {
+    if cat_upgrade_tier(cat, cur.item_hash) > 0u8 { return qm_upgrade_only(mut n, mut pinv, pi, cur) }
+    if machine_quick_input_valid(cat, rb, n.kind, n.pos.dim, cur) {
+        return qm_to_slots(cat, mut n, mut pinv, pi, cur, 0u64, 1u64, im, false)
+    }
+    if is_fuel { return qm_to_slots(cat, mut n, mut pinv, pi, cur, 1u64, 2u64, im, true) }
+    if pi >= 9u64 { return qm_to_pinv(mut pinv, pi, cur, 0u64, 9u64, im) }
+    qm_to_pinv(mut pinv, pi, cur, 9u64, 36u64, im)
+}
+
+// Soulium Spawner container: upgrade, recipe input (slot 0), fuel (slot 1), player fallback.
+priv fn qm_spawner(
+    cat: MaCatalog,
+    rb: MaRecipeBook,
+    mut n: MaNode,
+    mut pinv: [MaStack; 36],
+    pi: u64,
+    cur: MaStack,
+    im: u32,
+    is_fuel: bool,
+) -> ClickOutcome needs { marrow.WorldRead, marrow.Data } {
+    if cat_upgrade_tier(cat, cur.item_hash) > 0u8 { return qm_upgrade_only(mut n, mut pinv, pi, cur) }
+    if match_spawner(cat, rb, cur).is_some() {
+        return qm_to_slots(cat, mut n, mut pinv, pi, cur, 0u64, 1u64, im, false)
+    }
+    if is_fuel { return qm_to_slots(cat, mut n, mut pinv, pi, cur, 1u64, 2u64, im, true) }
+    if pi >= 9u64 { return qm_to_pinv(mut pinv, pi, cur, 0u64, 9u64, im) }
+    qm_to_pinv(mut pinv, pi, cur, 9u64, 36u64, im)
+}
+
+// Soul Extractor container: the jar branch precedes the recipe input.
+priv fn qm_soul_extractor(
+    cat: MaCatalog,
+    rb: MaRecipeBook,
+    mut n: MaNode,
+    mut pinv: [MaStack; 36],
+    pi: u64,
+    cur: MaStack,
+    im: u32,
+    is_fuel: bool,
+) -> ClickOutcome needs { marrow.WorldRead, marrow.Data } {
+    if cat_upgrade_tier(cat, cur.item_hash) > 0u8 { return qm_upgrade_only(mut n, mut pinv, pi, cur) }
+    if cur.item_hash == cat.h_soul_jar {
+        return qm_to_slots(cat, mut n, mut pinv, pi, cur, 2u64, 3u64, im, false)
+    }
+    if match_soul_extraction(cat, rb, cur).is_some() {
+        return qm_to_slots(cat, mut n, mut pinv, pi, cur, 0u64, 1u64, im, false)
+    }
+    if is_fuel { return qm_to_slots(cat, mut n, mut pinv, pi, cur, 1u64, 2u64, im, true) }
+    if pi >= 9u64 { return qm_to_pinv(mut pinv, pi, cur, 0u64, 9u64, im) }
+    qm_to_pinv(mut pinv, pi, cur, 9u64, 36u64, im)
+}
+
+// Harvester container: fuel is slot 0; player fallback covers all 27 main slots.
+priv fn qm_harvester(
+    cat: MaCatalog,
+    mut n: MaNode,
+    mut pinv: [MaStack; 36],
+    pi: u64,
+    cur: MaStack,
+    im: u32,
+    is_fuel: bool,
+) -> ClickOutcome {
+    if cat_upgrade_tier(cat, cur.item_hash) > 0u8 { return qm_upgrade_only(mut n, mut pinv, pi, cur) }
+    if is_fuel { return qm_to_slots(cat, mut n, mut pinv, pi, cur, 0u64, 1u64, im, true) }
+    if pi >= 9u64 { return qm_to_pinv(mut pinv, pi, cur, 0u64, 9u64, im) }
+    qm_to_pinv(mut pinv, pi, cur, 9u64, 36u64, im)
+}
+
+// Ore Infuser container: upgrade slot, recipe inputs (slots 0 and 1), fuel slot 2, then
+// the player inventory fallback.
+priv fn qm_ore_infuser(
+    cat: MaCatalog,
+    rb: MaRecipeBook,
+    mut n: MaNode,
+    mut pinv: [MaStack; 36],
+    pi: u64,
+    cur: MaStack,
+    im: u32,
+    is_fuel: bool,
+) -> ClickOutcome needs { marrow.WorldRead, marrow.Data } {
+    if cat_upgrade_tier(cat, cur.item_hash) > 0u8 { return qm_upgrade_only(mut n, mut pinv, pi, cur) }
+    if machine_quick_input_valid(cat, rb, BE_ORE_INFUSER, n.pos.dim, cur) {
+        return qm_to_slots(cat, mut n, mut pinv, pi, cur, 0u64, 2u64, im, false)
+    }
+    if is_fuel { return qm_to_slots(cat, mut n, mut pinv, pi, cur, 2u64, 3u64, im, true) }
+    if pi >= 9u64 { return qm_to_pinv(mut pinv, pi, cur, 0u64, 9u64, im) }
+    qm_to_pinv(mut pinv, pi, cur, 9u64, 36u64, im)
+}
+
+/// Upstream container quick-move routing for one of the six FE-powered machines when the
+/// source is a player inventory slot (`VSLOT_PLAYER_BASE..VSLOT_PLAYER_BASE + 36`).
+pub fn apply_machine_quick_move(
+    cat: MaCatalog,
+    rb: MaRecipeBook,
+    mut n: MaNode,
+    mut pinv: [MaStack; 36],
+    vslot: i32,
+    ctx: ClickContext,
+) -> ClickOutcome needs { marrow.WorldRead, marrow.Data } {
+    if vslot < VSLOT_PLAYER_BASE || vslot >= VSLOT_PLAYER_BASE + 36i32 { return qm_noop() }
+    let pi: u64 = (vslot - VSLOT_PLAYER_BASE).to_u64()
+    let cur: MaStack = pinv[pi]
+    if stack_is_empty(cur) { return qm_noop() }
+    let im: u32 = if ctx.src_max == 0u32 { cat_max_stack_default(cat, cur.item_hash) } else { ctx.src_max }
+    if n.kind == BE_FURNACE || n.kind == BE_REPROCESSOR {
+        return qm_furnace_like(cat, rb, mut n, mut pinv, pi, cur, im, ctx.src_is_fuel)
+    }
+    if n.kind == BE_SPAWNER {
+        return qm_spawner(cat, rb, mut n, mut pinv, pi, cur, im, ctx.src_is_fuel)
+    }
+    if n.kind == BE_SOUL_EXTRACTOR {
+        return qm_soul_extractor(cat, rb, mut n, mut pinv, pi, cur, im, ctx.src_is_fuel)
+    }
+    if n.kind == BE_HARVESTER {
+        return qm_harvester(cat, mut n, mut pinv, pi, cur, im, ctx.src_is_fuel)
+    }
+    if n.kind == BE_ORE_INFUSER {
+        return qm_ore_infuser(cat, rb, mut n, mut pinv, pi, cur, im, ctx.src_is_fuel)
+    }
+    qm_noop()
+}
+
+/// Drop-in replacement for `apply_node_click` call sites that have the recipe book: powered
+/// machine player-slot quick-moves use recipe-aware container routing; all other clicks
+/// delegate unchanged to `apply_node_click`.
+pub fn apply_node_click_machines(
+    cat: MaCatalog,
+    rb: MaRecipeBook,
+    mut n: MaNode,
+    mut pinv: [MaStack; 36],
+    mut carried: MaStack,
+    vslot: i32,
+    act: u8,
+    arg: u8,
+    ctx: ClickContext,
+) -> ClickOutcome needs { marrow.WorldRead, marrow.Data } {
+    if act == ACT_QUICK_MOVE && be_is_powered(n.kind)
+        && vslot >= VSLOT_PLAYER_BASE && vslot < VSLOT_PLAYER_BASE + 36i32
+    {
+        return apply_machine_quick_move(cat, rb, mut n, mut pinv, vslot, ctx)
+    }
+    apply_node_click(cat, mut n, mut pinv, mut carried, vslot, act, arg, ctx)
 }
 
 // ---- Binary `.msav` persistence (fail-closed) ----

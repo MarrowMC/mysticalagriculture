@@ -140,6 +140,8 @@ pub struct SoulTypeSpec {
     pub passive: bool
     /// Optional required mod ID (empty for vanilla mobs).
     pub req_mod: str
+    /// Snapshot of the current world’s mod requirements.
+    pub enabled: bool
 }
 
 /// Entity type hash to `SoulTypeSpec` index mapping.
@@ -174,7 +176,7 @@ priv fn mk_crop(
         mat_soul_idx
         req_mod_a: req_a.clone()
         req_mod_b: req_b.clone()
-        enabled: core_vanilla
+        enabled: req_a.is_empty()
     }
 }
 
@@ -202,6 +204,7 @@ priv fn mk_soul(id: str, display: str, req: u32, color_rgb: u32, passive: bool, 
         color_rgb
         passive
         req_mod: req_mod.clone()
+        enabled: req_mod.is_empty()
     }
 }
 

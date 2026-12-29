@@ -1,0 +1,123 @@
+namespace mysticalagriculture
+
+// Marrow 0.3.22 stages only ASCII, accented and non-Latin European font
+// sheets for custom screens. Minecraft draws item tooltips itself. For menu
+// labels, supplement the stock font with the CJK characters used in our packs.
+// Sorted three-byte UTF-8 entries, in the same order as the 32-column sheet.
+priv const MENU_GLYPHS: str = "かがでどなのはまやりをアィイウェエオキクグコゴザシスセソタダチッテトドナニピフプベペボポマミムャヤラリルレロンー下不业久了产作使信假偽储入关具再农冷凋几処出刷副加効化升半华却卻収取台合品啟器回囲围地報处変外套子完定家容工度开影径必怪息情成抽挿掉提換收放效数數料方晶有末机极栏業極槽機欄次毀毁水注活浇消源澆灵炉無熔燃爐物率玩理生用甲界盔着石矿確磚礦神离种秘種穫笼等範粉精級終级终罐置耐耕肥范获華落處装裝複要覚覺觉設資资轉转農追速配醒重量鉱閉開關防附限離零需靈額额魂魔龍龙가각갑경계곤관광구그기꺼내너농대더도드땜래량레로롭롯료루률륨리마무물뮴번법변보부비사삽생석설성세센소속수스슬시신씨앗어업에여연영옷완요용운울위유이인입작장재정제주지짐짜처초추출취켜트퍼프플피필한함혼화확환횟효／："
+priv const MENU_SHEET: str = "mysticalagriculture:textures/gui/sprites/menu_glyphs.png"
+
+priv fn menu_triple(raw: [u8], at: u64) -> u32 {
+    (raw[at].to_u32() << 16u32) | (raw[at + 1u64].to_u32() << 8u32) | raw[at + 2u64].to_u32()
+}
+
+priv fn menu_tile(raw: [u8], at: u64) -> Option<u64> {
+    if at + 3u64 > raw.len() || raw[at] < 0xE3u8 || raw[at] >= 0xF0u8 { return .None }
+    let key = menu_triple(raw, at)
+    let table: [u8] = MENU_GLYPHS
+    let lo = 0u64
+    let hi = table.len() / 3u64
+    while lo < hi {
+        let mid = (lo + hi) / 2u64
+        let glyph = menu_triple(table, mid * 3u64)
+        if glyph == key { return .Some(mid) }
+        if glyph < key { lo = mid + 1u64 } else { hi = mid }
+    }
+    .None
+}
+
+priv fn menu_needs_tiles(label: str) -> bool {
+    let raw: [u8] = label
+    let i = 0u64
+    while i < raw.len() {
+        if menu_tile(raw, i) is .Some(_) { return true }
+        i += 1u64
+    }
+    false
+}
+
+// Drawing and measuring walk the same runs. Leave all characters outside
+// the sheet, including pack overrides, to the normal text renderer.
+priv fn menu_run(label: str, x: f32, y: f32, color: u32, draw: bool) -> f32 needs { marrow.Ui } {
+    let raw: [u8] = label
+    let pen = x
+    let i = 0u64
+    while i < raw.len() {
+        if menu_tile(raw, i) is .Some(tile) {
+            if draw {
+                let src = marrow.rect((tile % 32u64).to_f32() * 16.0f32, (tile / 32u64).to_f32() * 16.0f32, 16.0f32, 16.0f32)
+                let _ = marrow.Ui.sprite(full_hash(MENU_SHEET), src, marrow.rect(pen, y, 8.0f32, 8.0f32), color)
+            }
+            pen += 9.0f32
+            i += 3u64
+        } else {
+            let start = i
+            i += 1u64
+            while i < raw.len() && menu_tile(raw, i) is .None { i += 1u64 }
+            if (try std.text.from_utf8_slice(raw[start..i])) is .Ok { value } {
+                if draw { marrow.Ui.glyph_run("", value, pen, y, 0u8, 1.0f32, color, 0u8) }
+                pen += marrow.Ui.measure_text(value, 0u8, 1.0f32, 0u8)
+            }
+        }
+    }
+    pen - x
+}
+
+pub fn menu_width(label: str) -> f32 needs { marrow.Ui } {
+    if !menu_needs_tiles(label) { return marrow.Ui.measure_text(label, 0u8, 1.0f32, 0u8) }
+    menu_run(label, 0.0f32, 0.0f32, 0u32, false)
+}
+
+pub fn menu_label(th: kit_vanilla.VanillaTheme, id: str, label: str, x: f32, y: f32) needs { marrow.Ui } {
+    if !menu_needs_tiles(label) {
+        kit_vanilla.mc_label_sdk(th, id, label, x, y)
+        return
+    }
+    let width = menu_run(label, x, y, th.tokens.text_primary, true)
+    let _ = marrow.Ui.sense(id, marrow.UiRole.Text, label, marrow.rect(x, y, width, 9.0f32))
+}
+
+pub fn menu_button(th: kit_vanilla.VanillaTheme, id: str, label: str, r: marrow.Rect) -> bool needs { marrow.Ui } {
+    if !menu_needs_tiles(label) { return kit_vanilla.mc_button_sdk(th, id, label, true, r) }
+    // The kit draws its label immediately. Sense once with the real text so
+    // keyboard navigation and screen readers see the same label as the user.
+    let hit = marrow.Ui.sense_ex(id, marrow.UiRole.Button, label, 0.0f32, false, true, r)
+    if hit.hovered || hit.held { marrow.Ui.capture_mouse() }
+    let sprite = if hit.hovered || hit.focused { theme.SPR_BTN_HOVER } else { theme.SPR_BTN_IDLE }
+    let tint = if hit.held { 0xD8DCE4FFu32 } else { 0xFFFFFFFFu32 }
+    marrow.Ui.nine_slice(sprite, r, 1.0f32, false, tint)
+    let x = std.f32.floor(r.x + (r.w - menu_width(label)) * 0.5f32)
+    let offset = if hit.held { 1.0f32 } else { 0.0f32 }
+    let y = std.f32.floor(r.y + (r.h - 8.0f32) * 0.5f32) + offset
+    let _ = menu_run(label, x, y, th.tokens.text_primary, true)
+    hit.clicked
+}
+
+pub fn menu_hint(id: str, title: str, lines: [str]) needs { marrow.Ui } {
+    let tiles = menu_needs_tiles(title)
+    let i = 0u64
+    while i < lines.len() {
+        tiles = tiles || menu_needs_tiles(lines[i])
+        i += 1u64
+    }
+    if !tiles { kit_vanilla.mc_tooltip_sdk(id, title, lines); return }
+    let w = menu_width(title)
+    i = 0u64
+    while i < lines.len() {
+        let lw = menu_width(lines[i])
+        if lw > w { w = lw }
+        i += 1u64
+    }
+    let r = marrow.Ui.begin_tooltip(id, w + 10.0f32, 20.0f32 + lines.len().to_f32() * 10.0f32)
+    marrow.Ui.nine_slice(theme.SPR_TOOLTIP, r, 1.0f32, false, 0xFFFFFFFFu32)
+    let _ = marrow.Ui.sense(id, marrow.UiRole.Text, title, marrow.rect(r.x + 5.0f32, r.y + 5.0f32, w, 9.0f32))
+    let _ = menu_run(title, r.x + 5.0f32, r.y + 5.0f32, 0xFFFFFFFFu32, true)
+    i = 0u64
+    while i < lines.len() {
+        let y = r.y + 17.0f32 + i.to_f32() * 10.0f32
+        let _ = marrow.Ui.sense("${id}_${i}", marrow.UiRole.Text, lines[i], marrow.rect(r.x + 5.0f32, y, w, 9.0f32))
+        let _ = menu_run(lines[i], r.x + 5.0f32, y, 0xAAAAAAFFu32, true)
+        i += 1u64
+    }
+    marrow.Ui.pop_layer()
+}

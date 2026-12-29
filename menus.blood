@@ -1,0 +1,241 @@
+namespace mysticalagriculture
+
+// Sessions are keyed by the server-supplied player ID. The block inventory is
+// always read from MaWorld, never restored from a viewer's snapshot.
+@derive(Copy, Eq)
+pub struct MenuView {
+    pub screen: u16
+    pub serial: u32
+    pub node: MaNode
+    pub carried: MaStack
+    pub preview: MaStack
+    pub pinv: [MaStack; 36]
+}
+
+pub fn MenuView.empty() -> MenuView {
+    MenuView {
+        screen: SCREEN_NONE, serial: 0u32,
+        node: MaNode.new(pos_key(0i32, 0i32, 0i32, 0i32), BE_NONE, 2u8),
+        carried: stack_empty(), preview: stack_empty(), pinv: [stack_empty(); 36],
+    }
+}
+
+@derive(Copy)
+pub struct ServerMenu {
+    pub pid: u32
+    pub screen: u16
+    pub pos: PosKey
+    pub serial: u32
+    pub carried: MaStack
+    pub preview: MaStack
+    pub pinv: [MaStack; 36]
+    pub pinv_guard: [SlotGuard; 36]
+    pub sent: MenuView
+    /// Native menu tracking may arrive after the open command.
+    pub opened_tick: u64
+    pub host_generation: u32
+}
+
+pub fn ServerMenu.new(pid: u32, screen: u16, pos: PosKey, serial: u32) -> ServerMenu {
+    let guard = SlotGuard { expected: stack_empty(), until_tick: 0u64 }
+    ServerMenu {
+        pid, screen, pos, serial, carried: stack_empty(), preview: stack_empty(),
+        pinv: [stack_empty(); 36], pinv_guard: [guard; 36], sent: MenuView.empty(),
+        opened_tick: 0u64, host_generation: 0u32,
+    }
+}
+
+@derive(Copy)
+pub struct LocalAction {
+    pub pid: u32
+    pub serial: u32
+    pub pkt: MaC2s
+}
+
+pub fn menu_index(menus: [ServerMenu], pid: u32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < menus.len() {
+        if menus[i].pid == pid { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn current_menu_action(st: MaLiveState, pid: u32, serial: u32, pkt: MaC2s) -> bool {
+    match pkt {
+        .SaveConfig { .. } => return true,
+        .AoeOffset { .. } => return true,
+        _ => {},
+    }
+    let .Some(i) = menu_index(st.menus.view_of(), pid) else { return false }
+    st.menus[i].serial == serial
+}
+
+pub fn menu_node(st: MaLiveState, i: u64) -> Option<u64> needs { marrow.WorldRead } {
+    let pid = st.menus[i].pid
+    let pos = st.menus[i].pos
+    let (alive, _) = hk_player_alive_creative(pid)
+    if !alive || marrow.WorldRead.player_dim(pid) != pos.dim { return .None }
+    if !marrow.WorldRead.is_loaded(pos.dim, pos.x >> 4i32, pos.z >> 4i32) { return .None }
+    let pp = marrow.WorldRead.player_pos(pid)
+    let dx = pp.x - (pos.x.to_f64() + 0.5)
+    let dy = pp.y - (pos.y.to_f64() + 0.5)
+    let dz = pp.z - (pos.z.to_f64() + 0.5)
+    let distance = dx * dx + dy * dy + dz * dz
+    if !std.f64.is_finite(distance) || distance > MAX_REACH_SQ { return .None }
+    let .Some(ni) = world_find_node(st.world, pos) else { return .None }
+    if be_screen_id(st.world.nodes[ni].kind) != st.menus[i].screen { return .None }
+    .Some(ni)
+}
+
+pub fn menu_sync_inventory(mut menu: ServerMenu, tick: u64, force: bool) needs { marrow.WorldRead } {
+    let i: u64 = 0u64
+    while i < 36u64 {
+        let live: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(menu.pid, i.to_u16()))
+        if force || tick >= menu.pinv_guard[i].until_tick || live == menu.pinv_guard[i].expected {
+            menu.pinv[i] = live
+            menu.pinv_guard[i].until_tick = 0u64
+        }
+        i += 1u64
+    }
+}
+
+pub fn menu_flush_inventory(mut menu: ServerMenu, tick: u64, before: [MaStack; 36]) -> bool needs { marrow.WorldWrite } {
+    let wrote: [bool; 36] = [false; 36]
+    let i: u64 = 0u64
+    while i < 36u64 {
+        if menu.pinv[i] != before[i] {
+            if !marrow.WorldWrite.set_player_slot(menu.pid, i.to_u16(), stack_to_handle(menu.pinv[i])) {
+                let r: u64 = i
+                while r > 0u64 {
+                    r -= 1u64
+                    if wrote[r] {
+                        if marrow.WorldWrite.set_player_slot(menu.pid, r.to_u16(), stack_to_handle(before[r])) {
+                            menu.pinv_guard[r] = SlotGuard { expected: before[r], until_tick: tick + SLOT_GUARD_TICKS }
+                        }
+                    }
+                }
+                menu.pinv = before
+                return false
+            }
+            wrote[i] = true
+            menu.pinv_guard[i] = SlotGuard { expected: menu.pinv[i], until_tick: tick + SLOT_GUARD_TICKS }
+        }
+        i += 1u64
+    }
+    true
+}
+
+pub fn menu_refresh_preview(st: MaLiveState, mut menu: ServerMenu, n: MaNode) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    if n.kind != BE_ENCHANTER {
+        menu.preview = stack_empty()
+        return
+    }
+    match match_enchanter(st.cat, st.rb, n.slots[0u64], n.slots[1u64], n.slots[2u64]) {
+        .Some((ri, lvl, _, _)) => {
+            menu.preview = build_enchanter_output(st.cat, st.rb, n.slots[2u64], ri, lvl)
+        },
+        .None => { menu.preview = stack_empty() },
+    }
+}
+
+pub fn remap_menu_cursors(mut menus: Vec<ServerMenu>, remap: Map<u32, u32>, mut seen: Set<u32>) {
+    let i: u64 = 0u64
+    while i < menus.len() {
+        let next = remap_stack_meta(menus[i].carried, remap, mut seen)
+        menus[i].carried = next
+        i += 1u64
+    }
+}
+
+priv fn close_menu(mut st: MaLiveState, i: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let pid = st.menus[i].pid
+    let pos = st.menus[i].pos
+    let cursor = st.menus[i].carried
+    let last = st.menus.len() - 1u64
+    if i != last { st.menus[i] = st.menus[last] }
+    let _ = try st.menus.pop()
+    if !stack_is_empty(cursor) { hk_give_or_queue(mut st, pid, pos, cursor) }
+    if st.client_pid == pid {
+        st.client_menu = MenuView.empty()
+        st.saw_host_open = false
+        st.pending_srv_close = false
+    }
+    let _ = marrow.WorldWrite.close_screen(pid)
+}
+
+pub fn close_player_menu(mut st: MaLiveState, pid: u32) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if menu_index(st.menus.view_of(), pid) is .Some(i) { close_menu(mut st, i) }
+}
+
+pub fn close_all_menus(mut st: MaLiveState) needs { marrow.WorldRead, marrow.WorldWrite } {
+    while !st.menus.is_empty() { close_menu(mut st, 0u64) }
+}
+
+pub fn close_menus_at(mut st: MaLiveState, pos: PosKey) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let i = st.menus.len()
+    while i > 0u64 {
+        i -= 1u64
+        if st.menus[i].pos == pos { close_menu(mut st, i) }
+    }
+}
+
+pub fn open_player_menu(mut st: MaLiveState, pid: u32, sid: u16, pos: PosKey) needs { marrow.WorldRead, marrow.WorldWrite } {
+    close_player_menu(mut st, pid)
+    if !marrow.WorldWrite.open_screen(pid, sid, pos.dim, pos.x, pos.y, pos.z) { return }
+    st.menu_serial = if st.menu_serial == 4294967295u32 { 1u32 } else { st.menu_serial + 1u32 }
+    let menu = ServerMenu.new(pid, sid, pos, st.menu_serial)
+    menu.opened_tick = st.server_tick
+    menu_sync_inventory(mut menu, st.server_tick, true)
+    st.menus.push(menu)
+}
+
+pub fn show_menu(mut st: MaLiveState, next: MenuView) {
+    if next.serial != st.client_menu.serial {
+        st.saw_host_open = false
+        st.pending_srv_close = false
+    }
+    st.client_menu = next
+}
+
+pub fn sync_menus(mut st: MaLiveState) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Net } {
+    let i = st.menus.len()
+    while i > 0u64 {
+        i -= 1u64
+        let .Some(ni) = menu_node(st, i) else { close_menu(mut st, i); continue }
+        let menu = st.menus[i]
+        // An out-of-band screen replacement or a lost close packet must not
+        // retain the cursor indefinitely. Never close another mod's menu.
+        if menu.pid != st.client_pid {
+            if marrow.WorldRead.player_open_menu(menu.pid) is .Some(host) {
+                let matches = !host.is_vanilla_container && host.screen_id == menu.screen
+                    && (!host.has_pos || pos_key(host.dim, host.x, host.y, host.z) == menu.pos)
+                if matches && menu.host_generation == 0u32 { menu.host_generation = host.session_gen }
+                if menu.host_generation != 0u32 && (!matches || menu.host_generation != host.session_gen) {
+                    close_menu(mut st, i)
+                    continue
+                }
+            } else if menu.host_generation != 0u32 || st.server_tick - menu.opened_tick > 40u64 {
+                close_menu(mut st, i)
+                continue
+            }
+        }
+        menu_sync_inventory(mut menu, st.server_tick, false)
+        let node = st.world.nodes[ni]
+        if node.kind == BE_ENCHANTER && node != menu.sent.node {
+            menu_refresh_preview(st, mut menu, node)
+        }
+        let next = MenuView {
+            screen: menu.screen, serial: menu.serial, node, carried: menu.carried,
+            preview: menu.preview, pinv: menu.pinv,
+        }
+        if menu.pid == st.client_pid {
+            show_menu(mut st, next)
+            menu.sent = next
+        } else if next != menu.sent {
+            let bytes = encode_menu(next)
+            if marrow.Net.send_player(menu.pid, st.cat.chan_s2c, bytes.view_of()) { menu.sent = next }
+        }
+        st.menus[i] = menu
+    }
+}

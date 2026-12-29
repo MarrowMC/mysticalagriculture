@@ -1,0 +1,8 @@
+{
+  "feature": "mysticalagriculture:soulstone",
+  "placement": [
+    {
+      "type": "minecraft:biome"
+    }
+  ]
+}

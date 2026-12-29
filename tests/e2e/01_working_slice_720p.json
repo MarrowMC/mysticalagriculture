@@ -3560,8 +3560,8 @@
       "path": "/act",
       "body": {
         "type": "mouse_move",
-        "x": 372,
-        "y": 139,
+        "x": 379,
+        "y": 140,
         "space": "gui"
       }
     },
@@ -3590,8 +3590,8 @@
       "path": "/act",
       "body": {
         "type": "mouse_move",
-        "x": 372,
-        "y": 139,
+        "x": 379,
+        "y": 140,
         "space": "gui"
       }
     },
@@ -3609,8 +3609,8 @@
       "path": "/act",
       "body": {
         "type": "click",
-        "x": 372,
-        "y": 139,
+        "x": 379,
+        "y": 140,
         "button": 0,
         "action": "tap",
         "space": "gui"
@@ -3681,7 +3681,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/give @p minecraft:coal 8"
+        "text": "/give @p minecraft:charcoal 8"
       }
     },
     {
@@ -3945,8 +3945,8 @@
       "path": "/act",
       "body": {
         "type": "mouse_move",
-        "x": 372,
-        "y": 134,
+        "x": 374,
+        "y": 143,
         "space": "gui"
       }
     },
@@ -3955,8 +3955,8 @@
       "path": "/act",
       "body": {
         "type": "click",
-        "x": 372,
-        "y": 134,
+        "x": 374,
+        "y": 143,
         "button": 0,
         "action": "tap",
         "space": "gui"
@@ -3974,8 +3974,8 @@
       "path": "/act",
       "body": {
         "type": "mouse_move",
-        "x": 372,
-        "y": 134,
+        "x": 374,
+        "y": 143,
         "space": "gui"
       }
     },

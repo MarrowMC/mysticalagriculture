@@ -1,0 +1,237 @@
+namespace mysticalagriculture
+
+// Unit and SimHost tests for LOC-01 / GUI-02 runtime localization: `marrow.Assets.localize`
+// lookups, `%s` formatting, English fallback, container titles, config labels and tooltips.
+
+priv fn lt_set_locale(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, key: str, val: str) {
+    let h: u64 = ma_lang_hash(key)
+    let _ = std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        st.locale.insert(h, std.bytes.of_str(val))
+    })
+}
+
+priv fn lt_set_locale_oversized(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, key: str) {
+    let h: u64 = ma_lang_hash(key)
+    let _ = std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        let v: Vec<u8> = Vec.with_capacity<u8>(MA_LANG_MAX_BYTES + 1u64)
+        let i: u64 = 0u64
+        while i < MA_LANG_MAX_BYTES + 1u64 {
+            v.push(97u8)
+            i += 1u64
+        }
+        st.locale.insert(h, move v)
+    })
+}
+
+priv fn lt_set_locale_bad_utf8(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, key: str) {
+    let h: u64 = ma_lang_hash(key)
+    let _ = std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        let v: Vec<u8> = Vec.with_capacity<u8>(2u64)
+        v.push(0xFFu8)
+        v.push(0xFEu8)
+        st.locale.insert(h, move v)
+    })
+}
+
+test "dynamic tooltip names resolve through the current locale without changing stored components" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    lt_set_locale(sim, "entity.minecraft.pig", "Schwein")
+    lt_set_locale(sim, "mobSoulType.mysticalagriculture.fish", "Fisch")
+    lt_set_locale(sim, "augment.mysticalagriculture.mining_aoe_i", "Flächenabbau I")
+    lt_set_locale(sim, "tooltip.mysticalagriculture.aoe_offset", "Versatz: %s, %s")
+    lt_set_locale(sim, "tooltip.mysticalagriculture.empty", "Leer")
+    let cat = MaCatalog.new()
+    let cfg = MaConfig.default()
+    provide { marrow.SimHost(sim) } {
+        let pig = write_soul_jar(cat, 0u32, SoulJarData { soul_idx: 0u8, milli: 1000u32 })
+        let fish = write_soul_jar(cat, 0u32, SoulJarData { soul_idx: 5u8, milli: 1000u32 })
+        let jar = build_tooltip_lines(cat, cfg, cat.h_soul_jar, pig, false)
+        let group = build_tooltip_lines(cat, cfg, cat.h_soul_jar, fish, false)
+        assert jar[0u64] == "§7Schwein (1/8)"
+        assert group[0u64] == "§7Fisch (1/6)"
+        let .Some(idx) = cat_find_augment(cat, ma_hash("mining_aoe_i_augment")) else { assert false; return }
+        let ad = AugmentData { slot0: idx, slot1: AUG_SLOT_EMPTY, off_h: 1i8, off_v: -1i8 }
+        let meta = write_augments(0u32, ad)
+        let lines = build_tooltip_lines(cat, cfg, ma_hash("awakened_supremium_pickaxe"), meta, false)
+        assert lines[lines.len() - 2u64].contains("Flächenabbau I (Versatz: +1, -1)")
+        assert lines[lines.len() - 1u64].contains("Leer")
+        assert read_augments(cat, meta) == ad
+    }
+}
+
+test "lang lookup hashes canonical keys and accepts only valid bounded locale values" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    lt_set_locale(sim, "tooltip.mysticalagriculture.tier", "Stufe: %s")
+    lt_set_locale(sim, "container.mysticalagriculture.furnace", "Ofen")
+    lt_set_locale(sim, "tooltip.mysticalagriculture.empty_value", "")
+    lt_set_locale_oversized(sim, "tooltip.mysticalagriculture.oversized")
+    lt_set_locale_bad_utf8(sim, "tooltip.mysticalagriculture.bad_utf8")
+
+    assert ma_lang_hash("tooltip.mysticalagriculture.tier") == std.hash.xxh64("tooltip.mysticalagriculture.tier", 0u64)
+    assert ma_lang_hash("tooltip.mysticalagriculture.tier") != ma_lang_hash("tooltip.mysticalagriculture.empty")
+
+    provide { marrow.SimHost(sim) } {
+        // Positive: active-locale value wins.
+        let hit: Option<str> = ma_lang_lookup("tooltip.mysticalagriculture.tier")
+        if hit is .Some(v) { assert v == "Stufe: %s" } else { assert false }
+        let title: Option<str> = ma_lang_lookup("container.mysticalagriculture.furnace")
+        if title is .Some(v) { assert v == "Ofen" } else { assert false }
+        // Negative: absent, empty, oversized and invalid UTF-8 values are rejected.
+        assert ma_lang_lookup("tooltip.mysticalagriculture.missing_key").is_none()
+        assert ma_lang_lookup("tooltip.mysticalagriculture.empty_value").is_none()
+        assert ma_lang_lookup("tooltip.mysticalagriculture.oversized").is_none()
+        assert ma_lang_lookup("tooltip.mysticalagriculture.bad_utf8").is_none()
+        assert ma_lang_lookup("").is_none()
+        // Negative lookups fall back to the English source text, not a raw key.
+        assert ma_lang("§7", "tooltip.mysticalagriculture.empty_value", "Empty") == "§7Empty"
+        assert ma_lang("§7", "tooltip.mysticalagriculture.oversized", "Fallback") == "§7Fallback"
+        assert ma_lang("§7", "tooltip.mysticalagriculture.bad_utf8", "Fallback") == "§7Fallback"
+        assert ma_lang("§7", "tooltip.mysticalagriculture.missing_key", "Fallback") == "§7Fallback"
+    }
+}
+
+test "lang format substitutes up to two percent-s placeholders and restores line color" {
+    // Positive: two placeholders, left to right.
+    assert ma_lang_format("A %s B %s C", "", "1", "2") == "A 1 B 2 C"
+    assert ma_lang_format("%s / %s Experience Points", "", "100", "1200") == "100 / 1200 Experience Points"
+    // Extra arguments are ignored (matching translatable components).
+    assert ma_lang_format("Only %s", "", "x", "y") == "Only x"
+    // Missing arguments leave the remaining placeholder literal; a blank argument is substituted.
+    assert ma_lang_format("%s %s %s", "", "x", "y") == "x y %s"
+    assert ma_lang_format("%s and %s", "", "x", "") == "x and "
+    // Lone percent signs are not placeholders ("%s" only).
+    assert ma_lang_format("83% time", "", "x", "y") == "83% time"
+    // Styled arguments restore the line color before trailing template text.
+    assert ma_lang_format("Range: %s Blocks", "§7", "§e9", "") == "Range: §e9§7 Blocks"
+    // No trailing color when the placeholder ends the template.
+    assert ma_lang_format("Tier: %s", "§7", "§e1", "") == "Tier: §e1"
+    // Unstyled arguments do not inject color codes.
+    assert ma_lang_format("%s / %s XP", "§7", "1", "2") == "1 / 2 XP"
+    // Negative: an argument with no placeholder is not appended.
+    assert ma_lang_format("Plain", "§7", "§e1", "§f2") == "Plain"
+}
+
+test "config screen labels are localized with unique keys and English fallback" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    lt_set_locale(sim, "config.mysticalagriculture.inferiumDropChance", "Inferium-Ausbeute")
+    lt_set_locale(sim, "config.mysticalagriculture.souliumOreChance", "Soulium-Erzchance")
+
+    let i: u8 = 0u8
+    while i < MA_CONFIG_OPTION_COUNT {
+        let k: str = ma_config_option_key(i)
+        let d: str = ma_config_option_default(i)
+        assert k.len() > 0u64 && d.len() > 0u64
+        assert k.starts_with("config.mysticalagriculture.")
+        let j: u8 = 0u8
+        while j < i {
+            assert ma_config_option_key(j) != k
+            j += 1u8
+        }
+        i += 1u8
+    }
+    assert ma_config_option_key(MA_CONFIG_OPTION_COUNT).is_empty()
+    assert ma_config_option_default(MA_CONFIG_OPTION_COUNT).is_empty()
+
+    provide { marrow.SimHost(sim) } {
+        // Positive: first and last rows come from the active locale.
+        assert ma_config_option_label(0u8) == "Inferium-Ausbeute"
+        assert ma_config_option_label(18u8) == "Soulium-Erzchance"
+        // Negative: untranslated row uses the English source label; out-of-range row is empty.
+        assert ma_config_option_label(1u8) == "Crystal Uses"
+        assert ma_config_option_label(MA_CONFIG_OPTION_COUNT).is_empty()
+        // Vanilla shared keys fall back to English when the locale lacks them.
+        assert ma_lang("", "container.inventory", "Inventory") == "Inventory"
+        assert ma_lang("", "config.mysticalagriculture.title", "Mystical Agriculture Config") == "Mystical Agriculture Config"
+    }
+}
+
+test "container titles use container keys with English fallback" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    lt_set_locale(sim, "container.mysticalagriculture.furnace", "Ofen")
+    lt_set_locale(sim, "container.mysticalagriculture.harvester", "Erntemaschine")
+
+    provide { marrow.SimHost(sim) } {
+        assert ma_node_title(BE_FURNACE) == "Ofen"
+        assert ma_node_title(BE_HARVESTER) == "Erntemaschine"
+        // Negative: untranslated container keeps the English upstream title.
+        assert ma_node_title(BE_ENCHANTER) == "Enchanter"
+        // Unknown kinds fall back to the mod name key, then the English literal.
+        assert ma_node_title(255u8) == "Mystical Agriculture"
+    }
+}
+
+test "tooltip lines localize through existing keys and preserve English fallback" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    lt_set_locale(sim, "tooltip.mysticalagriculture.mystical_fertilizer", "Lässt Pflanzen sofort wachsen.")
+    lt_set_locale(sim, "tooltip.mysticalagriculture.activate_with_redstone", "Mit Zauberstab oder Redsteinsignal aktivieren.")
+    lt_set_locale(sim, "tooltip.mysticalagriculture.growth_accelerator", "Lässt die Pflanze darüber schneller wachsen.")
+    lt_set_locale(sim, "tooltip.mysticalagriculture.growth_accelerator_range", "Reichweite: %s Blöcke")
+    lt_set_locale(sim, "tooltip.mysticalagriculture.tier", "Stufe: %s")
+    lt_set_locale(sim, "tooltip.mysticalagriculture.passive_attuned", "Passiv abgestimmt")
+    lt_set_locale(sim, "tooltip.mysticalagriculture.passive_soulium_dagger", "Gewährt zusätzliche Seelen von friedlichen Kreaturen.")
+    lt_set_locale(sim, "tooltip.mysticalagriculture.empty", "Leer")
+    lt_set_locale(sim, "tooltip.mysticalagriculture.crystal_uses", "Verbleibende Nutzungen: %s")
+    lt_set_locale(sim, "tooltip.mysticalagriculture.unlimited", "Unbegrenzt")
+    lt_set_locale(sim, "tooltip.mysticalagriculture.experience_capsule", "%s / %s EP")
+
+    let cat: MaCatalog = MaCatalog.new()
+    let cfg: MaConfig = MaConfig.default()
+    provide { marrow.SimHost(sim) } {
+        // Fertilizer line uses the localized template.
+        let l0: Vec<str> = build_tooltip_lines(cat, cfg, cat.h_myst_fert, 0u32, false)
+        assert l0.len() == 1u64 && l0[0u64] == "§7Lässt Pflanzen sofort wachsen."
+
+        // Altar activation line.
+        let h_altar: u64 = cat.be_blocks[(BE_INFUSION_ALTAR - 1u8).to_u64()]
+        let l1: Vec<str> = build_tooltip_lines(cat, cfg, h_altar, 0u32, false)
+        assert l1.len() == 1u64 && l1[0u64] == "§7Mit Zauberstab oder Redsteinsignal aktivieren."
+
+        // Passive dagger is localized; hostile dagger keeps its English fallback keys.
+        let l2: Vec<str> = build_tooltip_lines(cat, cfg, cat.h_daggers[1u64], 0u32, false)
+        assert l2.len() == 2u64
+        assert l2[0u64] == "§aPassiv abgestimmt"
+        assert l2[1u64] == "§7Gewährt zusätzliche Seelen von friedlichen Kreaturen."
+        let l3: Vec<str> = build_tooltip_lines(cat, cfg, cat.h_daggers[2u64], 0u32, false)
+        assert l3.len() == 2u64
+        assert l3[0u64] == "§cHostile Attuned"
+        assert l3[1u64] == "§7Grants additional souls from hostile creatures."
+
+        // Growth accelerator range substitutes the colored number and restores gray after it.
+        let l4: Vec<str> = build_tooltip_lines(cat, cfg, cat.accelerators[0u64], 0u32, false)
+        assert l4.len() == 2u64
+        assert l4[0u64] == "§7Lässt die Pflanze darüber schneller wachsen."
+        assert l4[1u64] == "§7Reichweite: §e9§7 Blöcke"
+
+        // Farmland tier template is localized; the cropTier key falls back to "1".
+        let l5: Vec<str> = build_tooltip_lines(cat, cfg, cat.farmlands[0u64], 0u32, false)
+        assert l5.len() == 1u64 && l5[0u64] == "§7Stufe: §e1"
+
+        // Machine upgrade: localized tier, English fallback speed/capacity lines.
+        let l6: Vec<str> = build_tooltip_lines(cat, cfg, cat.upgrades[0u64], 0u32, false)
+        assert l6.len() == 3u64
+        assert l6[0u64] == "§7Stufe: §e1"
+        assert l6[1u64] == "§7Speed: §e83%§7 time  Fuel: §e2§7x"
+        assert l6[2u64] == "§7Capacity: §e2§7x  Range: +§e1"
+
+        // Crystal uses: basic substitutes the remaining count; master substitutes Unlimited.
+        let l7: Vec<str> = build_tooltip_lines(cat, cfg, cat.h_crystal, 0u32, false)
+        assert l7.len() == 1u64 && l7[0u64] == "§7Verbleibende Nutzungen: §f1000"
+        let l8: Vec<str> = build_tooltip_lines(cat, cfg, cat.h_master_crystal, 0u32, false)
+        assert l8.len() == 1u64 && l8[0u64] == "§7Verbleibende Nutzungen: §dUnbegrenzt"
+
+        // Experience capsule substitutes two unstyled numbers; empty soul jar is localized.
+        let l9: Vec<str> = build_tooltip_lines(cat, cfg, cat.h_xp_capsule, 0u32, false)
+        assert l9.len() == 1u64 && l9[0u64] == "§70 / 1200 EP"
+        let l10: Vec<str> = build_tooltip_lines(cat, cfg, cat.h_soul_jar, 0u32, false)
+        assert l10.len() == 1u64 && l10[0u64] == "§7Leer"
+
+        // Negative: key present only in en_us/source fallback stays English.
+        let l11: Vec<str> = build_tooltip_lines(cat, cfg, cat.h_fert_essence, 0u32, false)
+        assert l11.len() == 1u64 && l11[0u64] == "§710% Drop Chance"
+    }
+}

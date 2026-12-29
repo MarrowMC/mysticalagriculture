@@ -1,0 +1,479 @@
+namespace mysticalagriculture
+
+priv fn at_node(x: i32, y: i32, z: i32) -> MaNode needs { marrow.Core } {
+    let .Some(lease) = hk_claim() else { return MaNode.new(pos_key(0i32, 0i32, 0i32, 0i32), 0u8, 2u8) }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let .Some(i) = world_find_node(sl[0u64].world, pos_key(0i32, x, y, z)) else {
+        return MaNode.new(pos_key(0i32, x, y, z), 0u8, 2u8)
+    }
+    sl[0u64].world.nodes[i]
+}
+
+priv fn at_slot(x: i32, y: i32, z: i32, slot: u64, want_hash: u64, want_count: u32) needs { marrow.Core } {
+    let n: MaNode = at_node(x, y, z)
+    assert n.kind != 0u8
+    let s: MaStack = n.slots[slot]
+    assert s.item_hash == want_hash && s.count == want_count
+}
+
+priv fn at_altar_state(x: i32, y: i32, z: i32, progress: i32, active: bool, preview: u64) needs { marrow.Core } {
+    let n: MaNode = at_node(x, y, z)
+    assert n.kind == BE_INFUSION_ALTAR || n.kind == BE_AWAKENING_ALTAR
+    assert n.progress == progress && n.active == active && n.preview_hash == preview
+}
+
+priv fn at_load_3x3(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, cx: i32, cz: i32) {
+    let ox: i32 = -1i32
+    while ox <= 1i32 {
+        let oz: i32 = -1i32
+        while oz <= 1i32 {
+            marrow.sim_set_chunk_loaded(sim, 0i32, cx + ox, cz + oz, true)
+            oz += 1i32
+        }
+        ox += 1i32
+    }
+}
+
+// Place the altar so an offset with `dx` crosses out of the center chunk.
+priv fn at_cross_x(dx: i32) -> i32 {
+    if dx == 3i32 { return 13i32 }
+    if dx == 2i32 { return 14i32 }
+    if dx == -2i32 { return 1i32 }
+    if dx == -3i32 { return 2i32 }
+    5i32
+}
+
+// Place the altar so an offset with `dz` crosses out of the center chunk.
+priv fn at_cross_z(dz: i32) -> i32 {
+    if dz == 3i32 { return 13i32 }
+    if dz == 2i32 { return 14i32 }
+    if dz == -2i32 { return 1i32 }
+    if dz == -3i32 { return 2i32 }
+    5i32
+}
+
+priv fn at_build_infusion(mut st: MaLiveState, ax: i32, ay: i32, az: i32) -> u64 {
+    st.world = MaWorld.new()
+    let ai: u64 = world_upsert_node(mut st.world, pos_key(0i32, ax, ay, az), BE_INFUSION_ALTAR, 2u8)
+    st.world.nodes[ai].slots[0u64] = stack_new(ma_hash("blank_augment"), 1u32, 0u32)
+    st.world.nodes[ai].active = true
+    st.world.nodes[ai].progress = 50i32
+    st.world.nodes[ai].preview_hash = ma_hash("poison_resistance_augment")
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let (dx, dz) = INFUSION_OFFSETS[i]
+        let pi: u64 = world_upsert_node(mut st.world, pos_key(0i32, ax + dx, ay, az + dz), BE_INFUSION_PEDESTAL, 2u8)
+        let item: u64 = if i % 2u64 == 0u64 { mc_hash("stone") } else { ma_hash("inferium_essence") }
+        st.world.nodes[pi].slots[0u64] = stack_new(item, 1u32, 0u32)
+        i += 1u64
+    }
+    ai
+}
+
+priv fn at_build_awakening(mut st: MaLiveState, ax: i32, ay: i32, az: i32) -> u64 {
+    st.world = MaWorld.new()
+    let ai: u64 = world_upsert_node(mut st.world, pos_key(0i32, ax, ay, az), BE_AWAKENING_ALTAR, 2u8)
+    st.world.nodes[ai].slots[0u64] = stack_new(ma_hash("supremium_block"), 1u32, 0u32)
+    st.world.nodes[ai].active = true
+    st.world.nodes[ai].progress = 50i32
+    st.world.nodes[ai].preview_hash = ma_hash("awakened_supremium_block")
+    let ess4: [u64; 4] = [ma_hash("air_essence"), ma_hash("earth_essence"), ma_hash("water_essence"), ma_hash("fire_essence")]
+    let j: u64 = 0u64
+    while j < 4u64 {
+        let (px, pz) = AWAKENING_PED_OFFSETS[j]
+        let pi: u64 = world_upsert_node(mut st.world, pos_key(0i32, ax + px, ay, az + pz), BE_AWAKENING_PEDESTAL, 2u8)
+        st.world.nodes[pi].slots[0u64] = stack_new(ma_hash("cognizant_dust"), 1u32, 0u32)
+        let (vx, vz) = AWAKENING_VESSEL_OFFSETS[j]
+        let vi: u64 = world_upsert_node(mut st.world, pos_key(0i32, ax + vx, ay, az + vz), BE_ESSENCE_VESSEL, 2u8)
+        st.world.nodes[vi].slots[0u64] = stack_new(ess4[j], 40u32, 0u32)
+        j += 1u64
+    }
+    ai
+}
+
+test "infusion altar unloaded pedestal chunk aborts without loss and restarts cleanly" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 1i32, 0i32, true)
+    let milk = mc_hash("milk_bucket")
+    let bucket = mc_hash("bucket")
+    let altar = ma_hash("infusion_altar")
+    let ped = ma_hash("infusion_pedestal")
+    let wand = ma_hash("wand")
+    let blank = ma_hash("blank_augment")
+    let imperium = ma_hash("imperium_essence")
+    let out = ma_hash("poison_resistance_augment")
+    marrow.sim_set_item_craft_props(sim, milk, 0u32, marrow.ItemCraftProps {
+        fuel_burn_ticks: 0u32, fuel_speed_x1000: 0u32, compost_chance_bps: 0u16,
+        craft_remainder_count: 1u16, craft_remainder_meta_id: 0u32, craft_remainder_hash: bucket,
+        repair_tag_hash: 0u64, repair_count: 0u32,
+    }, [])
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        st_place(sim, 14i32, 64i32, 5i32, altar)
+        let i: u64 = 0u64
+        while i < 8u64 {
+            let (dx, dz) = INFUSION_OFFSETS[i]
+            st_place(sim, 14i32 + dx, 64i32, 5i32 + dz, ped)
+            let item: u64 = if i % 2u64 == 0u64 { milk } else { imperium }
+            assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(item, 1u32, 0u32)))
+            st_interact(sim, 1u32, 14i32 + dx, 64i32, 5i32 + dz, ped, false)
+            assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
+            i += 1u64
+        }
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(blank, 1u32, 0u32)))
+        st_interact(sim, 1u32, 14i32, 64i32, 5i32, altar, false)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(wand, 1u32, 0u32)))
+        st_interact(sim, 1u32, 14i32, 64i32, 5i32, altar, false)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
+
+        let t: u32 = 0u32
+        while t < 40u32 {
+            on_server_tick()
+            t += 1u32
+        }
+        at_altar_state(14i32, 64i32, 5i32, 40i32, true, out)
+
+        // Chunk (1,0) holds pedestals 0, 4 and 5.
+        marrow.sim_set_chunk_loaded(sim, 0i32, 1i32, 0i32, false)
+        let u: u32 = 0u32
+        while u < 12u32 {
+            on_server_tick()
+            u += 1u32
+        }
+        assert !marrow.WorldRead.is_loaded(0i32, 1i32, 0i32)
+        at_altar_state(14i32, 64i32, 5i32, 0i32, false, 0u64)
+        at_slot(14i32, 64i32, 5i32, 0u64, blank, 1u32)
+        at_slot(14i32, 64i32, 5i32, 1u64, 0u64, 0u32)
+        i = 0u64
+        while i < 8u64 {
+            let (dx, dz) = INFUSION_OFFSETS[i]
+            let item: u64 = if i % 2u64 == 0u64 { milk } else { imperium }
+            at_slot(14i32 + dx, 64i32, 5i32 + dz, 0u64, item, 1u32)
+            i += 1u64
+        }
+        assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
+
+        // Re-activating while the chunk stays unloaded cannot advance or consume.
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(wand, 1u32, 0u32)))
+        st_interact(sim, 1u32, 14i32, 64i32, 5i32, altar, false)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
+        let w: u32 = 0u32
+        while w < 120u32 {
+            on_server_tick()
+            w += 1u32
+        }
+        assert !marrow.WorldRead.is_loaded(0i32, 1i32, 0i32)
+        at_altar_state(14i32, 64i32, 5i32, 0i32, false, 0u64)
+        at_slot(14i32, 64i32, 5i32, 0u64, blank, 1u32)
+        at_slot(14i32, 64i32, 5i32, 1u64, 0u64, 0u32)
+        i = 0u64
+        while i < 8u64 {
+            let (dx, dz) = INFUSION_OFFSETS[i]
+            let item: u64 = if i % 2u64 == 0u64 { milk } else { imperium }
+            at_slot(14i32 + dx, 64i32, 5i32 + dz, 0u64, item, 1u32)
+            i += 1u64
+        }
+
+        // Reloading alone does not resume the reset craft; a fresh activation restarts it.
+        marrow.sim_set_chunk_loaded(sim, 0i32, 1i32, 0i32, true)
+        let r: u32 = 0u32
+        while r < 120u32 {
+            on_server_tick()
+            r += 1u32
+        }
+        at_altar_state(14i32, 64i32, 5i32, 0i32, false, out)
+        at_slot(14i32, 64i32, 5i32, 1u64, 0u64, 0u32)
+
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(wand, 1u32, 0u32)))
+        st_interact(sim, 1u32, 14i32, 64i32, 5i32, altar, false)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
+        let c: u32 = 0u32
+        while c < 100u32 {
+            on_server_tick()
+            c += 1u32
+        }
+        st_interact(sim, 1u32, 14i32, 64i32, 5i32, altar, false)
+        let got: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        assert got.item_hash == out && got.count == 1u32
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
+        at_slot(14i32, 64i32, 5i32, 0u64, 0u64, 0u32)
+        at_slot(14i32, 64i32, 5i32, 1u64, 0u64, 0u32)
+
+        // Every milk bucket returns once and every essence pedestal is consumed.
+        i = 0u64
+        while i < 8u64 {
+            let (dx, dz) = INFUSION_OFFSETS[i]
+            st_interact(sim, 1u32, 14i32 + dx, 64i32, 5i32 + dz, ped, false)
+            let got_p: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+            if i % 2u64 == 0u64 {
+                assert got_p.item_hash == bucket && got_p.count == 1u32
+            } else {
+                assert stack_is_empty(got_p)
+            }
+            assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
+            i += 1u64
+        }
+    }
+}
+
+test "awakening altar unloaded vessel chunk aborts without loss and restarts cleanly" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 1i32, 0i32, true)
+    let h_aa = ma_hash("awakening_altar")
+    let h_ap = ma_hash("awakening_pedestal")
+    let h_ev = ma_hash("essence_vessel")
+    let wand = ma_hash("wand")
+    let dust = ma_hash("cognizant_dust")
+    let center = ma_hash("supremium_block")
+    let out = ma_hash("awakened_supremium_block")
+    let ess4: [u64; 4] = [ma_hash("air_essence"), ma_hash("earth_essence"), ma_hash("water_essence"), ma_hash("fire_essence")]
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        st_place(sim, 14i32, 64i32, 5i32, h_aa)
+        let j: u64 = 0u64
+        while j < 4u64 {
+            let (px, pz) = AWAKENING_PED_OFFSETS[j]
+            st_place(sim, 14i32 + px, 64i32, 5i32 + pz, h_ap)
+            assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(dust, 1u32, 0u32)))
+            st_interact(sim, 1u32, 14i32 + px, 64i32, 5i32 + pz, h_ap, false)
+            assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
+            let (vx, vz) = AWAKENING_VESSEL_OFFSETS[j]
+            st_place(sim, 14i32 + vx, 64i32, 5i32 + vz, h_ev)
+            assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(ess4[j], 40u32, 0u32)))
+            st_interact(sim, 1u32, 14i32 + vx, 64i32, 5i32 + vz, h_ev, false)
+            assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
+            j += 1u64
+        }
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(center, 1u32, 0u32)))
+        st_interact(sim, 1u32, 14i32, 64i32, 5i32, h_aa, false)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(wand, 1u32, 0u32)))
+        st_interact(sim, 1u32, 14i32, 64i32, 5i32, h_aa, false)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
+
+        let t: u32 = 0u32
+        while t < 40u32 {
+            on_server_tick()
+            t += 1u32
+        }
+        at_altar_state(14i32, 64i32, 5i32, 40i32, true, out)
+
+        // Chunk (1,0) holds pedestal (17,5) and vessels (16,7), (16,3).
+        marrow.sim_set_chunk_loaded(sim, 0i32, 1i32, 0i32, false)
+        let u: u32 = 0u32
+        while u < 12u32 {
+            on_server_tick()
+            u += 1u32
+        }
+        assert !marrow.WorldRead.is_loaded(0i32, 1i32, 0i32)
+        at_altar_state(14i32, 64i32, 5i32, 0i32, false, 0u64)
+        at_slot(14i32, 64i32, 5i32, 0u64, center, 1u32)
+        at_slot(14i32, 64i32, 5i32, 1u64, 0u64, 0u32)
+        j = 0u64
+        while j < 4u64 {
+            let (px, pz) = AWAKENING_PED_OFFSETS[j]
+            at_slot(14i32 + px, 64i32, 5i32 + pz, 0u64, dust, 1u32)
+            let (vx, vz) = AWAKENING_VESSEL_OFFSETS[j]
+            at_slot(14i32 + vx, 64i32, 5i32 + vz, 0u64, ess4[j], 40u32)
+            j += 1u64
+        }
+
+        // Activating while the chunk stays unloaded does not consume or progress.
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(wand, 1u32, 0u32)))
+        st_interact(sim, 1u32, 14i32, 64i32, 5i32, h_aa, false)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
+        let w: u32 = 0u32
+        while w < 120u32 {
+            on_server_tick()
+            w += 1u32
+        }
+        assert !marrow.WorldRead.is_loaded(0i32, 1i32, 0i32)
+        at_altar_state(14i32, 64i32, 5i32, 0i32, false, 0u64)
+        at_slot(14i32, 64i32, 5i32, 0u64, center, 1u32)
+        at_slot(14i32, 64i32, 5i32, 1u64, 0u64, 0u32)
+        j = 0u64
+        while j < 4u64 {
+            let (px, pz) = AWAKENING_PED_OFFSETS[j]
+            at_slot(14i32 + px, 64i32, 5i32 + pz, 0u64, dust, 1u32)
+            let (vx, vz) = AWAKENING_VESSEL_OFFSETS[j]
+            at_slot(14i32 + vx, 64i32, 5i32 + vz, 0u64, ess4[j], 40u32)
+            j += 1u64
+        }
+
+        marrow.sim_set_chunk_loaded(sim, 0i32, 1i32, 0i32, true)
+        let r: u32 = 0u32
+        while r < 120u32 {
+            on_server_tick()
+            r += 1u32
+        }
+        at_altar_state(14i32, 64i32, 5i32, 0i32, false, out)
+        at_slot(14i32, 64i32, 5i32, 1u64, 0u64, 0u32)
+
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(wand, 1u32, 0u32)))
+        st_interact(sim, 1u32, 14i32, 64i32, 5i32, h_aa, false)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
+        let c: u32 = 0u32
+        while c < 100u32 {
+            on_server_tick()
+            c += 1u32
+        }
+        st_interact(sim, 1u32, 14i32, 64i32, 5i32, h_aa, false)
+        let got: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        assert got.item_hash == out && got.count == 1u32
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
+        at_slot(14i32, 64i32, 5i32, 0u64, 0u64, 0u32)
+        at_slot(14i32, 64i32, 5i32, 1u64, 0u64, 0u32)
+
+        // Pedestals are consumed; every vessel keeps exactly 30 essence.
+        j = 0u64
+        while j < 4u64 {
+            let (px, pz) = AWAKENING_PED_OFFSETS[j]
+            st_interact(sim, 1u32, 14i32 + px, 64i32, 5i32 + pz, h_ap, false)
+            assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
+            let (vx, vz) = AWAKENING_VESSEL_OFFSETS[j]
+            st_interact(sim, 1u32, 14i32 + vx, 64i32, 5i32 + vz, h_ev, false)
+            let rem_v: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+            assert rem_v.item_hash == ess4[j] && rem_v.count == 30u32
+            assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
+            j += 1u64
+        }
+    }
+}
+
+test "every unloaded altar participant blocks craft while altar chunk unload preserves progress" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let .Some(lease) = hk_claim() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let ess4: [u64; 4] = [ma_hash("air_essence"), ma_hash("earth_essence"), ma_hash("water_essence"), ma_hash("fire_essence")]
+
+        let i: u64 = 0u64
+        while i < 8u64 {
+            let (dx, dz) = INFUSION_OFFSETS[i]
+            let ax: i32 = at_cross_x(dx)
+            let az: i32 = at_cross_z(dz)
+            let cx: i32 = ax >> 4i32
+            let cz: i32 = az >> 4i32
+            at_load_3x3(sim, cx, cz)
+            let ai: u64 = at_build_infusion(mut sl[0u64], ax, 64i32, az)
+            let tx: i32 = ax + dx
+            let tz: i32 = az + dz
+            assert (tx >> 4i32) != cx || (tz >> 4i32) != cz
+            marrow.sim_set_chunk_loaded(sim, 0i32, tx >> 4i32, tz >> 4i32, false)
+            tick_altar(mut sl[0u64], ai)
+            assert !marrow.WorldRead.is_loaded(0i32, tx >> 4i32, tz >> 4i32)
+            let an: MaNode = sl[0u64].world.nodes[ai]
+            assert an.progress == 0i32 && !an.active && an.preview_hash == 0u64
+            assert an.slots[0u64].item_hash == ma_hash("blank_augment") && an.slots[0u64].count == 1u32
+            assert stack_is_empty(an.slots[1u64])
+            let k: u64 = 0u64
+            while k < 8u64 {
+                let (kdx, kdz) = INFUSION_OFFSETS[k]
+                let .Some(pi) = world_find_node(sl[0u64].world, pos_key(0i32, ax + kdx, 64i32, az + kdz)) else { assert false; return }
+                let item: u64 = if k % 2u64 == 0u64 { mc_hash("stone") } else { ma_hash("inferium_essence") }
+                let ps: MaStack = sl[0u64].world.nodes[pi].slots[0u64]
+                assert ps.item_hash == item && ps.count == 1u32
+                k += 1u64
+            }
+            marrow.sim_set_chunk_loaded(sim, 0i32, tx >> 4i32, tz >> 4i32, true)
+            i += 1u64
+        }
+
+        let j: u64 = 0u64
+        while j < 4u64 {
+            let (pdx, pdz) = AWAKENING_PED_OFFSETS[j]
+            let ax: i32 = at_cross_x(pdx)
+            let az: i32 = at_cross_z(pdz)
+            let cx: i32 = ax >> 4i32
+            let cz: i32 = az >> 4i32
+            at_load_3x3(sim, cx, cz)
+            let ai: u64 = at_build_awakening(mut sl[0u64], ax, 64i32, az)
+            let tx: i32 = ax + pdx
+            let tz: i32 = az + pdz
+            assert (tx >> 4i32) != cx || (tz >> 4i32) != cz
+            marrow.sim_set_chunk_loaded(sim, 0i32, tx >> 4i32, tz >> 4i32, false)
+            tick_altar(mut sl[0u64], ai)
+            assert !marrow.WorldRead.is_loaded(0i32, tx >> 4i32, tz >> 4i32)
+            let an: MaNode = sl[0u64].world.nodes[ai]
+            assert an.progress == 0i32 && !an.active && an.preview_hash == 0u64
+            assert an.slots[0u64].item_hash == ma_hash("supremium_block") && an.slots[0u64].count == 1u32
+            assert stack_is_empty(an.slots[1u64])
+            let k: u64 = 0u64
+            while k < 4u64 {
+                let (kpx, kpz) = AWAKENING_PED_OFFSETS[k]
+                let .Some(pi) = world_find_node(sl[0u64].world, pos_key(0i32, ax + kpx, 64i32, az + kpz)) else { assert false; return }
+                assert sl[0u64].world.nodes[pi].slots[0u64].item_hash == ma_hash("cognizant_dust")
+                assert sl[0u64].world.nodes[pi].slots[0u64].count == 1u32
+                let (kvx, kvz) = AWAKENING_VESSEL_OFFSETS[k]
+                let .Some(vi) = world_find_node(sl[0u64].world, pos_key(0i32, ax + kvx, 64i32, az + kvz)) else { assert false; return }
+                assert sl[0u64].world.nodes[vi].slots[0u64].item_hash == ess4[k]
+                assert sl[0u64].world.nodes[vi].slots[0u64].count == 40u32
+                k += 1u64
+            }
+            marrow.sim_set_chunk_loaded(sim, 0i32, tx >> 4i32, tz >> 4i32, true)
+
+            let (vdx, vdz) = AWAKENING_VESSEL_OFFSETS[j]
+            let ax2: i32 = at_cross_x(vdx)
+            let az2: i32 = at_cross_z(vdz)
+            let cx2: i32 = ax2 >> 4i32
+            let cz2: i32 = az2 >> 4i32
+            at_load_3x3(sim, cx2, cz2)
+            let ai2: u64 = at_build_awakening(mut sl[0u64], ax2, 64i32, az2)
+            let tx2: i32 = ax2 + vdx
+            let tz2: i32 = az2 + vdz
+            assert (tx2 >> 4i32) != cx2 || (tz2 >> 4i32) != cz2
+            marrow.sim_set_chunk_loaded(sim, 0i32, tx2 >> 4i32, tz2 >> 4i32, false)
+            tick_altar(mut sl[0u64], ai2)
+            assert !marrow.WorldRead.is_loaded(0i32, tx2 >> 4i32, tz2 >> 4i32)
+            let an2: MaNode = sl[0u64].world.nodes[ai2]
+            assert an2.progress == 0i32 && !an2.active && an2.preview_hash == 0u64
+            assert an2.slots[0u64].item_hash == ma_hash("supremium_block") && an2.slots[0u64].count == 1u32
+            assert stack_is_empty(an2.slots[1u64])
+            let k2: u64 = 0u64
+            while k2 < 4u64 {
+                let (kpx, kpz) = AWAKENING_PED_OFFSETS[k2]
+                let .Some(pi) = world_find_node(sl[0u64].world, pos_key(0i32, ax2 + kpx, 64i32, az2 + kpz)) else { assert false; return }
+                assert sl[0u64].world.nodes[pi].slots[0u64].item_hash == ma_hash("cognizant_dust")
+                assert sl[0u64].world.nodes[pi].slots[0u64].count == 1u32
+                let (kvx, kvz) = AWAKENING_VESSEL_OFFSETS[k2]
+                let .Some(vi) = world_find_node(sl[0u64].world, pos_key(0i32, ax2 + kvx, 64i32, az2 + kvz)) else { assert false; return }
+                assert sl[0u64].world.nodes[vi].slots[0u64].item_hash == ess4[k2]
+                assert sl[0u64].world.nodes[vi].slots[0u64].count == 40u32
+                k2 += 1u64
+            }
+            marrow.sim_set_chunk_loaded(sim, 0i32, tx2 >> 4i32, tz2 >> 4i32, true)
+            j += 1u64
+        }
+
+        // Unloading the altar's own chunk pauses it untouched, as upstream never ticks it.
+        at_load_3x3(sim, 0i32, 0i32)
+        let fi: u64 = at_build_infusion(mut sl[0u64], 14i32, 64i32, 5i32)
+        marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, false)
+        tick_altar(mut sl[0u64], fi)
+        let fn_state: MaNode = sl[0u64].world.nodes[fi]
+        assert fn_state.progress == 50i32 && fn_state.active && fn_state.preview_hash == ma_hash("poison_resistance_augment")
+        assert fn_state.slots[0u64].item_hash == ma_hash("blank_augment") && fn_state.slots[0u64].count == 1u32
+        marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+
+        let aw: u64 = at_build_awakening(mut sl[0u64], 14i32, 64i32, 5i32)
+        marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, false)
+        tick_altar(mut sl[0u64], aw)
+        let aw_state: MaNode = sl[0u64].world.nodes[aw]
+        assert aw_state.progress == 50i32 && aw_state.active && aw_state.preview_hash == ma_hash("awakened_supremium_block")
+        assert aw_state.slots[0u64].item_hash == ma_hash("supremium_block") && aw_state.slots[0u64].count == 1u32
+        marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    }
+}

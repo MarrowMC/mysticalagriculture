@@ -1,5 +1,74 @@
 namespace mysticalagriculture
 
+/// Exact vanilla entity-type classification from the Minecraft 26.4.1 client jar
+/// (`EntityTypes` fields -> class hierarchy -> `PathfinderMob`). Returns `.Some(true)`
+/// for the 87 vanilla PathfinderMob entity types and `.Some(false)` for the other
+/// 76 vanilla entity types (LivingEntity non-mobs and non-living entities alike).
+/// `.None` means the id is not a vanilla entity type, i.e. a modded entity.
+///
+/// Reference delta (26.1.2 jar): `slime`, `magma_cube` are not PathfinderMob there;
+/// 26.4.1 routes both through `AbstractCubeMob extends AgeableMob extends PathfinderMob`
+/// and adds `frostbite` (PathfinderMob), `sulfur_cube` (PathfinderMob),
+/// `cushion`, `ice_ball`, `poplar_boat`, `poplar_chest_boat` (non-PathfinderMob).
+pub fn vanilla_entity_pathfinder(entity: u64) -> Option<bool> {
+    let pathfinders: [str; 87] = [
+        "allay", "armadillo", "axolotl", "bee", "blaze", "bogged",
+        "breeze", "camel", "camel_husk", "cat", "cave_spider", "chicken",
+        "cod", "copper_golem", "cow", "creaking", "creeper", "dolphin",
+        "donkey", "drowned", "elder_guardian", "enderman", "endermite", "evoker",
+        "fox", "frog", "frostbite", "giant", "glow_squid", "goat",
+        "guardian", "happy_ghast", "hoglin", "horse", "husk", "illusioner",
+        "iron_golem", "llama", "magma_cube", "mooshroom", "mule", "nautilus",
+        "ocelot", "panda", "parched", "parrot", "pig", "piglin",
+        "piglin_brute", "pillager", "polar_bear", "pufferfish", "rabbit", "ravager",
+        "salmon", "sheep", "shulker", "silverfish", "skeleton", "skeleton_horse",
+        "slime", "sniffer", "snow_golem", "spider", "squid", "stray",
+        "strider", "sulfur_cube", "tadpole", "trader_llama", "tropical_fish", "turtle",
+        "vex", "villager", "vindicator", "wandering_trader", "warden", "witch",
+        "wither", "wither_skeleton", "wolf", "zoglin", "zombie", "zombie_horse",
+        "zombie_nautilus", "zombie_villager", "zombified_piglin",
+    ]
+    let i: u64 = 0u64
+    while i < 87u64 {
+        if mc_hash(pathfinders[i]) == entity { return .Some(true) }
+        i += 1u64
+    }
+    let non_pathfinders: [str; 76] = [
+        "acacia_boat", "acacia_chest_boat", "area_effect_cloud", "armor_stand", "arrow", "bamboo_chest_raft",
+        "bamboo_raft", "bat", "birch_boat", "birch_chest_boat", "block_display", "breeze_wind_charge",
+        "cherry_boat", "cherry_chest_boat", "chest_minecart", "command_block_minecart", "cushion", "dark_oak_boat",
+        "dark_oak_chest_boat", "dragon_fireball", "egg", "end_crystal", "ender_dragon", "ender_pearl",
+        "evoker_fangs", "experience_bottle", "experience_orb", "eye_of_ender", "falling_block", "fireball",
+        "firework_rocket", "fishing_bobber", "furnace_minecart", "ghast", "glow_item_frame", "hopper_minecart",
+        "ice_ball", "interaction", "item", "item_display", "item_frame", "jungle_boat",
+        "jungle_chest_boat", "leash_knot", "lightning_bolt", "lingering_potion", "llama_spit", "mangrove_boat",
+        "mangrove_chest_boat", "mannequin", "marker", "minecart", "oak_boat", "oak_chest_boat",
+        "ominous_item_spawner", "painting", "pale_oak_boat", "pale_oak_chest_boat", "phantom", "player",
+        "poplar_boat", "poplar_chest_boat", "shulker_bullet", "small_fireball", "snowball", "spawner_minecart",
+        "spectral_arrow", "splash_potion", "spruce_boat", "spruce_chest_boat", "text_display", "tnt",
+        "tnt_minecart", "trident", "wind_charge", "wither_skull",
+    ]
+    let j: u64 = 0u64
+    while j < 76u64 {
+        if mc_hash(non_pathfinders[j]) == entity { return .Some(false) }
+        j += 1u64
+    }
+    .None
+}
+
+/// LivingDeath exposes an entity type, not the Java PathfinderMob superclass.
+/// Vanilla ids use the exact 26.4.1 PathfinderMob membership above; unknown
+/// (modded) entity types are treated as pathfinders so modded mob drops still work.
+pub fn inferium_drop_candidate(cat: MaCatalog, entity: u64) -> bool {
+    if entity == 0u64 || entity == cat.h_ent_player { return false }
+    // Preserve 26.1 drop eligibility across the cube hierarchy change.
+    if entity == mc_hash("slime") || entity == mc_hash("magma_cube") { return false }
+    match vanilla_entity_pathfinder(entity) {
+        .Some(is_pf) => is_pf,
+        .None => true,
+    }
+}
+
 // Canonical identifiers, compact stack/position types, tier tables, augment
 // compatibility masks, and precomputed lookup catalog for Mystical Agriculture.
 
@@ -265,16 +334,12 @@ pub fn vessel_essence_color(cat: MaCatalog, item_hash: u64) -> u32 {
 /// Computes scaled machine operation time in ticks for upgrade tier `0..=6` (`0` = none).
 @budget(max_heap_allocs: 0)
 pub fn upgrade_op_time(base: i32, tier: u8) -> i32 {
-    let v: i32 = match tier {
-        1u8 => (base * 833i32) / 1000i32,
-        2u8 => (base * 625i32) / 1000i32,
-        3u8 => (base * 400i32) / 1000i32,
-        4u8 => (base * 125i32) / 1000i32,
-        5u8 => (base * 25i32) / 1000i32,
-        6u8 => (base * 5i32) / 1000i32,
-        _ => base,
+    let permille: i64 = match tier {
+        1u8 => 833i64, 2u8 => 625i64, 3u8 => 400i64,
+        4u8 => 125i64, 5u8 => 25i64, 6u8 => 5i64,
+        _ => 1000i64,
     }
-    if v < 1i32 { 1i32 } else { v }
+    std.num.max(1i32, (base.to_i64() * permille / 1000i64).to_i32())
 }
 
 /// Computes scaled machine FE usage for upgrade tier `0..=6`.
@@ -494,8 +559,6 @@ pub struct MaCatalog {
     pub be_blocks: [u64; 13]
     /// Block hashes of the 5 ores.
     pub ores: [u64; 5]
-    /// Block hashes of the 74 placeable block items (for 3D item scale on altars).
-    pub block_item_hashes: Vec<u64>
     /// Item hashes of unstackable MA items (max stack 1).
     pub unstackable_hashes: Vec<u64>
 
@@ -691,18 +754,6 @@ pub fn MaCatalog.new() -> MaCatalog {
     unstack.push(h_daggers[2u64])
     unstack.push(h_daggers[3u64])
 
-    let block_item_hashes: Vec<u64> = Vec.with_capacity<u64>(74u64)
-    let bi_names: [str; 16] = [
-        "prosperity_block", "inferium_block", "prudentium_block", "tertium_block",
-        "imperium_block", "supremium_block", "awakened_supremium_block", "soulium_block",
-        "prosperity_ingot_block", "inferium_ingot_block", "prudentium_ingot_block", "tertium_ingot_block",
-        "imperium_ingot_block", "supremium_ingot_block", "awakened_supremium_ingot_block", "soulium_ingot_block",
-    ]
-    let bi: u64 = 0u64
-    while bi < 16u64 {
-        block_item_hashes.push(ma_hash(bi_names[bi]))
-        bi += 1u64
-    }
 
     MaCatalog {
         crops, augments, souls, soul_entities, tinkerables, watering_cans, harvest_tools,
@@ -740,7 +791,6 @@ pub fn MaCatalog.new() -> MaCatalog {
             ma_hash("inferium_ore"), ma_hash("deepslate_inferium_ore"),
             ma_hash("soulium_ore"),
         ],
-        block_item_hashes,
         unstackable_hashes: unstack,
         h_crystal,
         h_master_crystal,
@@ -925,7 +975,11 @@ pub fn cat_find_harvest_tool(cat: MaCatalog, ih: u64) -> Option<HarvestToolSpec>
 pub fn cat_find_soul_for_entity(cat: MaCatalog, eh: u64) -> Option<u8> {
     let i: u64 = 0u64
     while i < cat.soul_entities.len() {
-        if cat.soul_entities[i].entity_hash == eh { return .Some(cat.soul_entities[i].soul_idx) }
+        if cat.soul_entities[i].entity_hash == eh {
+            let idx = cat.soul_entities[i].soul_idx
+            if idx.to_u64() < cat.souls.len() && cat.souls[idx.to_u64()].enabled { return .Some(idx) }
+            return .None
+        }
         i += 1u64
     }
     .None
