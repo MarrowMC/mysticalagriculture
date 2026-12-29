@@ -200,3 +200,56 @@ test "a scan shares known state names, retries unknown states and handles collis
         assert scan_block_hash(mut ids, 901u32) == mc_hash("farmland")
     }
 }
+
+priv layer MissingWaterFacts: marrow.WorldRead needs { marrow.WorldRead } {
+    fn block_facts(states: [u32], mut out: [marrow.BlockFacts]) -> u32 {
+        if states.len() > 1u64 { return 0u32 }
+        if states.len() == 1u64 && !out.is_empty() {
+            out[0u64].flags = if states[0u64] == 903u32 { marrow.BLOCK_FLUID_WATER } else { 0u32 }
+            return 1u32
+        }
+        0u32
+    }
+    ..
+}
+
+test "farmland checks the exact water footprint and recovers incomplete host reads" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, -1i32, -1i32, 0i32, true)
+    marrow.sim_set_chunk_loaded(sim, -1i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 903u32, "minecraft:oak_slab[waterlogged=true]", false, marrow.BLOCK_FLUID_WATER, 1.0f32, [])
+    marrow.sim_register_block_state(sim, 904u32, "minecraft:stone", true, 0u32, 1.0f32, [])
+    provide { marrow.SimHost(sim) } {
+        let center = pos_key(-1i32, 0i32, 64i32, 6i32)
+        marrow.WorldWrite.set_block(-1i32, 5i32, 64i32, 6i32, 903u32)
+        marrow.WorldWrite.set_block(-1i32, 0i32, 63i32, 6i32, 903u32)
+        marrow.WorldWrite.set_block(-1i32, 0i32, 66i32, 6i32, 903u32)
+        assert !farmland_near_water(center)
+        assert !state_is_water(903u32, true)
+        marrow.WorldWrite.set_block(-1i32, -4i32, 64i32, 2i32, 904u32)
+        marrow.WorldWrite.set_block(-1i32, 4i32, 65i32, 10i32, 903u32)
+        assert farmland_near_water(center)
+        provide { TruncatedSoilSnapshot } { assert farmland_near_water(center) }
+        provide { MissingWaterFacts } { assert farmland_near_water(center) }
+        provide { SoilSnapshotOnly } { assert farmland_near_water(center) }
+        marrow.WorldWrite.set_block(-1i32, 4i32, 65i32, 10i32, 0u32)
+        assert !farmland_near_water(center)
+        marrow.WorldWrite.set_block(-1i32, -4i32, 64i32, 2i32, 903u32)
+        assert farmland_near_water(center)
+        // Moving one waterlogged block through the full footprint exercises
+        // every row, both heights and the negative-X chunk boundary.
+        marrow.WorldWrite.set_block(-1i32, -4i32, 64i32, 2i32, 0u32)
+        let i = 0i32
+        while i < 162i32 {
+            let x = i % 9i32 - 4i32
+            let y = 64i32 + i / 81i32
+            let z = 2i32 + i / 9i32 % 9i32
+            marrow.WorldWrite.set_block(-1i32, x, y, z, 903u32)
+            assert farmland_near_water(center)
+            marrow.WorldWrite.set_block(-1i32, x, y, z, 0u32)
+            i += 1i32
+        }
+        assert !farmland_near_water(center)
+    }
+}
