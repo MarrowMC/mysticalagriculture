@@ -46,8 +46,7 @@ pub struct MaLiveState {
     /// Rendering never writes to server inventory or machine state.
     pub client_menu: MenuView
     pub client_pid: u32
-    pub saw_host_open: bool
-    pub pending_srv_close: bool
+    pub menu_phase: MenuPhase
     pub pending_c2s: Vec<LocalAction>
     /// Config screen state.
     pub cfg_ui: ConfigScreenUi
@@ -108,7 +107,7 @@ priv fn new_anchor() -> MaStateAnchor {
         display: MaDisplayClient.new(), display_sync: MaDisplaySync.new(),
         menus: Vec.new<ServerMenu>(), menu_serial: 0u32,
         client_menu: MenuView.empty(), client_pid: 0u32,
-        saw_host_open: false, pending_srv_close: false,
+        menu_phase: .Closed,
         pending_c2s: Vec.new<LocalAction>(), cfg_ui: ConfigScreenUi.new(),
         pending_cfg_open: 0u8, prev_esc: false, prev_e: false, prev_arrows: 0u8,
         c2s_this_tick: 0u32,
@@ -136,11 +135,9 @@ priv fn hk_clear_ui(mut st: MaLiveState) {
     st.menus.clear()
     st.display = MaDisplayClient.new()
     st.display_sync = MaDisplaySync.new()
-    st.client_menu = MenuView.empty()
+    reset_client_menu(mut st)
     st.client_pid = 0u32
     st.has_local_server = false
-    st.saw_host_open = false
-    st.pending_srv_close = false
     st.pending_c2s.clear()
     st.cfg_ui = ConfigScreenUi.new()
     st.pending_cfg_open = 0u8
@@ -330,11 +327,9 @@ pub fn on_player_leave() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrit
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     if ev.player_id == 0u32 || ev.player_id == sl[0u64].client_pid {
-        sl[0u64].client_menu = MenuView.empty()
+        reset_client_menu(mut sl[0u64])
         sl[0u64].display = MaDisplayClient.new()
         sl[0u64].pending_c2s.clear()
-        sl[0u64].saw_host_open = false
-        sl[0u64].pending_srv_close = false
     }
     display_sync_forget(mut sl[0u64].display_sync, ev.player_id)
     if ev.player_id == 0u32 { close_all_menus(mut sl[0u64]) }

@@ -32,6 +32,14 @@ pub fn MenuView.empty() -> MenuView {
     }
 }
 
+// Until the native screen appears the server accepts a short mirror delay.
+// Once bound, replacement or disappearance must release this session's cursor.
+@derive(Copy, Eq)
+priv enum HostBinding {
+    Waiting { since: u64 }
+    Bound { generation: u32 }
+}
+
 @derive(Copy)
 pub struct ServerMenu {
     pub pid: u32
@@ -43,9 +51,7 @@ pub struct ServerMenu {
     pub pinv: [MaStack; 36]
     pub pinv_guard: [SlotGuard; 36]
     pub sent: MenuView
-    /// Native menu tracking may arrive after the open command.
-    pub opened_tick: u64
-    pub host_generation: u32
+    binding: HostBinding
 }
 
 pub fn ServerMenu.new(pid: u32, screen: u16, pos: PosKey, serial: u32) -> ServerMenu {
@@ -53,7 +59,7 @@ pub fn ServerMenu.new(pid: u32, screen: u16, pos: PosKey, serial: u32) -> Server
     ServerMenu {
         pid, screen, pos, serial, carried: stack_empty(), preview: stack_empty(),
         pinv: [stack_empty(); 36], pinv_guard: [guard; 36], sent: MenuView.empty(),
-        opened_tick: 0u64, host_generation: 0u32,
+        binding: .Waiting { since: 0u64 },
     }
 }
 
@@ -168,11 +174,7 @@ priv fn close_menu(mut st: MaLiveState, i: u64) needs { marrow.WorldRead, marrow
     if i != last { st.menus[i] = st.menus[last] }
     let _ = try st.menus.pop()
     if !stack_is_empty(cursor) { hk_give_or_queue(mut st, pid, pos, cursor) }
-    if st.client_pid == pid {
-        st.client_menu = MenuView.empty()
-        st.saw_host_open = false
-        st.pending_srv_close = false
-    }
+    if st.client_pid == pid { reset_client_menu(mut st) }
     let _ = marrow.WorldWrite.close_screen(pid)
 }
 
@@ -197,17 +199,61 @@ pub fn open_player_menu(mut st: MaLiveState, pid: u32, sid: u16, pos: PosKey) ne
     if !marrow.WorldWrite.open_screen(pid, sid, pos.dim, pos.x, pos.y, pos.z) { return }
     st.menu_serial = if st.menu_serial == 4294967295u32 { 1u32 } else { st.menu_serial + 1u32 }
     let menu = ServerMenu.new(pid, sid, pos, st.menu_serial)
-    menu.opened_tick = st.server_tick
+    menu.binding = .Waiting { since: st.server_tick }
     menu_sync_inventory(mut menu, st.server_tick, true)
     st.menus.push(menu)
 }
 
+@derive(Copy, Eq)
+pub enum MenuPhase {
+    Closed
+    WaitingForHost
+    Visible
+    Closing
+}
+
+pub fn reset_client_menu(mut st: MaLiveState) {
+    st.client_menu = MenuView.empty()
+    st.menu_phase = .Closed
+}
+
 pub fn show_menu(mut st: MaLiveState, next: MenuView) {
-    if next.serial != st.client_menu.serial {
-        st.saw_host_open = false
-        st.pending_srv_close = false
-    }
+    // A late snapshot may refresh the closing session but cannot reopen it.
+    if next.serial != st.client_menu.serial { st.menu_phase = .WaitingForHost }
     st.client_menu = next
+}
+
+pub fn client_menu_interactive(st: MaLiveState) -> bool {
+    st.menu_phase == .WaitingForHost || st.menu_phase == .Visible
+}
+
+pub fn request_menu_close(mut st: MaLiveState) needs { marrow.Net } {
+    if !client_menu_interactive(st) { return }
+    st.menu_phase = .Closing
+    hk_send_c2s(mut st, .Close)
+}
+
+pub fn observe_client_screen(mut st: MaLiveState) needs { marrow.Ui, marrow.Net } {
+    if !client_menu_interactive(st) { return }
+    if marrow.Ui.gui_screen_id() == st.client_menu.screen.to_u32() {
+        st.menu_phase = .Visible
+    } else if st.menu_phase == .Visible {
+        request_menu_close(mut st)
+    }
+}
+
+priv fn host_session_alive(mut menu: ServerMenu, tick: u64) -> bool needs { marrow.WorldRead } {
+    let .Some(host) = marrow.WorldRead.player_open_menu(menu.pid) else {
+        return match menu.binding {
+            .Waiting { since } => tick - since <= 40u64,
+            .Bound { .. } => false,
+        }
+    }
+    let matches = !host.is_vanilla_container && host.screen_id == menu.screen
+        && (!host.has_pos || pos_key(host.dim, host.x, host.y, host.z) == menu.pos)
+    if menu.binding is .Bound { generation } { return matches && generation == host.session_gen }
+    if matches && host.session_gen != 0u32 { menu.binding = .Bound { generation: host.session_gen } }
+    true
 }
 
 pub fn sync_menus(mut st: MaLiveState) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Net } {
@@ -216,21 +262,9 @@ pub fn sync_menus(mut st: MaLiveState) needs { marrow.WorldRead, marrow.WorldWri
         i -= 1u64
         let .Some(ni) = menu_node(st, i) else { close_menu(mut st, i); continue }
         let menu = st.menus[i]
-        // An out-of-band screen replacement or a lost close packet must not
-        // retain the cursor indefinitely. Never close another mod's menu.
-        if menu.pid != st.client_pid {
-            if marrow.WorldRead.player_open_menu(menu.pid) is .Some(host) {
-                let matches = !host.is_vanilla_container && host.screen_id == menu.screen
-                    && (!host.has_pos || pos_key(host.dim, host.x, host.y, host.z) == menu.pos)
-                if matches && menu.host_generation == 0u32 { menu.host_generation = host.session_gen }
-                if menu.host_generation != 0u32 && (!matches || menu.host_generation != host.session_gen) {
-                    close_menu(mut st, i)
-                    continue
-                }
-            } else if menu.host_generation != 0u32 || st.server_tick - menu.opened_tick > 40u64 {
-                close_menu(mut st, i)
-                continue
-            }
+        if menu.pid != st.client_pid && !host_session_alive(mut menu, st.server_tick) {
+            close_menu(mut st, i)
+            continue
         }
         menu_sync_inventory(mut menu, st.server_tick, false)
         let node = st.world.nodes[ni]

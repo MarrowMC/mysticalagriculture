@@ -2200,3 +2200,53 @@ test "simhost_rejoin_blood_fallback_collision_and_unmirrored_retry" {
         assert drops.len() == 1u64 && stack_from_handle(drops[0u64].stack).meta_id == mb
     }
 }
+
+test "remote menu waits forty ticks for native tracking and refunds its cursor once on timeout" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    st_setup_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let cat = MaCatalog.new()
+    let furnace = ma_hash("furnace")
+    let stack = stack_new(mc_hash("raw_iron"), 3u32, 0u32)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        st_place(sim, 1i32, 64i32, 0i32, furnace)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack))
+        st_interact(sim, 1u32, 1i32, 64i32, 0i32, furnace, false)
+        let serial = st_menu_serial(1u32)
+        assert serial != 0u32
+        st_click_furnace(sim, cat.chan_c2s, 1u32, VSLOT_PLAYER_BASE, ACT_PICKUP_ALL)
+        assert marrow.sim_set_player_open_menu(sim, 1u32, .None)
+        let i = 0u32
+        while i < 40u32 { on_server_tick(); i += 1u32 }
+        assert st_menu_serial(1u32) == serial
+        assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        on_server_tick()
+        assert st_menu_serial(1u32) == 0u32
+        on_server_tick()
+        assert stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16)) == stack
+    }
+}
+
+test "only a different serial can reopen a closing client menu" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let .Some(lease) = hk_claim() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let m = MenuView.empty()
+        m.screen = SCREEN_FURNACE
+        m.serial = 11u32
+        show_menu(mut sl[0u64], m)
+        request_menu_close(mut sl[0u64])
+        show_menu(mut sl[0u64], m)
+        assert sl[0u64].menu_phase == .Closing && !client_menu_interactive(sl[0u64])
+        m.serial = 12u32
+        show_menu(mut sl[0u64], m)
+        assert sl[0u64].menu_phase == .WaitingForHost && client_menu_interactive(sl[0u64])
+    }
+}

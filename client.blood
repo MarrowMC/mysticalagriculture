@@ -32,9 +32,8 @@ priv fn hk_poll_client_keys(mut st: MaLiveState) needs { marrow.Input, marrow.Ui
         let _: bool = marrow.Ui.close_local_screen()
         return
     }
-    if st.client_menu.screen != SCREEN_NONE && !st.pending_srv_close && (esc_edge || e_edge) {
-        st.pending_srv_close = true
-        hk_send_c2s(mut st, .Close)
+    if client_menu_interactive(st) && (esc_edge || e_edge) {
+        request_menu_close(mut st)
         return
     }
     // Ctrl + Arrow keys: adjust held AOE augment offset when no screen is open.
@@ -80,14 +79,7 @@ pub fn on_client_tick() needs { marrow.Core, marrow.WorldRead, marrow.Input, mar
         }
     }
     hk_poll_client_keys(mut sl[0u64])
-    if sl[0u64].client_menu.screen != SCREEN_NONE && !sl[0u64].pending_srv_close {
-        if marrow.Ui.gui_screen_id() == sl[0u64].client_menu.screen.to_u32() {
-            sl[0u64].saw_host_open = true
-        } else if sl[0u64].saw_host_open {
-            sl[0u64].pending_srv_close = true
-            hk_send_c2s(mut sl[0u64], .Close)
-        }
-    }
+    observe_client_screen(mut sl[0u64])
     if sl[0u64].cfg_ui.open && !marrow.Ui.gui_screen_open() {
         sl[0u64].cfg_ui.open = false
     }
@@ -144,7 +136,7 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.Ui, marrow.Assets, marrow.Input, 
     }
 
     let sid = sl[0u64].client_menu.screen
-    if sid != SCREEN_NONE && !sl[0u64].pending_srv_close {
+    if client_menu_interactive(sl[0u64]) {
         if marrow.Ui.gui_screen_id() == sid.to_u32() {
             let (mx, my) = marrow.Input.mouse_pos()
             let m = sl[0u64].client_menu
