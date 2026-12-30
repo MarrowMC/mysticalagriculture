@@ -1,0 +1,112 @@
+namespace mysticalagriculture
+
+// SDK v3 lifecycle hook entrypoints anchored behind an 8-byte `std.Box<MaLiveState>`
+// so Windows JVM render-thread stack frames stay well under 128 KiB.
+// All UI/screen state is strictly session-only and cleared on `on_world_load`,
+// `on_player_leave`, and `on_shutdown` (zero ghost screens).
+
+/// Live mutable mod state stored on the heap behind `std.Box<MaLiveState>`.
+pub struct MaLiveState {
+    /// Whether `on_server_tick` has executed in this process (integrated server).
+    pub has_local_server: bool
+    /// A failed world load clears write access until both blobs decode successfully.
+    pub save_session: Option<SaveSession>
+    /// Whether `world` has unsaved mutations.
+    pub dirty: bool
+    /// Monotonic server tick counter.
+    pub server_tick: u64
+    /// Monotonic client tick counter.
+    pub client_tick: u64
+    /// Deterministic PRNG.
+    pub rng: prim.SplitMix64
+    /// Active 19-option configuration.
+    pub cfg: MaConfig
+    /// Precomputed item/block/crop/augment/soul catalog.
+    pub cat: MaCatalog
+    pub datapack_revision: Option<u64>
+    /// Precomputed recipe book.
+    pub rb: MaRecipeBook
+    /// Persistent world block entities and growth accelerators.
+    pub world: MaWorld
+    /// Worldgen block-state ID cache.
+    pub wg: WgStateCache
+    /// Per-player active augment ability cache.
+    pub abilities: Vec<PlayerAbilityState>
+    /// Next permitted tick per synthetic actor and watering can tier.
+    pub automation_ready: Map<u64, u64>
+    /// 3D render cache (client).
+    pub rc: MaRenderCache
+    /// Public display-only snapshots never replace the authoritative machine inventory.
+    pub display: MaDisplayClient
+    pub display_sync: MaDisplaySync
+
+    // --- Strictly session-only UI & open-container state (never saved) ---
+    /// Each viewer owns only a private cursor, inventory mirror and click guards.
+    pub menus: Vec<ServerMenu>
+    pub menu_serial: u32
+    /// Rendering never writes to server inventory or machine state.
+    pub client_menu: ClientMenu
+    pub client_pid: u32
+    transport: Transport
+    /// Config screen state.
+    pub cfg_ui: ConfigScreenUi
+    /// Deferred ticks before opening config screen (avoids `ChatScreen` close race).
+    pub pending_cfg_open: u8
+    /// Previous-frame key states for edge detection.
+    pub prev_esc: bool
+    /// Previous-frame `E` key state.
+    pub prev_e: bool
+    /// Previous-frame arrow key mask (for `Ctrl+Arrow` AOE offset).
+    pub prev_arrows: u8
+    /// Persisted retry queue for failed `WorldWrite.drop_item_ex` calls (`MAPD` v2, reads v1).
+    pub pending_drops: Vec<PendingDrop>
+    /// Bounded per-world cache of canonical `MCP1` patches for stored items, pending drops, and cursor.
+    pub meta_cache: MaMetaCache
+    /// Fallback Blood-range `meta_id`s in `meta_cache` awaiting successful host `component_merge`/`component_intern`.
+    pub unmirrored_meta: Set<u32>
+    /// None after publication. An invalidation is due immediately on the owning clock.
+    pub default_components_due: Option<u64>
+    pub creative_tab_due: Option<u64>
+    pub config_sync_pending: bool
+}
+
+/// 8-byte state anchor wrapping `std.Box<MaLiveState>`.
+pub struct MaStateAnchor {
+    /// Heap-boxed live state.
+    pub inner: std.Box<MaLiveState>
+}
+
+priv fn new_anchor() -> MaStateAnchor {
+    let cat: MaCatalog = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let st: MaLiveState = MaLiveState {
+        has_local_server: false, save_session: .Some(fresh_save_session(false)), dirty: false,
+        server_tick: 0u64, client_tick: 0u64,
+        rng: prim.SplitMix64.new(0x4D59_5354_4147_5249u64),
+        cfg: MaConfig.default(), cat, datapack_revision: .None, rb, world: MaWorld.new(),
+        wg: WgStateCache.empty(), abilities: Vec.new<PlayerAbilityState>(),
+        automation_ready: Map.new<u64, u64>(), rc: MaRenderCache.new(),
+        display: MaDisplayClient.new(), display_sync: MaDisplaySync.new(),
+        menus: Vec.new<ServerMenu>(), menu_serial: 0u32,
+        client_menu: .Closed, client_pid: 0u32,
+        transport: new_transport(), cfg_ui: ConfigScreenUi.new(),
+        pending_cfg_open: 0u8, prev_esc: false, prev_e: false, prev_arrows: 0u8,
+        pending_drops: Vec.new<PendingDrop>(),
+        meta_cache: MaMetaCache.new(),
+        unmirrored_meta: Set.new<u32>(),
+        default_components_due: .Some(0u64), creative_tab_due: .Some(0u64),
+        config_sync_pending: false,
+    }
+    MaStateAnchor { inner: std.Box.new<MaLiveState>(move st) }
+}
+
+priv fn claim_live_state() -> Option<marrow.StateLease<MaStateAnchor>> needs { marrow.Core } {
+    marrow.state_claim<MaStateAnchor>(|| new_anchor())
+}
+
+// Most event handlers publish immediately. Machine batches coalesce this signal
+// separately and queued refunds may run without the Save capability.
+priv fn mark_world_changed(mut st: MaLiveState) needs { marrow.Save } {
+    st.dirty = true
+    marrow.Save.mark_dirty()
+}

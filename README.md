@@ -17,6 +17,16 @@ An **unofficial, clean-room Marrow port** of [Mystical Agriculture](https://gith
 - **Items & Progression:** Infusion Crystal (1,000 configurable uses, dynamic saturation tint, hidden bar) and Master Infusion Crystal (infinite, self `craft_remainder`), Soul Jar (23 mob soul types, fixed-point milli-souls, dynamic fill and mob tint, plus pre-filled creative-tab variants: 20 vanilla standalone and 3 `thermal`-gated), 4 Soulium Daggers + `Soul Siphoner`, `Mystical Enlightenment` + Wither/Dragon drops, Experience Capsule (1,200 XP, auto-pickup) and Droplet, 7 Watering Cans (fill from water, auto-water toggle with glint, ticks MA and vanilla/modded plants), Fertilized Essence and Mystical Fertilizer (including instant sapling-to-tree growth and dispensers), 26 Sickles and Scythes, and `PortBus` sided item/FE energy + comparator support.
 - **Worldgen & Persistence:** Deterministic Overworld Prosperity Ore and Inferium Ore (stone and deepslate) plus Nether Soulstone clusters with embedded Soulium Ore. Versioned, checksummed `MAS1` v2 world storage and `MAPD` v2 pending-drop retry queue (embedding canonical `MCP1` item component patches while still reading v1 saves) with fail-closed decoding and fault-safe item conservation.
 
+## Add resource crops or connect a farming mod
+
+Generate a separate Marrow source mod from [two example crops](examples/garden.json) with Python 3.9+:
+
+```sh
+python3 host/crop_addon.py examples/garden.json ../garden
+```
+
+Fuse both source mods together. No edits to the built-in catalog are needed. The generator supplies seeds, crop blocks, essence, models, tags, loot and conversion recipes. Existing mods can instead supply [server JSON rules](docs/CROP_ADDONS.md) for their own registered content, including plants with a custom growth property.
+
 ## Notes on Optional External Mods & Config
 
 - **External-mod rows (`n/a`):** Patchouli guidebook, CraftTweaker scripts, and Jade/TOP/JEI plugin adapters are excluded (see [`PARITY.md`](PARITY.md)). `EssenceStaffItem` is marked `Not Yet Implemented` upstream.
@@ -27,7 +37,7 @@ An **unofficial, clean-room Marrow port** of [Mystical Agriculture](https://gith
 
 ## Working on the mod
 
-Start with [the module map](PARITY.md#where-parity-rules-live). The Blood files share one namespace. Keep registered callback names, saved bytes and packet layouts stable when moving logic.
+Start with [the module map](ARCHITECTURE.md). Gameplay lives under `src/`, native tests under `tests/native/`, and the offline generator under `host/`. The Blood files share one namespace. Keep registered callback names, saved bytes and packet layouts stable when moving logic.
 
 ## Build, Test & Verify
 
@@ -38,7 +48,7 @@ marrow fuse --compile . -o mysticalagriculture.clot --mc 26.4.1 --sdk <marrow-sd
 marrow fuzz --clot mysticalagriculture.clot --dll <marrow.dll> --seed 0x6D6172726F77 --runs 200 --steps 100 --fault-rate 0.05 --timeout-sec 300 --out-dir <fuzz-dir> --json
 ```
 
-**[26.1 standalone gameplay parity](PARITY.md#261-standalone-gameplay-parity) accepted** on the Marrow preview. Verification with Marrow [f9fd9eceb](https://github.com/MarrowMC/marrow/commit/f9fd9ecebbf1cda15d84dbb2fde575c7d401565a) on Linux ARM64: 224 native tests (including 17 historical regression cases), 103,000 fuzz steps and 1,681 live single-player checks across five scenarios, including a relaunch. Two clients on a dedicated server verified shared furnace access and cursor refunds on reconnect. See [the verification notes](PARITY.md#verification-and-open-comparisons) for scope and remaining differences.
+**[26.1 standalone gameplay parity](PARITY.md#261-standalone-gameplay-parity) accepted** on the Marrow preview. Verification with Marrow [f9fd9eceb](https://github.com/MarrowMC/marrow/commit/f9fd9ecebbf1cda15d84dbb2fde575c7d401565a) on Linux ARM64: 240 native tests (including 17 historical regression cases), 103,000 fuzz steps and 1,681 live single-player checks across five scenarios, including a relaunch. Two clients on a dedicated server verified shared furnace access and cursor refunds on reconnect. See [the verification notes](PARITY.md#verification-and-open-comparisons) for scope and remaining differences.
 
 ## License & Credits
 

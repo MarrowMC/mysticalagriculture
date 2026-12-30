@@ -1,0 +1,49 @@
+namespace mysticalagriculture
+
+// Both snapshot types use the same position and stack layout. Metadata is
+// canonical MCP1, never a process-local handle. Only displays cap it at 512 B.
+priv fn write_packet_pos(mut w: prim.ByteWriter, pos: PosKey) {
+    w.push_i32_le(pos.dim)
+    w.push_i32_le(pos.x)
+    w.push_i32_le(pos.y)
+    w.push_i32_le(pos.z)
+}
+
+priv fn read_packet_pos(mut r: prim.ByteReader) -> Option<PosKey> {
+    let .Some(dim) = r.read_i32_le() else { return .None }
+    let .Some(x) = r.read_i32_le() else { return .None }
+    let .Some(y) = r.read_i32_le() else { return .None }
+    let .Some(z) = r.read_i32_le() else { return .None }
+    .Some(pos_key(dim, x, y, z))
+}
+
+priv fn write_packet_stack(mut w: prim.ByteWriter, s: MaStack, packet: u8) needs { marrow.WorldRead } {
+    w.push_u64_le(s.item_hash)
+    w.push_u32_le(s.count)
+    let display = packet == S2C_DISPLAY
+    if meta_id_is_valid(s.meta_id) && (!display || !stack_is_empty(s)) {
+        if hk_read_host_mcp1(s.meta_id) is .Some(raw) {
+            // Leave room for the remaining slots even when the patch is large.
+            if (!display || raw.len() <= DISPLAY_STACK_META_LIMIT) && w.len() + raw.len() + 1024u64 <= SNAPSHOT_LIMIT {
+                w.push_u16_le(raw.len().to_u16())
+                w.push_bytes(raw.view_of())
+                return
+            }
+        }
+    }
+    w.push_u16_le(0u16)
+}
+
+priv fn read_packet_stack(mut r: prim.ByteReader, packet: u8) -> Option<MaStack> needs { marrow.Ui } {
+    let .Some(hash) = r.read_u64_le() else { return .None }
+    let .Some(count) = r.read_u32_le() else { return .None }
+    let .Some(size) = r.read_u16_le() else { return .None }
+    if count > 512u32 || (count == 0u32) != (hash == 0u64) { return .None }
+    if size == 0u16 { return .Some(stack_new(hash, count, 0u32)) }
+    if count == 0u32 || (packet == S2C_DISPLAY && size.to_u64() > DISPLAY_STACK_META_LIMIT) { return .None }
+    let .Some(raw) = r.take(size.to_u64()) else { return .None }
+    if !is_persistable_mcp1(raw) { return .None }
+    let meta = marrow.Ui.component_intern_client(raw)
+    if meta == META_ID_INVALID { return .None }
+    .Some(stack_new(hash, count, meta))
+}

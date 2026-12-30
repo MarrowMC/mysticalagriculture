@@ -1,0 +1,142 @@
+namespace mysticalagriculture
+
+priv fn augment_slot_stack(cat: MaCatalog, index: u8) -> MaStack {
+    if index.to_u64() >= cat.augments.len() { return stack_empty() }
+    stack_new(cat.augments[index.to_u64()].item_hash, 1u32, 0u32)
+}
+
+priv fn sync_tinkering_after_click(cat: MaCatalog, mut node: MaNode, edited: TinkerSlot) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    if edited == .Independent { return true }
+    let gear = node.slots[0u64]
+    if stack_is_empty(gear) {
+        if edited == .Gear { clear_augment_mirrors(mut node) }
+        return true
+    }
+    let augments = read_augments(cat, gear.meta_id)
+    if edited == .Gear {
+        node.slots[1u64] = augment_slot_stack(cat, augments.slot0)
+        node.slots[2u64] = augment_slot_stack(cat, augments.slot1)
+        return true
+    }
+    augments.slot0 = cat_find_augment(cat, node.slots[1u64].item_hash) ?? AUG_SLOT_EMPTY
+    augments.slot1 = cat_find_augment(cat, node.slots[2u64].item_hash) ?? AUG_SLOT_EMPTY
+    let limit = max_aoe_range(cat, augments).to_i32()
+    augments.off_h = std.num.clamp(augments.off_h.to_i32(), -limit, limit).to_i8()
+    augments.off_v = std.num.clamp(augments.off_v.to_i32(), -limit, limit).to_i8()
+    let .Some(meta) = try_write_augments(gear.meta_id, augments) else { return false }
+    node.slots[0u64] = stack_new(gear.item_hash, 1u32, meta)
+    true
+}
+
+/// The network supplies identity and intent, never inventory contents. Recheck
+/// reach and component readiness before taking the session's working copy.
+pub fn handle_menu_click(mut st: MaLiveState, pid: u32, screen: u16, click: MenuClick) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let .Some(mi) = menu_index(st.menus.view_of(), pid) else { return }
+    if st.menus[mi].screen != screen { return }
+    let .Some(ni) = menu_node(st, mi) else {
+        close_player_menu(mut st, pid)
+        return
+    }
+    let (_, creative) = hk_player_alive_creative(pid)
+    if !st.unmirrored_meta.is_empty() {
+        retry_component_mirror(mut st)
+        if node_has_unmirrored_meta(st, st.world.nodes[ni]) || meta_is_unmirrored(st, st.menus[mi].carried.meta_id) { return }
+    }
+    let menu = st.menus[mi]
+    menu_sync_inventory(mut menu, st.server_tick, false)
+    transact_click(mut st, mut menu, ni, click, creative)
+    // Even a rejected action can refresh the mirror or install rollback guards.
+    st.menus[mi] = menu
+}
+
+priv fn click_context(cat: MaCatalog, menu: ServerMenu, n: MaNode, click: MenuClick, creative: bool) -> ClickContext needs { marrow.WorldRead } {
+    let slot = click.vslot
+    let on_node = is_node_slot(n.kind, slot)
+    let player_slot = player_slot_index(slot)
+    let on_player = player_slot.is_some()
+    let swap = click.act == ACT_HOTBAR_SWAP
+    let transfer = click.act == ACT_PICKUP_ALL || click.act == ACT_PICKUP_HALF
+        || click.act == ACT_PLACE_ALL || click.act == ACT_PLACE_ONE
+    let source = if on_node {
+        if swap && click.arg <= 8u8 { menu.pinv[click.arg.to_u64()] } else { n.slots[slot.to_u64()] }
+    } else if player_slot is .Some(index) { menu.pinv[index] } else { stack_empty() }
+    let cursor = menu.carried
+    let fuel_slot = be_is_powered(n.kind) && slot == machine_fuel_slot(n.kind).to_i32()
+    // HarvesterContainer tests fuel before routing its output slots to the player.
+    let harvest = n.kind == BE_HARVESTER && on_node && slot > 0i32
+    let route_to_machine = click.act == ACT_QUICK_MOVE && ((on_player && be_is_powered(n.kind)) || harvest)
+    let cursor_limit = click.act == ACT_PICKUP_MATCHING || (transfer && (on_node || on_player))
+    let source_limit = click.act != ACT_PICKUP_MATCHING && !(on_player && swap)
+    ClickContext {
+        carried_is_fuel: transfer && fuel_slot && lookup_fuel(menu.pos.dim, cursor.item_hash, cursor.meta_id).0 > 0i32,
+        src_is_fuel: (route_to_machine || (swap && fuel_slot)) && lookup_fuel(menu.pos.dim, source.item_hash, source.meta_id).0 > 0i32,
+        carried_max: if cursor_limit { item_max_stack_live(cat, cursor.item_hash, cursor.meta_id) } else { 0u32 },
+        src_max: if source_limit { item_max_stack_live(cat, source.item_hash, source.meta_id) } else { 0u32 },
+        creative,
+    }
+}
+
+priv fn transact_click(mut st: MaLiveState, mut menu: ServerMenu, ni: u64, click: MenuClick, creative: bool) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let before = menu.pinv
+    let node = st.world.nodes[ni]
+    let cursor = menu.carried
+    let enchanting = click.vslot == VSLOT_ENCH_OUT && node.kind == BE_ENCHANTER
+    let dropped = stack_empty()
+    if enchanting {
+        if !take_enchantment(st.cat, st.rb, mut node, mut menu.pinv, mut cursor, click.act) { return }
+    } else {
+        let ctx = click_context(st.cat, menu, node, click, creative)
+        let outcome = if click.act == ACT_QUICK_MOVE && be_is_powered(node.kind)
+            && player_slot_index(click.vslot).is_some() {
+            apply_machine_quick_move(st.cat, st.rb, mut node, mut menu.pinv, click.vslot, ctx)
+        } else {
+            apply_node_click(st.cat, mut node, mut menu.pinv, mut cursor, click, ctx)
+        }
+        if !outcome.changed { return }
+        if !sync_tinkering_after_click(st.cat, mut node, outcome.edited) {
+            menu.pinv = before
+            return
+        }
+        dropped = outcome.dropped
+    }
+
+    // No world, cursor, drop or sound is published until player writes succeed.
+    if !menu_flush_inventory(mut menu, st.server_tick, before) { return }
+    menu.carried = cursor
+    st.world.nodes[ni] = node
+    if !enchanting { hk_cache_node_metas(mut st, node) }
+    if !stack_is_empty(cursor) { hk_cache_meta(mut st, cursor.meta_id) }
+    mark_world_changed(mut st)
+    if !stack_is_empty(dropped) { drop_or_queue(mut st, menu.pos, dropped) }
+    if node.kind == BE_ENCHANTER { menu_refresh_preview(st, mut menu, node) }
+    if enchanting {
+        let pos = menu.pos
+        let center = block_center(pos)
+        marrow.WorldWrite.play_sound(mc_hash("block.enchantment_table.use"), 0u64, pos.dim, center, 1.0f32, 1.0f32, 0u16)
+    }
+}
+
+// This runs on the staged node and inventory. Only transact_click commits them.
+priv fn take_enchantment(cat: MaCatalog, book: MaRecipeBook, mut node: MaNode, mut inventory: [MaStack; 36], mut cursor: MaStack, action: u8) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    if action != ACT_PICKUP_ALL && action != ACT_PICKUP_HALF && action != ACT_QUICK_MOVE { return false }
+    let .Some(plan) = plan_enchantment(cat, book, node) else { return false }
+    if action != ACT_QUICK_MOVE {
+        if !stack_is_empty(cursor) { return false }
+        cursor = plan.output
+        consume_enchantment(mut node, plan)
+        return true
+    }
+    // Each result occupies one slot. The remaining ingredients can change its level.
+    let current = plan
+    let taken = 0u64
+    while taken < inventory.len() {
+        if !stack_is_empty(insert_player_slots(mut inventory, current.output, 1u32, true)) { break }
+        consume_enchantment(mut node, current)
+        taken += 1u64
+        if stack_is_empty(node.slots[2u64]) { break }
+        let .Some(next) = plan_enchantment(cat, book, node) else { break }
+        if next.output.item_hash != plan.output.item_hash { break }
+        current = next
+    }
+    taken > 0u64
+}

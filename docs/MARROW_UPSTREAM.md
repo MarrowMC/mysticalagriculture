@@ -18,7 +18,7 @@ These issues were reproduced on Marrow 0.3.22 and 0.3.25. All three fixes landed
 
 [SDK contract](https://github.com/MarrowMC/marrow/blob/v0.3.25/packages/sdk/services_v2.blood#L9838-L9844) · [useItemOn dispatch](https://github.com/MarrowMC/marrow/blob/v0.3.25/host/src/mc264/java/com/marrow/mc264/Mc264FakePlayer.java#L588-L605) · [guard](https://github.com/MarrowMC/marrow/blob/v0.3.25/host/src/main/java/com/marrow/hostcore/HostCoreRuntime.java#L9509-L9521)
 
-[Local watering tests](../cultivation_tests.blood) inject a delivered event. They cannot prove the host delivers one.
+[Local watering tests](../tests/native/cultivation_tests.blood) inject a delivered event. They cannot prove the host delivers one.
 
 ## Recipe consumers need resolved tags, not a union
 
@@ -30,7 +30,7 @@ These issues were reproduced on Marrow 0.3.22 and 0.3.25. All three fixes landed
 2. Put a diamond and an apple in separate chest slots. Compare `execute if items block <x> <y> <z> container.0 #c:gems/diamond` and the same check on slot 1 with `Data.tag_entries(TAG_KIND_ITEM, hash("c:gems/diamond"), ...)`.
 3. Vanilla matched only apple; the typed query returned both. Disable the pack and both report only diamond. Re-enable and reload to reproduce.
 
-**Resolved retest:** The server query and altar both matched vanilla through enable, disable, re-enable and reload. Empty and unavailable replies do not fall back to the union. The local tag-file parser and per-revision override table have been removed. [Recipe regressions](../altar_recipe_tests.blood) cover input and output selection, including resolved-only members beyond the first page.
+**Resolved retest:** The server query and altar both matched vanilla through enable, disable, re-enable and reload. Empty and unavailable replies do not fall back to the union. The local tag-file parser and per-revision override table have been removed. [Recipe regressions](../tests/native/altar_recipe_tests.blood) cover input and output selection, including resolved-only members beyond the first page.
 
 ## First typed tag read: performance investigation
 

@@ -1,0 +1,80 @@
+namespace mysticalagriculture
+
+// Runtime invalidation is separate from config.blood's saved keys and wire encoding.
+pub fn invalidate_creative_tab(mut st: MaLiveState) {
+    st.creative_tab_due = .Some(0u64)
+}
+
+// Server-side config transitions invalidate both the prototypes and client snapshots.
+priv fn apply_runtime_config(mut st: MaLiveState, cfg: MaConfig) {
+    st.cfg = cfg
+    st.default_components_due = .Some(0u64)
+    invalidate_creative_tab(mut st)
+    st.config_sync_pending = true
+}
+
+// Allow the host's chat screen to finish closing before opening the config UI.
+priv fn defer_config_screen(mut st: MaLiveState) {
+    st.pending_cfg_open = 2u8
+}
+
+priv fn persist_config(mut st: MaLiveState, cfg: MaConfig) needs { marrow.Save } {
+    config_save(cfg)
+    apply_runtime_config(mut st, cfg)
+}
+
+// The world-load attempt can precede host readiness. Retry on the first
+// server tick, then at the normal one-second interval until it succeeds.
+priv fn initialize_default_components(mut st: MaLiveState) needs { marrow.WorldWrite } {
+    st.default_components_due = if apply_default_components(st.cfg) { .None } else { .Some(0u64) }
+}
+
+pub fn retry_default_components(mut st: MaLiveState) needs { marrow.WorldWrite } {
+    let .Some(due) = st.default_components_due else { return }
+    if st.server_tick < due { return }
+    st.default_components_due = if apply_default_components(st.cfg) { .None } else { .Some(st.server_tick + 20u64) }
+}
+
+priv fn apply_default_components(cfg: MaConfig) -> bool needs { marrow.WorldWrite } {
+    // Exact 26.4.1 Item.Properties.spear(mat, 1.05, 1.075, 0.5, 3.0, 10.0, 6.5, 5.1, 10.0, 4.6) patch.
+    let spear_base: str = "\"minecraft:damage_type\":\"minecraft:spear\",\"minecraft:kinetic_weapon\":{contact_cooldown_ticks:10,delay_ticks:10,dismount_conditions:{max_duration_ticks:60,min_speed:10.0f,min_relative_speed:0.0f},knockback_conditions:{max_duration_ticks:130,min_speed:5.1f,min_relative_speed:0.0f},damage_conditions:{max_duration_ticks:200,min_speed:0.0f,min_relative_speed:4.6f},forward_movement:0.38f,damage_multiplier:1.075f,sound:\"minecraft:item.spear.use\",hit_sound:\"minecraft:item.spear.hit\"},\"minecraft:piercing_weapon\":{deals_knockback:true,dismounts:false,sound:\"minecraft:item.spear.attack\",hit_sound:\"minecraft:item.spear.hit\"},\"minecraft:attack_range\":{min_reach:2.0f,max_reach:4.5f,min_creative_reach:2.0f,max_creative_reach:6.5f,hitbox_margin:0.125f,mob_factor:0.5f},\"minecraft:minimum_attack_charge\":1.0f,\"minecraft:attack_animation\":{type:\"stab\",duration:21},\"minecraft:use_effects\":{can_sprint:true,interact_vibrations:false,speed_multiplier:1.0f},\"minecraft:weapon\":{item_damage_per_attack:1,disable_blocking_for_seconds:0.0f}"
+    let spear_snbt: str = "{${spear_base}}"
+    let spear_unb_snbt: str = "{${spear_base},\"minecraft:unbreakable\":{}}"
+    let unb_snbt: str = "{\"minecraft:unbreakable\":{}}"
+    let ok: bool = true
+    let t: u8 = 1u8
+    while t <= 6u8 {
+        let p: str = tier_prefix(t)
+        let sp_patch: str = if t >= 5u8 { spear_unb_snbt } else { spear_snbt }
+        if !marrow.WorldWrite.item_set_default_components_snbt(ma_hash("${p}_spear"), sp_patch) {
+            ok = false
+        }
+        t += 1u8
+    }
+    let tools11: [str; 11] = [
+        "sword", "pickaxe", "shovel", "axe", "hoe",
+        "bow", "crossbow", "shears", "fishing_rod", "sickle", "scythe",
+    ]
+    let armor4: [str; 4] = ["helmet", "chestplate", "leggings", "boots"]
+    let ut: u8 = 5u8
+    while ut <= 6u8 {
+        let p: str = tier_prefix(ut)
+        let ti: u64 = 0u64
+        while ti < 11u64 {
+            if !marrow.WorldWrite.item_set_default_components_snbt(ma_hash("${p}_${tools11[ti]}"), unb_snbt) {
+                ok = false
+            }
+            ti += 1u64
+        }
+        let arm_patch: str = if cfg.unbreakable_supremium_armor { unb_snbt } else { "" }
+        let ai_i: u64 = 0u64
+        while ai_i < 4u64 {
+            if !marrow.WorldWrite.item_set_default_components_snbt(ma_hash("${p}_${armor4[ai_i]}"), arm_patch) {
+                ok = false
+            }
+            ai_i += 1u64
+        }
+        ut += 1u8
+    }
+    ok
+}

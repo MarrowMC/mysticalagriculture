@@ -1,0 +1,175 @@
+namespace mysticalagriculture
+
+/// Crop crafting-material kind: exact item ID.
+pub const MAT_ITEM: u8 = 0u8
+/// Crop crafting-material kind: item tag ID.
+pub const MAT_TAG: u8 = 1u8
+/// Crop crafting-material kind: full soul jar of `mat_soul_idx`.
+pub const MAT_SOUL_JAR: u8 = 2u8
+/// Crop crafting-material kind: full experience capsule (1200 XP).
+pub const MAT_XP_CAPSULE: u8 = 3u8
+
+/// A crop has one registered block, planting item and harvested essence.
+pub struct CropSpec {
+    /// Built-in path or qualified addon ID; only the built-in `inferium` gets special rules.
+    pub id: str
+    /// Fully qualified stem used for state names and advanced tooltips.
+    pub key: str
+    /// English display name (e.g. `"Iron"`).
+    pub display: str
+    /// Block ID hash of `<key>_crop`.
+    pub crop_hash: u64
+    /// Item ID hash of `<key>_seeds`.
+    pub seed_hash: u64
+    /// Item ID hash of `<key>_essence`.
+    pub essence_hash: u64
+    /// Tier ordinal (`0` elemental, `1..=5` tiers 1..5).
+    pub tier: u8
+    /// Effective numeric tier value (`1..=5`, elemental is `1`).
+    pub tier_val: u8
+    /// Whether this is a mob crop (uses `soulium_seed_base`).
+    pub is_mob: bool
+    /// Whether this crop is always enabled in standalone vanilla.
+    pub core_vanilla: bool
+    /// Material kind (`MAT_*`).
+    pub mat_kind: u8
+    /// Material item or tag hash (0 for soul jar / xp capsule).
+    pub mat_hash: u64
+    /// Soul type index (`0..23`) when `mat_kind == MAT_SOUL_JAR`, else `255`.
+    pub mat_soul_idx: u8
+    /// Primary required mod ID when mod-gated (empty if none).
+    pub req_mod_a: str
+    /// Secondary optional required mod ID (empty if none).
+    pub req_mod_b: str
+    /// Runtime enabled flag (updated on `on_world_load`).
+    pub enabled: bool
+}
+
+// Only the pinned upstream table needs mob jars, XP capsules and optional mod gates.
+priv fn mk_crop(
+    id: str, display: str, tier: u8, is_mob: bool, core_vanilla: bool,
+    mat_kind: u8, mat_hash: u64, mat_soul_idx: u8, req_a: str, req_b: str,
+) -> CropSpec {
+    let crop = resource_crop(MA_NS, id, tier, mat_kind, mat_hash)
+    crop.display = display.clone()
+    crop.is_mob = is_mob
+    crop.core_vanilla = core_vanilla
+    crop.mat_soul_idx = mat_soul_idx
+    crop.req_mod_a = req_a.clone()
+    crop.req_mod_b = req_b.clone()
+    crop.enabled = req_a.is_empty()
+    crop
+}
+
+priv fn resource_crop(owner: str, path: str, tier: u8, mat_kind: u8, mat_hash: u64) -> CropSpec {
+    CropSpec {
+        id: if owner == MA_NS { path.clone() } else { "${owner}:${path}" }
+        key: "${owner}:${path}"
+        display: path.clone()
+        crop_hash: content.id_hash(owner, "${path}_crop")
+        seed_hash: content.id_hash(owner, "${path}_seeds")
+        essence_hash: content.id_hash(owner, "${path}_essence")
+        tier, tier_val: if tier == 0u8 { 1u8 } else { tier },
+        mat_kind, mat_hash, mat_soul_idx: 255u8,
+        is_mob: false, core_vanilla: false, req_mod_a: "", req_mod_b: "", enabled: true,
+    }
+}
+
+priv struct CropIndex {
+    builtin_count: u64
+    block: Map<u64, u64>
+    seed: Map<u64, u64>
+    essence: Map<u64, u64>
+}
+
+priv fn index_crops(crops: [CropSpec]) -> CropIndex {
+    let index = CropIndex {
+        builtin_count: crops.len(), block: Map.new<u64, u64>(),
+        seed: Map.new<u64, u64>(), essence: Map.new<u64, u64>(),
+    }
+    let i = 0u64
+    while i < crops.len() {
+        index_crop(mut index, crops[i], i)
+        i += 1u64
+    }
+    index
+}
+
+priv fn index_crop(mut index: CropIndex, crop: CropSpec, i: u64) {
+    index.block.insert(crop.crop_hash, i)
+    index.seed.insert(crop.seed_hash, i)
+    index.essence.insert(crop.essence_hash, i)
+}
+
+/// Returns crop index matching `crop_hash`, or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn cat_find_crop_by_block(cat: MaCatalog, bh: u64) -> Option<u64> {
+    cat.crop_index.block.lookup(bh)
+}
+
+/// Returns crop index matching `seed_hash`, or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn cat_find_crop_by_seed(cat: MaCatalog, ih: u64) -> Option<u64> {
+    cat.crop_index.seed.lookup(ih)
+}
+
+/// Returns crop index matching `essence_hash`, or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn cat_find_crop_by_essence(cat: MaCatalog, ih: u64) -> Option<u64> {
+    cat.crop_index.essence.lookup(ih)
+}
+
+priv fn remove_extra_crops(mut cat: MaCatalog) {
+    let start = cat.crop_index.builtin_count
+    let i = start
+    while i < cat.crops.len() {
+        let _ = cat.crop_index.block.remove(cat.crops[i].crop_hash)
+        let _ = cat.crop_index.seed.remove(cat.crops[i].seed_hash)
+        let _ = cat.crop_index.essence.remove(cat.crops[i].essence_hash)
+        i += 1u64
+    }
+    cat.crops.truncate(start)
+}
+
+priv fn add_extra_crops(mut cat: MaCatalog, mut extra: Vec<CropSpec>) {
+    while !extra.is_empty() {
+        let .Ok { value: crop } = try extra.pop() else { break }
+        if cat.crop_index.block.lookup(crop.crop_hash).is_some() || cat.crop_index.seed.lookup(crop.seed_hash).is_some()
+            || cat.crop_index.essence.lookup(crop.essence_hash).is_some() { continue }
+        index_crop(mut cat.crop_index, crop, cat.crops.len())
+        cat.crops.push(move crop)
+    }
+}
+
+// A farming mod owns its drops and random ticks. Only explicitly opted-in
+// blocks use custom stage names; normal CropBlock providers need no JSON.
+priv struct PlantRule {
+    seed: u64
+    property: str
+    max_age: i32
+}
+
+// ModCrops.withRequiredMods controls item availability, not material tags.
+// Seed recipes check the live item tag at match time so a pack reload takes effect.
+priv fn crop_available(crop: CropSpec) -> bool needs { marrow.Core } {
+    crop.req_mod_a.is_empty() || mod_loaded(crop.req_mod_a) || mod_loaded(crop.req_mod_b)
+}
+
+pub fn refresh_crop_availability(mut cat: MaCatalog) needs { marrow.Core, marrow.WorldWrite } {
+    let i: u64 = 0u64
+    while i < cat.souls.len() {
+        let enabled = cat.souls[i].req_mod.is_empty() || mod_loaded(cat.souls[i].req_mod)
+        cat.souls[i].enabled = enabled
+        i += 1u64
+    }
+    i = 0u64
+    while i < cat.crop_index.builtin_count {
+        let enabled: bool = crop_available(cat.crops[i])
+        cat.crops[i].enabled = enabled
+        let _: bool = marrow.WorldWrite.item_set_runtime_props(cat.crops[i].seed_hash, marrow.ITEM_RT_ENABLED, -1i32, enabled)
+        if cat.crops[i].id != "inferium" {
+            let _: bool = marrow.WorldWrite.item_set_runtime_props(cat.crops[i].essence_hash, marrow.ITEM_RT_ENABLED, -1i32, enabled)
+        }
+        i += 1u64
+    }
+}

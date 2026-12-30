@@ -1,0 +1,40 @@
+namespace mysticalagriculture
+
+// SpeedAugment adds a local-space impulse, not a movement-speed attribute.
+// Logical actions follow remapped keys and are suppressed while menus are open.
+priv fn speed_tick(cat: MaCatalog, player: ai.EntityId) needs { marrow.WorldRead, marrow.Input, marrow.InputWrite } {
+    if ai.EntityId.is_null(player) { return }
+    let legs = stack_from_handle(marrow.WorldRead.entity_item(player, marrow.ENTITY_ARMOR_LEGS))
+    if !meta_id_is_valid(legs.meta_id) || cat_find_tinkerable(cat, legs.item_hash).is_none() { return }
+    let amp = augment_amp(cat, read_augments(cat, legs.meta_id), AUG_SPEED)
+    if amp == 0i32 { return }
+    let .Some(v) = marrow.WorldRead.player_vitals(marrow.LOCAL_PLAYER_ID) else { return }
+    let flying = (v.flags & marrow.PLAYER_FLAG_FLYING) != 0u32
+    let swimming = (v.flags & marrow.PLAYER_FLAG_SWIMMING) != 0u32
+    let water = (v.flags & marrow.PLAYER_FLAG_IN_WATER) != 0u32
+    if (v.flags & marrow.PLAYER_FLAG_DEAD) != 0u32 || v.health <= 0.0f32 { return }
+    if !flying && !swimming && !water && (v.flags & marrow.PLAYER_FLAG_ON_GROUND) == 0u32 { return }
+    let forward = marrow.Input.action_down(marrow.ACTION_FORWARD)
+    let back = marrow.Input.action_down(marrow.ACTION_BACK)
+    let left = marrow.Input.action_down(marrow.ACTION_LEFT)
+    let right = marrow.Input.action_down(marrow.ACTION_RIGHT)
+    if forward == back && left == right { return }
+    let crouching = match marrow.WorldRead.entity_pose_info(player) {
+        .Some(pose) => pose.pose_id == marrow.ENTITY_POSE_CROUCHING,
+        .None => (v.flags & marrow.PLAYER_FLAG_SNEAKING) != 0u32,
+    }
+    let speed = 0.1f32
+    if flying { speed *= 0.6f32 }
+    if crouching { speed *= 0.1f32 }
+    speed *= if (v.flags & marrow.PLAYER_FLAG_SPRINTING) != 0u32 { 1.2f32 } else { 0.6f32 }
+    if water { speed *= 0.5f32 }
+    if swimming { speed *= 0.8f32 }
+    speed *= amp.to_f32()
+    let x = if left == right { 0.0f32 } else if left { speed * 0.5f32 } else { -speed * 0.5f32 }
+    let z = if forward == back { 0.0f32 } else if forward { speed } else { -speed * 0.3f32 }
+    let (yaw, _) = marrow.Input.view_angles()
+    let radians = yaw.to_f64() * 0.017453292519943295
+    let c = std.f64.cos(radians).to_f32()
+    let s = std.f64.sin(radians).to_f32()
+    let _ = marrow.InputWrite.local_player_set_velocity(x * c - z * s, 0.0f32, z * c + x * s, marrow.LOCAL_VEL_ADD)
+}

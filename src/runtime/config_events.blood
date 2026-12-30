@@ -1,0 +1,37 @@
+namespace mysticalagriculture
+
+/// Config reload hook (`HOOK_CONFIG_RELOAD`).
+pub fn on_config_reload() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = claim_live_state() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    apply_runtime_config(mut sl[0u64], config_load())
+}
+
+/// Server command hook (`HOOK_COMMAND_EXEC`) for `/mysticalagriculture`.
+pub fn on_command_exec() needs { marrow.Core, marrow.Save, marrow.WorldWrite, marrow.Net } {
+    let ev: marrow.CommandEvent = marrow.current_command_event()
+    let .Some(lease) = claim_live_state() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let cfg: MaConfig = sl[0u64].cfg
+    let rep: MaCmdReply = eval_ma_command(mut cfg, ev.text, ev.perm_level)
+    if !rep.matched { return }
+    marrow.Core.cancel_event()
+    if rep.reload || rep.changed {
+        if rep.reload { apply_runtime_config(mut sl[0u64], config_load()) }
+        else { persist_config(mut sl[0u64], cfg) }
+        retry_default_components(mut sl[0u64])
+    }
+    if rep.open_config {
+        if ev.sender_id == 0u32 || ev.sender_id == sl[0u64].client_pid {
+            defer_config_screen(mut sl[0u64])
+        } else {
+            let pkt: [u8; 1] = [S2C_OPEN_CONFIG]
+            let _: bool = marrow.Net.send_player(ev.sender_id, sl[0u64].cat.chan_s2c, pkt)
+        }
+    }
+    if !rep.message.is_empty() && ev.sender_id != 0u32 {
+        let _: bool = marrow.WorldWrite.send_player_message(ev.sender_id, marrow.MSG_KIND_SYSTEM, rep.message)
+    }
+}

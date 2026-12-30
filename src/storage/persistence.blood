@@ -1,0 +1,182 @@
+namespace mysticalagriculture
+
+priv fn probe_save_blob(key: u64) -> i64 needs { marrow.Save } {
+    let probe: [u8; 0] = []
+    marrow.Save.load_blob(key, mut probe)
+}
+
+priv fn save_blob_may_exist(key: u64) -> bool needs { marrow.Save } {
+    let rc: i64 = probe_save_blob(key)
+    rc > 0i64 || rc <= -2i64
+}
+
+// Only -1 means absent. A short second read is a failed load, not a new world.
+priv fn read_save_blob(key: u64, minimum: i64, maximum: u64) -> Result<Option<Vec<u8>>, ()> needs { marrow.Save } {
+    let size = probe_save_blob(key)
+    if size == -1i64 { return .Ok(.None) }
+    if size < minimum || size.to_u64() > maximum { return .Err(()) }
+    let bytes = Vec.filled<u8>(size.to_u64(), 0u8)
+    if marrow.Save.load_blob(key, mut bytes.view_of_mut()) != size { return .Err(()) }
+    .Ok(.Some(move bytes))
+}
+
+priv fn load_world_blob() -> Result<Option<MaWorldSave>, ()> needs { marrow.Save } {
+    let .Ok(data) = read_save_blob(MA_SAVE_KEY_WORLD, 16i64, MAX_SAVE_BYTES) else { return .Err(()) }
+    let .Some(bytes) = data else { return .Ok(.None) }
+    let .Some(world) = world_decode_with_meta(bytes.view_of()) else { return .Err(()) }
+    .Ok(.Some(move world))
+}
+
+priv fn load_pending_drops_blob() -> Result<Option<MaPendingDropsSave>, ()> needs { marrow.Save } {
+    let .Ok(data) = read_save_blob(MA_SAVE_KEY_PENDING_DROPS, 20i64, MAX_PENDING_DROPS_BYTES) else { return .Err(()) }
+    let .Some(bytes) = data else { return .Ok(.None) }
+    let .Some(drops) = pending_drops_decode_with_meta(bytes.view_of()) else { return .Err(()) }
+    .Ok(.Some(move drops))
+}
+
+// The two blob writes can succeed independently. Only bytes written in this
+// session are safe sources for backfilling process-local component IDs.
+@derive(Copy, Eq)
+pub struct SaveSession {
+    pub world_written: bool
+    pub pending_written: bool
+    pub pending_nonempty: bool
+}
+
+priv fn fresh_save_session(pending_nonempty: bool) -> SaveSession {
+    SaveSession { world_written: false, pending_written: false, pending_nonempty }
+}
+
+priv fn reset_loaded_world(mut st: MaLiveState) {
+    st.save_session = .None
+    MaWorld.clear(mut st.world)
+    st.pending_drops.clear()
+    MaMetaCache.clear(mut st.meta_cache)
+    st.unmirrored_meta = Set.new<u32>()
+    st.dirty = false
+}
+
+@derive(Copy, Eq)
+pub enum SaveMode {
+    WorldSave
+    Shutdown
+    RefundOnly
+}
+
+// Backfill can only use blobs written during this session. Both codecs must
+// see the same snapshot if the first write replaces one of those blobs.
+priv struct SavePass {
+    mode: SaveMode
+    session: SaveSession
+    loaded: bool
+    world: Vec<MaMetaEntry>
+    pending: Vec<MaMetaEntry>
+}
+
+priv fn load_backfill(mut pass: SavePass) needs { marrow.Save } {
+    if pass.loaded || (!pass.session.world_written && !pass.session.pending_written) { return }
+    pass.loaded = true
+    if pass.session.world_written && load_world_blob() is .Ok(.Some(ws)) { pass.world = ws.metas }
+    if pass.session.pending_written && load_pending_drops_blob() is .Ok(.Some(ps)) { pass.pending = ps.metas }
+}
+
+/// Only a dirty world needs rewriting at shutdown. Closing the last menus
+/// can produce pending drops after the host has stopped answering queries.
+pub fn save_on_shutdown(mut st: MaLiveState) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let was_dirty = st.dirty
+    close_all_menus(mut st)
+    if !st.dirty { return }
+    let mode: SaveMode = if was_dirty || !save_blob_may_exist(MA_SAVE_KEY_WORLD) { .Shutdown } else { .RefundOnly }
+    save_if_dirty(mut st, mode)
+}
+
+priv fn save_world_nodes(mut st: MaLiveState, mut pass: SavePass) -> bool needs { marrow.WorldRead, marrow.Save } {
+    if pass.mode == .RefundOnly { return true }
+    let seen = Set.new<u32>()
+    let _ = world_remap_meta_ids(mut st.world, Map.new<u32, u32>(), mut seen)
+    let (metas, aliases, missing) = collect_save_metas(mut st, seen, mut pass)
+    if missing && save_blob_may_exist(MA_SAVE_KEY_WORLD) { return false }
+    if !aliases.is_empty() {
+        let again = Set.new<u32>()
+        let _ = world_remap_meta_ids(mut st.world, aliases, mut again)
+        remap_menu_cursors(mut st.menus, aliases, mut again)
+    }
+    let .Some(blob) = world_encode_v2(st.world, metas.view_of()) else { return false }
+    if !marrow.Save.save_blob(MA_SAVE_KEY_WORLD, blob.view_of()) { return false }
+    pass.session.world_written = true
+    true
+}
+
+priv fn save_queued_drops(mut st: MaLiveState, mut pass: SavePass) -> bool needs { marrow.WorldRead, marrow.Save } {
+    // Persist an empty queue once after the last delivery, or the next load
+    // would replay a drop that the player has already received.
+    if st.pending_drops.is_empty() && !pass.session.pending_nonempty { return true }
+    let seen = Set.new<u32>()
+    let _ = pending_drops_remap_meta_ids(mut st.pending_drops, Map.new<u32, u32>(), mut seen)
+    let (metas, aliases, missing) = collect_save_metas(mut st, seen, mut pass)
+    if missing && save_blob_may_exist(MA_SAVE_KEY_PENDING_DROPS) { return false }
+    if !aliases.is_empty() {
+        let _ = pending_drops_remap_meta_ids(mut st.pending_drops, aliases, mut Set.new<u32>())
+    }
+    let .Some(blob) = pending_drops_encode_v2(st.pending_drops.view_of(), metas.view_of()) else { return false }
+    if !marrow.Save.save_blob(MA_SAVE_KEY_PENDING_DROPS, blob.view_of()) { return false }
+    pass.session.pending_written = true
+    pass.session.pending_nonempty = !st.pending_drops.is_empty()
+    true
+}
+
+pub fn save_if_dirty(mut st: MaLiveState, mode: SaveMode) needs { marrow.WorldRead, marrow.Save } {
+    if !st.dirty { return }
+    let .Some(session) = st.save_session else { return }
+    let pass = SavePass { mode, session, loaded: false, world: Vec.new<MaMetaEntry>(), pending: Vec.new<MaMetaEntry>() }
+    let world_ok = save_world_nodes(mut st, mut pass)
+    let drops_ok = save_queued_drops(mut st, mut pass)
+    st.save_session = .Some(pass.session)
+    prune_meta_cache(mut st)
+    if world_ok && drops_ok { st.dirty = false }
+}
+
+/// Decode both blobs and remap their process-local component handles before
+/// permitting another save. A missing blob is empty; a corrupt blob locks writes.
+pub fn restore_world(mut st: MaLiveState) needs { marrow.WorldWrite, marrow.Save } {
+    reset_loaded_world(mut st)
+    let .Ok(p_opt) = load_pending_drops_blob() else { return }
+    let .Ok(w_opt) = load_world_blob() else { return }
+
+    let (drops, p_metas): (Vec<PendingDrop>, Vec<MaMetaEntry>) = match move p_opt {
+        .Some(ps) => (ps.drops, ps.metas),
+        .None => (Vec.new<PendingDrop>(), Vec.new<MaMetaEntry>()),
+    }
+    let (w, w_metas): (MaWorld, Vec<MaMetaEntry>) = match move w_opt {
+        .Some(ws) => (ws.world, ws.metas),
+        .None => (MaWorld.new(), Vec.new<MaMetaEntry>()),
+    }
+
+    let none: Map<u32, u32> = Map.new<u32, u32>()
+    let w_seen: Set<u32> = Set.new<u32>()
+    let p_seen: Set<u32> = Set.new<u32>()
+    let _: bool = world_remap_meta_ids(mut w, none, mut w_seen)
+    let _: bool = pending_drops_remap_meta_ids(mut drops, none, mut p_seen)
+
+    let cache: MaMetaCache = MaMetaCache.new()
+    let unmirrored: Set<u32> = Set.new<u32>()
+    let (w_remap, p_remap) = restore_saved_components(
+        mut cache, mut unmirrored, w_metas.view_of(), p_metas.view_of(), w_seen, p_seen,
+    )
+    if !w_remap.is_empty() {
+        let again: Set<u32> = Set.new<u32>()
+        let _: bool = world_remap_meta_ids(mut w, w_remap, mut again)
+    }
+    if !p_remap.is_empty() {
+        let again: Set<u32> = Set.new<u32>()
+        let _: bool = pending_drops_remap_meta_ids(mut drops, p_remap, mut again)
+    }
+
+    let session = fresh_save_session(!drops.is_empty())
+    st.pending_drops = move drops
+    st.world = move w
+    st.meta_cache = move cache
+    st.unmirrored_meta = move unmirrored
+    st.save_session = .Some(session)
+    st.dirty = false
+}

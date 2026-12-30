@@ -1,0 +1,146 @@
+namespace mysticalagriculture
+
+priv const MAX_C2S_PER_TICK: u32 = 32u32
+priv const MAX_S2C_PER_CALLBACK: u32 = 32u32
+priv const LOCAL_QUEUE_LIMIT: u64 = 64u64
+
+priv struct Transport {
+    local: Vec<LocalAction>
+    received_this_tick: u32
+    client_bytes: Vec<u8>
+    server_bytes: Vec<u8>
+}
+
+priv fn new_transport() -> Transport {
+    Transport {
+        local: Vec.new<LocalAction>(), received_this_tick: 0u32,
+        client_bytes: Vec.filled<u8>(128u64, 0u8),
+        server_bytes: Vec.filled<u8>(SNAPSHOT_LIMIT, 0u8),
+    }
+}
+
+@derive(Copy)
+pub struct LocalAction {
+    pub pid: u32
+    pub serial: u32
+    pub pkt: MaC2s
+}
+
+// Validate at execution time on both transports. An integrated client can
+// replace its menu between enqueueing a click and draining the tick queue.
+priv fn action_allowed(st: MaLiveState, pid: u32, serial: u32, action: MaC2s) -> bool {
+    !needs_menu_serial(action_tag(action)) || menu_serial_matches(st.menus.view_of(), pid, serial)
+}
+
+pub fn decode_client_action(st: MaLiveState, sender: u32, src: [u8]) -> Option<MaC2s> {
+    let .Some((serial, action)) = decode_action_envelope(src) else { return .None }
+    if !action_allowed(st, sender, serial, action) { return .None }
+    .Some(action)
+}
+
+priv fn send_client_action(mut st: MaLiveState, pkt: MaC2s) needs { marrow.Net } {
+    let serial = client_menu_serial(st.client_menu)
+    if st.has_local_server && st.client_pid != 0u32 {
+        if st.transport.local.len() < LOCAL_QUEUE_LIMIT {
+            st.transport.local.push(LocalAction { pid: st.client_pid, serial, pkt })
+        }
+        return
+    }
+    let buf: [u8; 32] = [0u8; 32]
+    let n = encode_menu_action(serial, pkt, mut buf)
+    if n > 0u64 {
+        let _: bool = marrow.Net.send_server(st.cat.chan_c2s, buf[0u64..n])
+    }
+}
+
+priv fn send_config(st: MaLiveState, pid: u32) -> bool needs { marrow.Net } {
+    let buf: [u8; 25] = [0u8; 25]
+    buf[0u64] = S2C_CONFIG
+    config_encode(st.cfg, mut buf[1u64..25u64]) && marrow.Net.send_player(pid, st.cat.chan_s2c, buf)
+}
+
+priv fn handle_client_action(mut st: MaLiveState, sender_id: u32, pkt: MaC2s) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    if sender_id == 0u32 { return }
+    match pkt {
+        .Close => { close_player_menu(mut st, sender_id) },
+        .SaveConfig { cfg } => {
+            if marrow.WorldRead.player_perm_level(sender_id) >= 2u8 {
+                persist_config(mut st, cfg)
+            }
+        },
+        .AoeOffset { dh, dv } => adjust_aoe_offset(st.cat, sender_id, dh, dv),
+        .Click { screen_id, vslot, act, arg } => {
+            handle_menu_click(mut st, sender_id, screen_id, MenuClick { vslot, act, arg })
+        },
+    }
+}
+
+/// Server-bound network hook (`HOOK_NET_C2S`).
+pub fn on_net_c2s() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Net, marrow.Save } {
+    let .Some(lease) = claim_live_state() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let ch: u64 = sl[0u64].cat.chan_c2s
+    while sl[0u64].transport.received_this_tick < MAX_C2S_PER_TICK {
+        let .Some((sender_id, plen)) = marrow.Net.recv(ch, mut sl[0u64].transport.client_bytes.view_of_mut()) else { break }
+        sl[0u64].transport.received_this_tick += 1u32
+        if sender_id == 0u32 || plen == 0u32 || plen.to_u64() > 64u64 { continue }
+        let .Some(pkt) = decode_client_action(sl[0u64], sender_id, sl[0u64].transport.client_bytes.view_of()[0u64..plen.to_u64()]) else { continue }
+        handle_client_action(mut sl[0u64], sender_id, pkt)
+    }
+}
+
+// Integrated clients already share authoritative views. Settings and UI
+// notifications still travel over this channel, so filter only snapshots.
+priv fn apply_server_packet(mut st: MaLiveState, length: u64) needs { marrow.Ui } {
+    let tag = st.transport.server_bytes[0u64]
+    if st.has_local_server && (tag == S2C_DISPLAY || tag == S2C_MENU || tag == S2C_VESSEL_COLORS) { return }
+    let packet = st.transport.server_bytes.view_of()[0u64..length]
+    if tag == S2C_DISPLAY {
+        let _ = apply_display_packet(mut st.display, packet, false)
+    } else if tag == S2C_MENU {
+        if decode_menu(packet) is .Some(viewer) { show_menu(mut st, viewer) }
+    } else if tag == S2C_VESSEL_COLORS {
+        if decode_vessel_colors(packet) is .Some(colors) { st.cat.vessel_colors = colors }
+    } else if tag == S2C_CONFIG && length == 25u64 {
+        if config_decode(packet[1u64..25u64]) is .Some(cfg) {
+            st.cfg = cfg
+            invalidate_creative_tab(mut st)
+        }
+    } else if tag == S2C_OPEN_CONFIG && length == 1u64 {
+        defer_config_screen(mut st)
+    } else if tag == S2C_XP_PICKUP && length == 1u64 {
+        let _ = marrow.Ui.play_client_sound(mc_hash("entity.experience_orb.pickup"), 0u8, 0.2f32, 1.0f32, true, marrow.Vec3d { x: 0.0, y: 0.0, z: 0.0 })
+    }
+}
+
+/// Client-bound network hook (`HOOK_NET_S2C`).
+pub fn on_net_s2c() needs { marrow.Core, marrow.Net, marrow.Ui } {
+    let .Some(lease) = claim_live_state() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let channel = sl[0u64].cat.chan_s2c
+    let received = 0u32
+    while received < MAX_S2C_PER_CALLBACK {
+        let .Some((_, length)) = marrow.Net.recv(channel, mut sl[0u64].transport.server_bytes.view_of_mut()) else { break }
+        received += 1u32
+        if length > 0u32 && length.to_u64() <= SNAPSHOT_LIMIT {
+            apply_server_packet(mut sl[0u64], length.to_u64())
+        }
+    }
+}
+
+/// Integrated clients queue actions instead of sending them through the wire.
+/// Validate the session at execution time, including when the menu was replaced.
+pub fn drain_local_actions(mut st: MaLiveState) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    if st.transport.local.is_empty() { return }
+    let pending = std.mem.replace<Vec<LocalAction>>(mut st.transport.local, Vec.new<LocalAction>())
+    let i = 0u64
+    while i < pending.len() {
+        let action = pending[i]
+        if action_allowed(st, action.pid, action.serial, action.pkt) {
+            handle_client_action(mut st, action.pid, action.pkt)
+        }
+        i += 1u64
+    }
+}

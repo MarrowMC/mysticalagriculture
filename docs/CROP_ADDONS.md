@@ -1,0 +1,70 @@
+# Crop addons
+
+Choose the integration that matches what your mod already owns:
+
+- **I have a resource, but no plant.** Generate a companion source mod below.
+- **I already register a seed, crop and essence.** Ship one [resource crop rule](#resource-crop-rule) with your mod.
+- **My plant drops its own produce.** Use the [farming adapter](#farming-adapter). No essence or seed recipe is required.
+
+## Generate a companion
+
+Python 3.9+ is needed only to generate files, not to run the game. From this repository, save a JSON file like [garden.json](../examples/garden.json):
+
+```json
+{
+  "mod": "crystalgarden",
+  "crops": {
+    "ruby": {"tier": 3, "ingredient": "#c:gems/ruby", "result": "gemworks:ruby", "yield": 2, "model": "diamond"},
+    "amber": {"tier": 2, "ingredient": "gemworks:amber"}
+  }
+}
+```
+
+```sh
+python3 host/crop_addon.py crystals.json ../crystalgarden
+```
+
+The output directory must be new. Place it alongside the Mystical Agriculture source mod and any mods supplying the resources in a clean mods directory, not inside this repository. With `MARROW_SDK` pointing to the matching SDK checkout:
+
+```sh
+marrow fuse --compile ../mods -o crops.clot --mc 26.4.1 --sdk "$MARROW_SDK" --db ../crop-fuse-db --release
+```
+
+Use matching builds on server and clients. This branch targets Marrow `^0.3.26`; see the [preview caveat](../PARITY.md#verification-and-open-comparisons). The generated mod depends on Mystical Agriculture. Include all direct item providers in the pack; the generator does not install dependencies or invent a missing result item.
+
+- `mod` and crop names use lowercase letters, digits and underscores, starting with a letter. Choose a unique mod ID, not the ID of an already installed provider.
+- `tier` is 1–5. `ingredient` is a registered item or `#namespace:tag`. A tagged ingredient requires a concrete `result`; for an exact item the result defaults to that item.
+- Eight essence around an empty center yield `yield` items (default 1, range 1–64). Respect the item's own stack limit. Change the generated vanilla recipe for other shapes.
+- `model` borrows the seed, essence and mature plant models of a built-in crop (default `diamond`). Replace the generated item and blockstate references to ship custom art. The generator does not copy textures.
+
+For a self-contained test use `examples/garden.json`, which needs only vanilla items. [The live scenario](../tests/addons/garden.json) uses a prosperity seed base, four honeycombs and four Prudentium Essence. It checks the **garden** seeds, not the built-in honey crop. Run it with `marrow mc-driver --scenario tests/addons/garden.json` and your normal driver options against the two-mod fusion.
+
+## Resource crop rule
+
+A mod registering `gemworks:ruby_crop`, `gemworks:ruby_seeds` and `gemworks:ruby_essence` can ship `data/gemworks/mysticalagriculture/crops/ruby.json`:
+
+```json
+{"tier": 3, "ingredient": "#c:gems/ruby"}
+```
+
+The filename supplies the stem and the data namespace owns all three IDs. The crop must expose `age=0` through `age=7`, accept random ticks, and use a seed block item. For an existing Blood mod, the generated `crops.blood` shows the two registration calls: `register_crop_age` once per namespace, then `register_resource_crop` per crop. Merge those calls into the existing content exporter, not a second manifest. If you already define the same age property, reuse it. Supply models, names, tags, loot and an essence conversion recipe as in the generated example. Base block loot must return a seed and, at age 7, one essence; MA adds only bonus drops on ordinary breaks.
+
+The server derives infusion, optional seed crafting, tier checks, fertilizer, scythe harvest and reprocessing from the rule. Infusion uses four material and four tier essence pedestals with a prosperity seed base. The crafting grid, when enabled, requires materials in the corners and tier essence on the edges. The Seed Reprocessor returns two matching essence per seed. Include your crop in `#mysticalagriculture:crops` for effects gated by `#minecraft:crops` and your seed/essence in the corresponding item tags.
+
+Matching is deterministic: built-ins first, then sorted addon file IDs. Avoid overlapping ingredients at the same tier; the first matching recipe wins. A different ingredient can produce the same resource via `result`. No addon can replace a built-in crop through this interface.
+
+## Farming adapter
+
+Marrow crops already exposing `WorldRead.block_plant_info` use their normal crop metadata. For a plant the host does not recognize, a farming mod can provide `data/orchard/mysticalagriculture/plants/shrub.json` for `orchard:shrub`:
+
+```json
+{"seed": "orchard:kernel", "property": "stage", "max_age": 3}
+```
+
+Use this for single-block plants with an integer growth property, ripe at `max_age` (1–1000), replanted at `0`. The seed and block must be registered. The Harvester and scythe use host loot and reserve one seed when present. Replanting and fertilizers change only the chosen property, preserving e.g. facing. Watering cans and accelerators request a random tick; your mod still owns what that tick does. Opt in only plants safe to reset this way, not multiblock plants or blocks storing inventories. No callbacks, drops or growth schedule are installed for the provider. Do not give a block both rules; resource crops take precedence.
+
+## Reload and verification
+
+These are **server** resources. `/reload` replaces behavior for existing IDs; it cannot create registry entries. Add or remove actual items and blocks only by rebuilding the pack and restarting. Removing a rule does not delete inventory items. Higher-priority files replace lower ones; malformed or missing registrations are skipped, not merged. Interrupted reads retry on a later server tick without publishing half a revision. An empty resolved material tag never matches a baked fallback.
+
+Use `python3 -B -m unittest discover -s host` for the generator. [Native integration tests](../tests/native/integration_tests.blood) exercise registry reloads, a nonstandard plant, large crop catalogs and tag matching. The Garden scenario exercises an actual generated addon; it does not certify unrelated farming mods.

@@ -1,0 +1,46 @@
+namespace mysticalagriculture
+
+/// Compact item stack representation (16 bytes, `Copy`).
+@derive(Copy, Eq)
+pub struct MaStack {
+    /// Canonical `xxh64("ns:path", 0)` item ID hash (`0` when empty).
+    pub item_hash: u64
+    /// Positive stack count (`0` when empty; up to 512 in Enchanter).
+    pub count: u32
+    /// Interned `MCP1` component patch ID (`0` when plain).
+    pub meta_id: u32
+}
+
+/// Returns `true` when `meta_id` is neither `META_ID_EMPTY` (`0`) nor `META_ID_INVALID` (`0xFFFF_FFFF`).
+@budget(max_heap_allocs: 0)
+pub fn meta_id_is_valid(meta_id: u32) -> bool {
+    meta_id != component.META_ID_EMPTY && meta_id != META_ID_INVALID
+}
+
+/// Returns an empty `MaStack`.
+@budget(max_heap_allocs: 0)
+pub fn stack_empty() -> MaStack {
+    MaStack { item_hash: 0u64, count: 0u32, meta_id: 0u32 }
+}
+
+/// Constructs a normalized `MaStack` (zeroes fields when empty).
+@budget(max_heap_allocs: 0)
+pub fn stack_new(item_hash: u64, count: u32, meta_id: u32) -> MaStack {
+    if item_hash == 0u64 || count == 0u32 {
+        return stack_empty()
+    }
+    let m: u32 = if meta_id == META_ID_INVALID { 0u32 } else { meta_id }
+    MaStack { item_hash, count, meta_id: m }
+}
+
+/// Returns `true` when `s` is empty.
+@budget(max_heap_allocs: 0)
+pub fn stack_is_empty(s: MaStack) -> bool {
+    s.item_hash == 0u64 || s.count == 0u32
+}
+
+/// Returns `true` when `a` and `b` share the same item ID and `meta_id`.
+@budget(max_heap_allocs: 0)
+pub fn stack_same(a: MaStack, b: MaStack) -> bool {
+    !stack_is_empty(a) && !stack_is_empty(b) && a.item_hash == b.item_hash && a.meta_id == b.meta_id
+}

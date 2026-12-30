@@ -1,0 +1,193 @@
+namespace mysticalagriculture
+
+/// Integer block position with dimension ID.
+@derive(Copy, Eq, Hash)
+pub struct PosKey {
+    /// Dimension ID (`0` Overworld, `-1` Nether, `1` End).
+    pub dim: i32
+    /// Block X.
+    pub x: i32
+    /// Block Y.
+    pub y: i32
+    /// Block Z.
+    pub z: i32
+}
+
+priv fn block_center(pos: PosKey) -> marrow.Vec3d {
+    marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 0.5, z: pos.z.to_f64() + 0.5 }
+}
+
+/// Constructs a `PosKey`.
+@budget(max_heap_allocs: 0)
+pub fn pos_key(dim: i32, x: i32, y: i32, z: i32) -> PosKey {
+    PosKey { dim, x, y, z }
+}
+
+/// Maximum persisted growth accelerators.
+pub const MAX_SAVE_ACCELS: u32 = 32768u32
+
+/// Unified block entity state covering all 13 `BE_*` kinds.
+@derive(Copy, Eq)
+pub struct MaNode {
+    /// Block position and dimension.
+    pub pos: PosKey
+    /// `BE_*` discriminant (`1..=13`).
+    pub kind: u8
+    /// Horizontal facing (`2` N, `3` S, `4` W, `5` E).
+    pub facing: u8
+    /// Whether an altar is activated or a powered machine is running.
+    pub active: bool
+    /// Whether `running` blockstate needs syncing to the world.
+    pub state_dirty: bool
+    /// Current operation/craft progress in ticks.
+    pub progress: i32
+    /// Stored FE energy (powered machines).
+    pub energy: i32
+    /// Remaining FE from the currently burning solid fuel item.
+    pub fuel_left: i32
+    /// Total FE value of the currently burning solid fuel item.
+    pub fuel_item_value: i32
+    /// Harvester scan cursor.
+    pub scan_index: i32
+    /// Matched altar recipe result item hash (for crosshair HUD preview; `0` if none).
+    pub preview_hash: u64
+    /// Last emitted comparator level (`255` = unsynced).
+    pub last_comp: u8
+    /// Installed machine upgrade stack (powered machines only; max 1).
+    pub upgrade: MaStack
+    /// Inline inventory slots (first `be_slot_count(kind)` are used).
+    pub slots: [MaStack; 16]
+}
+
+/// Constructs a fresh empty `MaNode`.
+@budget(max_heap_allocs: 0)
+pub fn MaNode.new(pos: PosKey, kind: u8, facing: u8) -> MaNode {
+    let f: u8 = if facing >= 2u8 && facing <= 5u8 { facing } else { 2u8 }
+    MaNode {
+        pos, kind, facing: f,
+        active: false, state_dirty: false,
+        progress: 0i32, energy: 0i32, fuel_left: 0i32, fuel_item_value: 0i32,
+        scan_index: -1i32, preview_hash: 0u64, last_comp: 255u8,
+        upgrade: stack_empty(),
+        slots: [stack_empty(); 16],
+    }
+}
+
+/// Tracked Growth Accelerator block.
+@derive(Copy, Eq)
+pub struct GrowthAccel {
+    /// Block position.
+    pub pos: PosKey
+    /// Tier `1..=6` (range = `tier * 9`).
+    pub tier: u8
+    /// Remaining ticks until next growth pulse.
+    pub cooldown: u32
+}
+
+/// Persistent world state for Mystical Agriculture.
+pub struct MaWorld {
+    /// All placed block entities.
+    pub nodes: Vec<MaNode>
+    // Derived only; iteration, save order and swap removal stay vector-based.
+    node_index: Map<PosKey, u64>
+    /// All placed growth accelerators.
+    pub accels: Vec<GrowthAccel>
+}
+
+/// Creates an empty `MaWorld`.
+pub fn MaWorld.new() -> MaWorld {
+    MaWorld { nodes: Vec.new<MaNode>(), node_index: Map.new<PosKey, u64>(), accels: Vec.new<GrowthAccel>() }
+}
+
+/// Clears all nodes and accelerators.
+pub fn MaWorld.clear(mut w: MaWorld) {
+    w.nodes.clear()
+    w.node_index.clear()
+    w.accels.clear()
+}
+
+priv fn index_loaded_nodes(mut w: MaWorld) {
+    let i = 0u64
+    while i < w.nodes.len() {
+        w.node_index.insert(w.nodes[i].pos, i)
+        i += 1u64
+    }
+}
+
+/// Finds a node index by `pos`, or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn world_find_node(w: MaWorld, pos: PosKey) -> Option<u64> {
+    if w.node_index.len() == w.nodes.len() { return w.node_index.lookup(pos) }
+    // Legacy saves with duplicate positions still use the first record.
+    let i: u64 = 0u64
+    while i < w.nodes.len() {
+        if w.nodes[i].pos == pos { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Inserts or replaces a node at `pos`, returning its index.
+pub fn world_upsert_node(mut w: MaWorld, pos: PosKey, kind: u8, facing: u8) -> u64 {
+    if world_find_node(w, pos) is .Some(i) {
+        if w.nodes[i].kind == kind {
+            if facing >= 2u8 && facing <= 5u8 { w.nodes[i].facing = facing }
+            return i
+        }
+        w.nodes[i] = MaNode.new(pos, kind, facing)
+        return i
+    }
+    let idx: u64 = w.nodes.len()
+    w.nodes.push(MaNode.new(pos, kind, facing))
+    w.node_index.insert(pos, idx)
+    idx
+}
+
+/// Removes a node at `pos` via swap-remove, returning it if present.
+pub fn world_remove_node(mut w: MaWorld, pos: PosKey) -> Option<MaNode> {
+    let .Some(i) = world_find_node(w, pos) else { return .None }
+    let removed: MaNode = w.nodes[i]
+    let last: u64 = w.nodes.len() - 1u64
+    let indexed = w.node_index.len() == w.nodes.len()
+    if indexed { let _ = w.node_index.remove(pos) }
+    else { w.node_index.clear() }
+    if i != last {
+        w.nodes[i] = w.nodes[last]
+        if indexed { w.node_index.insert(w.nodes[i].pos, i) }
+    }
+    let _ = try w.nodes.pop()
+    .Some(removed)
+}
+
+/// Inserts or updates a Growth Accelerator at `pos`.
+pub fn world_upsert_accel(mut w: MaWorld, pos: PosKey, tier: u8, cd_ticks: u32) {
+    let i: u64 = 0u64
+    while i < w.accels.len() {
+        if w.accels[i].pos == pos {
+            w.accels[i].tier = tier
+            w.accels[i].cooldown = cd_ticks
+            return
+        }
+        i += 1u64
+    }
+    if w.accels.len() < MAX_SAVE_ACCELS.to_u64() {
+        w.accels.push(GrowthAccel { pos, tier, cooldown: cd_ticks })
+    }
+}
+
+priv fn remove_accelerator_at(mut w: MaWorld, i: u64) {
+    let last = w.accels.len() - 1u64
+    if i != last { w.accels[i] = w.accels[last] }
+    let _ = try w.accels.pop()
+}
+
+pub fn world_remove_accel(mut w: MaWorld, pos: PosKey) {
+    let i = 0u64
+    while i < w.accels.len() {
+        if w.accels[i].pos == pos {
+            remove_accelerator_at(mut w, i)
+            return
+        }
+        i += 1u64
+    }
+}

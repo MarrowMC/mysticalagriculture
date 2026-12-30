@@ -1,0 +1,71 @@
+namespace mysticalagriculture
+
+priv const COMBINE_CRYSTAL: u8 = 0u8
+priv const UPGRADE_GEAR: u8 = 1u8
+priv const UPGRADE_CAN: u8 = 2u8
+
+// Every custom grid is symmetric. Only gear takes its components from the
+// first eligible item; crystals and watering cans always use the center.
+priv fn shaped_recipe(id: u64, result: u64, mode: u8, corner: IngSpec, vertical: IngSpec, horizontal: IngSpec, center: IngSpec) -> ShapedCustomRecipe {
+    ShapedCustomRecipe {
+        id_hash: id, width: 3u8, height: 3u8, mode,
+        transfer_slot: if mode == UPGRADE_GEAR { 255u8 } else { 4u8 },
+        ings: [corner, vertical, corner, horizontal, center, horizontal, corner, vertical, corner],
+        result_hash: result, result_count: 1u32,
+    }
+}
+
+priv fn push_shaped_recipes(mut recipes: Vec<ShapedCustomRecipe>, gear: [(str, u64); 16]) {
+    // Registry order is alphabetical, not progression order.
+    let tiers = [4u8, 1u8, 2u8, 5u8, 3u8]
+    let master = ing_item(ma_hash("master_infusion_crystal"))
+    let crystals = ing_tag(ma_hash("infusion_crystals"))
+    let empty = ing_empty()
+    let i = 0u64
+    while i < tiers.len() {
+        let tier = tiers[i]
+        i += 1u64
+        if tier == 1u8 { continue }
+        let name = tier_prefix(tier)
+        let previous = tier_prefix(tier - 1u8)
+        let block = ing_item(compound_ma_hash(previous, "block"))
+        let essence = ing_item(tier_essence_hash(tier - 1u8))
+        recipes.push(shaped_recipe(compound_ma_hash(name, "block_combine"), compound_ma_hash(name, "block"), COMBINE_CRYSTAL, empty, block, block, master))
+        let output = tier_essence_hash(tier)
+        recipes.push(shaped_recipe(output, output, COMBINE_CRYSTAL, empty, essence, essence, crystals))
+    }
+
+    let fertilizer = ing_item(ma_hash("mystical_fertilizer"))
+    i = 0u64
+    while i < tiers.len() {
+        let tier = tiers[i]
+        let name = tier_prefix(tier)
+        let previous = tier_prefix(tier - 1u8)
+        let gear_path = "gear/${name}"
+        let gem = ing_item(compound_ma_hash(name, "gemstone"))
+        let ingot = ing_item(compound_ma_hash(name, "ingot"))
+        let j = 0u64
+        while j < gear.len() {
+            let (slot, base) = gear[j]
+            let input = if tier == 1u8 { base } else { compound_ma_hash(previous, slot) }
+            recipes.push(shaped_recipe(compound_ma_hash(gear_path, slot), compound_ma_hash(name, slot), UPGRADE_GEAR, empty, gem, ingot, ing_item(input)))
+            j += 1u64
+        }
+        let can = if tier == 1u8 { ing_tag(ma_hash("watering_cans")) } else { ing_item(compound_ma_hash(previous, "watering_can")) }
+        recipes.push(shaped_recipe(compound_ma_hash(gear_path, "watering_can"), compound_ma_hash(name, "watering_can"), UPGRADE_CAN, fertilizer, ingot, ingot, can))
+        i += 1u64
+    }
+    let dagger = ma_hash("soulium_dagger")
+    recipes.push(shaped_recipe(dagger, dagger, UPGRADE_GEAR, empty,
+        ing_item(ma_hash("soulium_dust")), ing_item(ma_hash("soulium_ingot")), ing_item(mc_hash("golden_sword"))))
+}
+
+priv fn push_farmland_recipes(mut v: Vec<FarmlandTillSpec>) {
+    v.push(FarmlandTillSpec { id_hash: ma_hash("awakened_supremium_farmland_till"), essence_hash: ma_hash("awakened_supremium_essence"), result_hash: ma_hash("awakened_supremium_farmland") })
+    v.push(FarmlandTillSpec { id_hash: ma_hash("farmland_till"), essence_hash: 0u64, result_hash: mc_hash("farmland") })
+    v.push(FarmlandTillSpec { id_hash: ma_hash("imperium_farmland_till"), essence_hash: ma_hash("imperium_essence"), result_hash: ma_hash("imperium_farmland") })
+    v.push(FarmlandTillSpec { id_hash: ma_hash("inferium_farmland_till"), essence_hash: ma_hash("inferium_essence"), result_hash: ma_hash("inferium_farmland") })
+    v.push(FarmlandTillSpec { id_hash: ma_hash("prudentium_farmland_till"), essence_hash: ma_hash("prudentium_essence"), result_hash: ma_hash("prudentium_farmland") })
+    v.push(FarmlandTillSpec { id_hash: ma_hash("supremium_farmland_till"), essence_hash: ma_hash("supremium_essence"), result_hash: ma_hash("supremium_farmland") })
+    v.push(FarmlandTillSpec { id_hash: ma_hash("tertium_farmland_till"), essence_hash: ma_hash("tertium_essence"), result_hash: ma_hash("tertium_farmland") })
+}

@@ -1,0 +1,269 @@
+namespace mysticalagriculture
+
+priv const RUBY_FILE: str = "gemworks:mysticalagriculture/crops/ruby.json"
+
+priv fn addon_fixture(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    marrow.sim_set_registry_ids(sim, mc_hash("item"), ["gemworks:ruby_seeds", "gemworks:ruby_essence", "gemworks:ruby", "orchard:kernel"])
+    marrow.sim_set_registry_ids(sim, mc_hash("block"), ["gemworks:ruby_crop", "orchard:shrub"])
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let age = 0u32
+    while age <= 7u32 {
+        marrow.sim_register_block_state(sim, 910u32 + age, "gemworks:ruby_crop[age=${age}]", false, 0u32, 0.0f32, [])
+        age += 1u32
+    }
+    marrow.sim_set_data_revision(sim, 1u64)
+}
+
+test "an addon crop uses its own namespace from seed infusion through harvest and reprocessing" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    addon_fixture(sim)
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, RUBY_FILE, "{\"tier\":3,\"ingredient\":\"gemworks:ruby\"}")
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let seed = content.id_hash("gemworks", "ruby_seeds")
+        let essence = content.id_hash("gemworks", "ruby_essence")
+        let material = stack_new(content.id_hash("gemworks", "ruby"), 1u32, 0u32)
+        let edge = stack_new(ma_hash("tertium_essence"), 1u32, 0u32)
+        let base = stack_new(ma_hash("prosperity_seed_base"), 1u32, 0u32)
+        let ring = [edge, material, edge, material, edge, material, edge, material]
+        let .Some(i) = match_infusion(sl[0u64].cat, sl[0u64].rb, base, ring) else { assert false; return }
+        assert sl[0u64].rb.infusion[i].result_hash == seed
+        let .Some(recipe) = match_reprocessor(sl[0u64].cat, sl[0u64].rb, seed) else { assert false; return }
+        assert recipe.result_hash == essence && recipe.result_count == 2u32
+        let pos = pos_key(0i32, 5i32, 64i32, 6i32)
+        marrow.WorldWrite.set_block(0i32, 5i32, 64i32, 6i32, 910u32)
+        let rng = prim.SplitMix64.new(5u64)
+        assert apply_ma_fertilizer(sl[0u64].cat, sl[0u64].cfg, mut rng, pos, true)
+        assert marrow.WorldRead.get_block(0i32, 5i32, 64i32, 6i32) == 917u32
+        let node = MaNode.new(pos, BE_HARVESTER, 2u8)
+        node.energy = 100i32
+        scan_crop(mut sl[0u64], mut node, pos, 40i32)
+        assert node.slots[1u64] == stack_new(essence, 1u32, 0u32)
+        assert node.energy == 60i32 && marrow.WorldRead.get_block(0i32, 5i32, 64i32, 6i32) == 910u32
+    }
+}
+
+test "crop pack overrides replace recipes and all three indexes without leaking across worlds" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    addon_fixture(sim)
+    let domain = marrow.DATA_DOMAIN_SERVER
+    let clean = "{\"tier\":2,\"ingredient\":\"#c:gems/ruby\"}"
+    marrow.sim_push_data_resource(sim, domain, RUBY_FILE, clean)
+    marrow.sim_push_data_resource(sim, domain, "gemworks:mysticalagriculture/crops/absent.json", clean)
+    let seed = content.id_hash("gemworks", "ruby_seeds")
+    let gem = content.id_hash("gemworks", "ruby")
+    let material = stack_to_handle(stack_new(gem, 1u32, 0u32))
+    let edge = stack_to_handle(stack_new(ma_hash("prudentium_essence"), 1u32, 0u32))
+    let base = stack_to_handle(stack_new(ma_hash("prosperity_seed_base"), 1u32, 0u32))
+    let grid = [material, edge, material, edge, base, edge, material, edge, material]
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            assert sl[0u64].cat.crops.len() == 137u64
+            assert seed_grid_result(sl[0u64].cat, sl[0u64].rb, grid).is_none()
+            marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:gems/ruby", [gem])
+            assert seed_grid_result(sl[0u64].cat, sl[0u64].rb, grid) == .Some(seed)
+        }
+        marrow.sim_push_data_resource(sim, domain, RUBY_FILE, "{\"tier\":6,\"ingredient\":\"gemworks:ruby\"}")
+        marrow.sim_set_data_revision(sim, 2u64)
+        on_server_tick()
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            assert sl[0u64].cat.crops.len() == 136u64 && sl[0u64].rb.infusion.len() == 192u64
+            assert match_reprocessor(sl[0u64].cat, sl[0u64].rb, seed).is_none()
+            assert cat_find_crop_by_block(sl[0u64].cat, content.id_hash("gemworks", "ruby_crop")).is_none()
+            assert cat_find_crop_by_essence(sl[0u64].cat, content.id_hash("gemworks", "ruby_essence")).is_none()
+        }
+        marrow.sim_push_data_resource(sim, domain, RUBY_FILE, clean)
+        marrow.sim_set_data_revision(sim, 3u64)
+        on_server_tick()
+        on_world_load()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        assert cat_find_crop_by_seed(sl[0u64].cat, seed).is_none()
+    }
+}
+
+test "a farming mod can opt a nonstandard plant into harvesting and fertilizer without losing its facing" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    addon_fixture(sim)
+    let file = "orchard:mysticalagriculture/plants/shrub.json"
+    let rule = "{\"seed\":\"orchard:kernel\",\"property\":\"stage\",\"max_age\":3}"
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, file, rule)
+    marrow.sim_register_block_state(sim, 920u32, "orchard:shrub[facing=east,stage=0]", false, 0u32, 0.0f32, [])
+    marrow.sim_register_block_state(sim, 923u32, "orchard:shrub[facing=east,stage=3]", false, 0u32, 0.0f32, [])
+    let seed = content.id_hash("orchard", "kernel")
+    let fruit = content.id_hash("orchard", "fruit")
+    marrow.sim_set_roll_block_loot(sim, 923u32, false, [
+        marrow.LootStack { item_hash: seed, count: 2u32, meta_id: 0u32 },
+        marrow.LootStack { item_hash: fruit, count: 3u32, meta_id: 0u32 },
+    ])
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        let pos = pos_key(0i32, 6i32, 64i32, 7i32)
+        let node = MaNode.new(pos, BE_HARVESTER, 2u8)
+        node.energy = 100i32
+        marrow.WorldWrite.set_block(0i32, 6i32, 64i32, 7i32, 923u32)
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            scan_crop(mut sl[0u64], mut node, pos, 40i32)
+            assert node.slots[1u64] == stack_new(seed, 1u32, 0u32)
+            assert node.slots[2u64] == stack_new(fruit, 3u32, 0u32)
+            assert marrow.WorldRead.get_block(0i32, 6i32, 64i32, 7i32) == 920u32
+            scan_crop(mut sl[0u64], mut node, pos, 40i32)
+            assert node.energy == 50i32 && node.slots[1u64].count == 1u32
+            let rng = prim.SplitMix64.new(4u64)
+            assert apply_ma_fertilizer(sl[0u64].cat, sl[0u64].cfg, mut rng, pos, true)
+            assert marrow.WorldRead.get_block(0i32, 6i32, 64i32, 7i32) == 923u32
+        }
+        assert marrow.sim_clear_data_resource(sim, marrow.DATA_DOMAIN_SERVER, file)
+        marrow.sim_set_data_revision(sim, 2u64)
+        on_server_tick()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        scan_crop(mut sl[0u64], mut node, pos, 40i32)
+        assert node.energy == 50i32 && node.slots[1u64].count == 1u32
+    }
+}
+
+test "watering and accelerators request host growth for opted-in crops only" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    addon_fixture(sim)
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, "orchard:mysticalagriculture/plants/shrub.json",
+        "{\"seed\":\"orchard:kernel\",\"property\":\"stage\",\"max_age\":3}")
+    marrow.sim_register_block_state(sim, 930u32, "orchard:shrub[stage=0]", false, 0u32, 0.0f32, [])
+    marrow.sim_register_block_state(sim, 931u32, "orchard:decoration[stage=0]", false, 0u32, 0.0f32, [])
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        marrow.WorldWrite.set_block(0i32, 6i32, 64i32, 7i32, 930u32)
+        marrow.WorldWrite.set_block(0i32, 7i32, 64i32, 7i32, 931u32)
+        let rng = prim.SplitMix64.new(3u64)
+        do_water_area(sl[0u64].cat, sl[0u64].cfg, mut rng, pos_key(0i32, 6i32, 64i32, 7i32), 3u8, 100u8)
+        let ids = block_identities()
+        let accel = GrowthAccel { pos: pos_key(0i32, 6i32, 62i32, 7i32), tier: 1u8, cooldown: 0u32 }
+        accelerate_column(mut sl[0u64], accel, mut ids)
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        assert st.crop_query.crop_ops.len() == 2u64
+        assert st.crop_query.crop_ops[0u64].x == 6i32 && st.crop_query.crop_ops[1u64].x == 6i32
+    })
+}
+
+test "a registered block without a complete age range cannot grant a seed recipe" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_registry_ids(sim, mc_hash("item"), ["gemworks:ruby_seeds", "gemworks:ruby_essence", "gemworks:ruby"])
+    marrow.sim_set_registry_ids(sim, mc_hash("block"), ["gemworks:ruby_crop"])
+    marrow.sim_register_block_state(sim, 917u32, "gemworks:ruby_crop[age=7]", false, 0u32, 0.0f32, [])
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, RUBY_FILE, "{\"tier\":3,\"ingredient\":\"gemworks:ruby\"}")
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        assert sl[0u64].cat.crops.len() == 136u64
+        assert cat_find_crop_by_block(sl[0u64].cat, content.id_hash("gemworks", "ruby_crop")).is_none()
+    }
+}
+
+test "large addon catalogs keep seed indices 255 and 256 distinct and removable" {
+    let cat = MaCatalog.new()
+    let book = build_recipe_book(cat.crops.view_of())
+    let additions = Vec.new<CropSpec>()
+    let n = 121u64
+    while n > 0u64 {
+        n -= 1u64
+        let path = "ore_${n}"
+        additions.push(resource_crop("metals", path, 3u8, MAT_ITEM, content.id_hash("metals", path)))
+    }
+    replace_addon_crops(mut cat, mut book, mut additions)
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        let edge = stack_to_handle(stack_new(ma_hash("tertium_essence"), 1u32, 0u32))
+        let base = stack_to_handle(stack_new(ma_hash("prosperity_seed_base"), 1u32, 0u32))
+        let i = 119u64
+        while i <= 120u64 {
+            let material = stack_to_handle(stack_new(content.id_hash("metals", "ore_${i}"), 1u32, 0u32))
+            let grid = [material, edge, material, edge, base, edge, material, edge, material]
+            let seed = content.id_hash("metals", "ore_${i}_seeds")
+            assert cat_find_crop_by_seed(cat, seed) == .Some(136u64 + i)
+            assert seed_grid_result(cat, book, grid) == .Some(seed)
+            cat.crops[136u64 + i].enabled = false
+            assert seed_grid_result(cat, book, grid).is_none()
+            cat.crops[136u64 + i].enabled = true
+            i += 1u64
+        }
+    }
+    clear_addon_crops(mut cat, mut book)
+    assert cat.crops.len() == 136u64 && book.reprocessor.len() == 136u64 && book.infusion.len() == 192u64
+    assert cat_find_crop_by_seed(cat, content.id_hash("metals", "ore_120_seeds")).is_none()
+}
+
+priv layer ChangingCropPack: marrow.Data needs { marrow.Data } {
+    fn read_data_resource(_domain: u8, id: str, _index: u32, mut _out: [u8]) -> i64 {
+        assert id == RUBY_FILE
+        marrow.DATA_RES_ERR_CHANGED
+    }
+    ..
+}
+
+test "interrupted addon reload retains the old crop and retries the same revision" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    addon_fixture(sim)
+    let domain = marrow.DATA_DOMAIN_SERVER
+    marrow.sim_push_data_resource(sim, domain, RUBY_FILE, "{\"tier\":2,\"ingredient\":\"gemworks:ruby\"}")
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        marrow.sim_push_data_resource(sim, domain, RUBY_FILE, "{\"tier\":4,\"ingredient\":\"gemworks:ruby\"}")
+        marrow.sim_set_data_revision(sim, 2u64)
+        provide { ChangingCropPack } { on_server_tick() }
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            assert sl[0u64].datapack_revision == .Some(1u64)
+            assert sl[0u64].cat.crops[136u64].tier == 2u8
+        }
+        on_server_tick()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        assert sl[0u64].datapack_revision == .Some(2u64)
+        assert sl[0u64].cat.crops.len() == 137u64 && sl[0u64].cat.crops[136u64].tier == 4u8
+        assert sl[0u64].rb.infusion.len() == 193u64
+        assert sl[0u64].rb.infusion[192u64].ings[1u64].hash == ma_hash("imperium_essence")
+    }
+}

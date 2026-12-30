@@ -1,0 +1,114 @@
+namespace mysticalagriculture
+
+priv fn four_of(ingredient: IngSpec) -> [IngSpec; 4] { [ingredient; 4] }
+priv fn two_each(a: IngSpec, b: IngSpec) -> [IngSpec; 4] { [a, b, a, b] }
+
+priv fn augment_recipe(name: str, base: str, essence: IngSpec, materials: [IngSpec; 4]) -> InfusionRecipe {
+    InfusionRecipe {
+        input: ing_item(ma_hash(base)), count: 8u8,
+        ings: [materials[0u64], essence, materials[1u64], essence, materials[2u64], essence, materials[3u64], essence],
+        result_hash: compound_ma_hash(name, "augment"), result_count: 1u32,
+        transfer_components: false, crop_idx: .None,
+    }
+}
+
+priv fn dagger_recipe(name: str, souls: [u8; 4]) -> InfusionRecipe {
+    let ingot = ing_item(ma_hash("soulium_ingot"))
+    let gem = ing_item(ma_hash("soulium_gemstone"))
+    InfusionRecipe {
+        input: ing_item(ma_hash("soulium_dagger")), count: 8u8,
+        ings: [ingot, ing_soul_jar(souls[0u64]), gem, ing_soul_jar(souls[1u64]),
+               ingot, ing_soul_jar(souls[2u64]), gem, ing_soul_jar(souls[3u64])],
+        result_hash: ma_hash(name), result_count: 1u32,
+        transfer_components: true, crop_idx: .None,
+    }
+}
+
+priv fn push_static_infusions(mut recipes: Vec<InfusionRecipe>) {
+    let inferium = ing_item(ma_hash("inferium_essence"))
+    let prudentium = ing_item(ma_hash("prudentium_essence"))
+    let tertium = ing_item(ma_hash("tertium_essence"))
+    let imperium = ing_item(ma_hash("imperium_essence"))
+    let supremium = ing_item(ma_hash("supremium_essence"))
+    recipes.push(augment_recipe("absorption_i", "blank_augment", inferium, four_of(ing_item(mc_hash("golden_apple")))))
+    recipes.push(augment_recipe("absorption_ii", "absorption_i_augment", prudentium, four_of(ing_item(mc_hash("golden_apple")))))
+    recipes.push(augment_recipe("absorption_iii", "absorption_ii_augment", tertium, four_of(ing_item(mc_hash("golden_apple")))))
+    recipes.push(augment_recipe("absorption_iv", "absorption_iii_augment", imperium, four_of(ing_item(mc_hash("golden_apple")))))
+    recipes.push(augment_recipe("absorption_v", "absorption_iv_augment", supremium, four_of(ing_item(mc_hash("golden_apple")))))
+    recipes.push(augment_recipe("attack_aoe_i", "blank_augment", tertium, four_of(ing_item(mc_hash("iron_sword")))))
+    recipes.push(augment_recipe("attack_aoe_ii", "attack_aoe_i_augment", imperium, four_of(ing_item(mc_hash("iron_sword")))))
+    recipes.push(augment_recipe("attack_aoe_iii", "attack_aoe_ii_augment", supremium, four_of(ing_item(mc_hash("diamond_sword")))))
+    recipes.push(augment_recipe("blindness_resistance", "blank_augment", prudentium, two_each(ing_item(mc_hash("torch")), ing_item(mc_hash("glowstone")))))
+    recipes.push(augment_recipe("fire_resistance", "blank_augment", tertium, four_of(ing_item(mc_hash("magma_cream")))))
+    recipes.push(augment_recipe("flight", "blank_augment", supremium, four_of(ing_item(mc_hash("nether_star")))))
+    recipes.push(augment_recipe("haste_i", "blank_augment", tertium, four_of(ing_item(mc_hash("redstone")))))
+    recipes.push(augment_recipe("haste_ii", "haste_i_augment", imperium, four_of(ing_item(mc_hash("redstone")))))
+    recipes.push(augment_recipe("haste_iii", "haste_ii_augment", supremium, four_of(ing_item(mc_hash("redstone")))))
+    recipes.push(augment_recipe("health_boost_i", "blank_augment", inferium, two_each(ing_item(mc_hash("golden_apple")), ing_item(mc_hash("wither_skeleton_skull")))))
+    recipes.push(augment_recipe("health_boost_ii", "health_boost_i_augment", prudentium, two_each(ing_item(mc_hash("golden_apple")), ing_item(mc_hash("wither_skeleton_skull")))))
+    recipes.push(augment_recipe("health_boost_iii", "health_boost_ii_augment", tertium, two_each(ing_item(mc_hash("golden_apple")), ing_item(mc_hash("wither_skeleton_skull")))))
+    recipes.push(augment_recipe("health_boost_iv", "health_boost_iii_augment", imperium, two_each(ing_item(mc_hash("golden_apple")), ing_item(mc_hash("wither_skeleton_skull")))))
+    recipes.push(augment_recipe("health_boost_v", "health_boost_iv_augment", supremium, two_each(ing_item(mc_hash("golden_apple")), ing_item(mc_hash("wither_skeleton_skull")))))
+    recipes.push(augment_recipe("hunger_resistance", "blank_augment", imperium, two_each(ing_item(mc_hash("pumpkin_pie")), ing_item(mc_hash("mushroom_stew")))))
+    recipes.push(augment_recipe("jump_boost_i", "blank_augment", prudentium, four_of(ing_item(mc_hash("rabbit_foot")))))
+    recipes.push(augment_recipe("jump_boost_ii", "jump_boost_i_augment", tertium, four_of(ing_item(mc_hash("rabbit_foot")))))
+    recipes.push(augment_recipe("jump_boost_iii", "jump_boost_ii_augment", imperium, four_of(ing_item(mc_hash("rabbit_foot")))))
+    recipes.push(augment_recipe("luck_i", "blank_augment", inferium, four_of(ing_item(mc_hash("gold_ingot")))))
+    recipes.push(augment_recipe("luck_ii", "luck_i_augment", tertium, four_of(ing_item(mc_hash("gold_ingot")))))
+    recipes.push(augment_recipe("luck_iii", "luck_ii_augment", supremium, four_of(ing_item(mc_hash("gold_ingot")))))
+    recipes.push(augment_recipe("mining_aoe_i", "blank_augment", prudentium, four_of(ing_item(mc_hash("iron_pickaxe")))))
+    recipes.push(augment_recipe("mining_aoe_ii", "mining_aoe_i_augment", tertium, four_of(ing_item(mc_hash("iron_pickaxe")))))
+    recipes.push(augment_recipe("mining_aoe_iii", "mining_aoe_ii_augment", imperium, four_of(ing_item(mc_hash("diamond_pickaxe")))))
+    recipes.push(augment_recipe("mining_aoe_iv", "mining_aoe_iii_augment", supremium, four_of(ing_item(mc_hash("diamond_pickaxe")))))
+    recipes.push(augment_recipe("mining_fatigue_resistance", "blank_augment", imperium, two_each(ing_tag(content.id_hash("c", "ingots/gold")), ing_item(mc_hash("golden_pickaxe")))))
+    recipes.push(augment_recipe("nausea_resistance", "blank_augment", inferium, two_each(ing_tag(content.id_hash("c", "leathers")), ing_item(mc_hash("milk_bucket")))))
+    recipes.push(augment_recipe("night_vision", "blank_augment", prudentium, four_of(ing_item(mc_hash("golden_carrot")))))
+    recipes.push(augment_recipe("no_fall_damage", "blank_augment", tertium, two_each(ing_tag(content.id_hash("c", "gems/diamond")), ing_tag(mc_hash("wool")))))
+    recipes.push(augment_recipe("pathing_aoe_i", "blank_augment", inferium, four_of(ing_item(mc_hash("iron_shovel")))))
+    recipes.push(augment_recipe("pathing_aoe_ii", "pathing_aoe_i_augment", prudentium, four_of(ing_item(mc_hash("iron_shovel")))))
+    recipes.push(augment_recipe("pathing_aoe_iii", "pathing_aoe_ii_augment", tertium, four_of(ing_item(mc_hash("diamond_shovel")))))
+    recipes.push(augment_recipe("pathing_aoe_iv", "pathing_aoe_iii_augment", imperium, four_of(ing_item(mc_hash("diamond_shovel")))))
+    recipes.push(augment_recipe("poison_resistance", "blank_augment", imperium, four_of(ing_item(mc_hash("milk_bucket")))))
+    recipes.push(augment_recipe("slow_falling", "blank_augment", tertium, four_of(ing_item(mc_hash("phantom_membrane")))))
+    recipes.push(augment_recipe("slowness_resistance", "blank_augment", tertium, two_each(ing_item(mc_hash("rabbit_foot")), ing_item(mc_hash("sugar")))))
+    recipes.push(augment_recipe("speed_i", "blank_augment", prudentium, four_of(ing_item(mc_hash("sugar")))))
+    recipes.push(augment_recipe("speed_ii", "speed_i_augment", tertium, four_of(ing_item(mc_hash("sugar")))))
+    recipes.push(augment_recipe("speed_iii", "speed_ii_augment", imperium, four_of(ing_item(mc_hash("sugar")))))
+    recipes.push(augment_recipe("step_assist", "blank_augment", tertium, four_of(ing_tag(mc_hash("stairs")))))
+    recipes.push(augment_recipe("strength_i", "blank_augment", tertium, two_each(ing_item(mc_hash("quartz_block")), ing_item(mc_hash("iron_sword")))))
+    recipes.push(augment_recipe("strength_ii", "strength_i_augment", imperium, two_each(ing_item(mc_hash("quartz_block")), ing_item(mc_hash("iron_sword")))))
+    recipes.push(augment_recipe("strength_iii", "strength_ii_augment", supremium, two_each(ing_item(mc_hash("quartz_block")), ing_item(mc_hash("diamond_sword")))))
+    recipes.push(augment_recipe("tilling_aoe_i", "blank_augment", prudentium, four_of(ing_item(mc_hash("iron_hoe")))))
+    recipes.push(augment_recipe("tilling_aoe_ii", "tilling_aoe_i_augment", tertium, four_of(ing_item(mc_hash("iron_hoe")))))
+    recipes.push(augment_recipe("tilling_aoe_iii", "tilling_aoe_ii_augment", imperium, four_of(ing_item(mc_hash("diamond_hoe")))))
+    recipes.push(augment_recipe("tilling_aoe_iv", "tilling_aoe_iii_augment", supremium, four_of(ing_item(mc_hash("diamond_hoe")))))
+    recipes.push(augment_recipe("water_breathing", "blank_augment", prudentium, four_of(ing_item(mc_hash("pufferfish")))))
+    recipes.push(augment_recipe("weakness_resistance", "blank_augment", tertium, two_each(ing_item(mc_hash("quartz_block")), ing_item(mc_hash("iron_axe")))))
+    recipes.push(augment_recipe("wither_resistance", "blank_augment", supremium, two_each(ing_item(mc_hash("wither_skeleton_skull")), ing_item(mc_hash("nether_star")))))
+    recipes.push(dagger_recipe("hostile_soulium_dagger", [9u8, 10u8, 11u8, 12u8]))
+    recipes.push(dagger_recipe("passive_soulium_dagger", [0u8, 1u8, 2u8, 3u8]))
+}
+
+priv fn push_awakening_recipes(mut recipes: Vec<AwakeningRecipe>, gear: [(str, u64); 16]) {
+    let dust = ing_item(ma_hash("cognizant_dust"))
+    let ingot = ing_item(ma_hash("awakened_supremium_ingot"))
+    let gem = ing_item(ma_hash("awakened_supremium_gemstone"))
+    recipes.push(awakening("block", [dust; 4], 10u32, false))
+    recipes.push(awakening("upgrade", [ingot; 4], 20u32, false))
+    let i = 0u64
+    while i < gear.len() {
+        let (name, _) = gear[i]
+        recipes.push(awakening(name, [gem, ingot, gem, ingot], 40u32, true))
+        i += 1u64
+    }
+    recipes.push(awakening("watering_can", [ingot; 4], 40u32, true))
+}
+
+priv fn awakening(item: str, pedestals: [IngSpec; 4], cost: u32, transfer: bool) -> AwakeningRecipe {
+    AwakeningRecipe {
+        input: ing_item(compound_ma_hash("supremium", item)), ings: pedestals,
+        ess_hash: [ma_hash("air_essence"), ma_hash("earth_essence"), ma_hash("water_essence"), ma_hash("fire_essence")],
+        ess_count: [cost; 4], result_hash: compound_ma_hash("awakened_supremium", item), result_count: 1u32,
+        transfer_components: transfer,
+    }
+}

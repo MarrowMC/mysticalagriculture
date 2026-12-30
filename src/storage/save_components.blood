@@ -1,0 +1,94 @@
+namespace mysticalagriculture
+
+priv fn find_meta_bytes(entries: [MaMetaEntry], meta_id: u32) -> Option<Vec<u8>> {
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if entries[i].meta_id == meta_id {
+            return .Some(entries[i].bytes.clone())
+        }
+        i += 1u64
+    }
+    .None
+}
+
+@derive(Copy, Eq)
+priv enum PatchSource { Host, Cached, Unmirrored }
+
+priv struct ResolvedPatch {
+    id: u32
+    source: PatchSource
+    bytes: Vec<u8>
+}
+
+priv fn resolve_save_patch(mut st: MaLiveState, id: u32, mode: SaveMode) -> Option<ResolvedPatch> needs { marrow.WorldRead } {
+    if st.unmirrored_meta.contains(id) {
+        let .Some(bytes) = MaMetaCache.clone_bytes(st.meta_cache, id) else { return .None }
+        return .Some(ResolvedPatch { id, source: .Unmirrored, bytes: move bytes })
+    }
+    // On shutdown the host query handler may be gone or redact loot seeds.
+    if mode != .WorldSave && MaMetaCache.clone_bytes(st.meta_cache, id) is .Some(cached) {
+        return .Some(ResolvedPatch { id, source: .Cached, bytes: move cached })
+    }
+    if hk_read_host_mcp1(id) is .Some(raw) {
+        let _ = MaMetaCache.put(mut st.meta_cache, id, raw.view_of())
+        return .Some(ResolvedPatch { id, source: .Host, bytes: move raw })
+    }
+    if mode == .WorldSave && MaMetaCache.clone_bytes(st.meta_cache, id) is .Some(cached) {
+        return .Some(ResolvedPatch { id, source: .Cached, bytes: move cached })
+    }
+    .None
+}
+
+// The live host wins over cached data, then unmirrored fallback IDs. Keep
+// the sorted input order within each source and append backfills last.
+priv fn collect_save_metas(mut st: MaLiveState, seen: Set<u32>, mut pass: SavePass) -> (Vec<MaMetaEntry>, Map<u32, u32>, bool) needs { marrow.WorldRead, marrow.Save } {
+    let aliases = Map.new<u32, u32>()
+    if seen.is_empty() { return (Vec.new<MaMetaEntry>(), move aliases, false) }
+    let ids = seen.items_view().to_vec()
+    ids.sort()
+    let resolved = Vec.with_capacity<ResolvedPatch>(ids.len())
+    let missing = Vec.new<u32>()
+    let i = 0u64
+    while i < ids.len() {
+        let id = ids[i]
+        i += 1u64
+        if !meta_id_is_valid(id) { continue }
+        if resolve_save_patch(mut st, id, pass.mode) is .Some(entry) {
+            resolved.push(move entry)
+        } else { missing.push(id) }
+    }
+    let incomplete = false
+    if !missing.is_empty() {
+        load_backfill(mut pass)
+        i = 0u64
+        while i < missing.len() {
+            let id = missing[i]
+            let bytes: Option<Vec<u8>> = match find_meta_bytes(pass.world.view_of(), id) {
+                .Some(data) => .Some(move data),
+                .None => find_meta_bytes(pass.pending.view_of(), id),
+            }
+            if bytes is .Some(raw) {
+                let _ = MaMetaCache.put(mut st.meta_cache, id, raw.view_of())
+                resolved.push(ResolvedPatch { id, source: .Cached, bytes: move raw })
+            } else { incomplete = true }
+            i += 1u64
+        }
+    }
+    let table = patch_table(resolved.len())
+    let order = [PatchSource.Host, PatchSource.Cached, PatchSource.Unmirrored]
+    let rank = 0u64
+    while rank < order.len() {
+        i = 0u64
+        while i < resolved.len() {
+            let entry: view ResolvedPatch = resolved[i]
+            if entry.source == order[rank] {
+                let index = intern_patch(mut table, entry.id, entry.bytes.view_of())
+                let canonical = table.entries[index].meta_id
+                if canonical != entry.id { aliases.insert(entry.id, canonical) }
+            }
+            i += 1u64
+        }
+        rank += 1u64
+    }
+    (move table.entries, move aliases, incomplete)
+}

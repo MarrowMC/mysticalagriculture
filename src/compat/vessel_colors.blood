@@ -1,0 +1,64 @@
+namespace mysticalagriculture
+
+priv fn read_vessel_color(root: std.json.Cursor, key: str, fallback: u32) -> u32 {
+    let text: str = try { root.field(key)?.as_str()? } catch { std.json.Bad { .. } => return fallback }
+    let bytes: [u8] = text
+    let start = if text.starts_with("#") { 1u64 } else { 0u64 }
+    if bytes.len() != start + 6u64 { return fallback }
+    prim.parse_hex_u32(bytes[start..bytes.len()]) ?? fallback
+}
+
+// Java reads the highest-priority file per namespace, not every layer.
+// Replacing the mod's own file removes its defaults; missing entries are white.
+priv fn apply_vessel_colors(mut colors: [u32; 4], id: str, raw: [u8]) {
+    if !pack_object(raw) { return }
+    let root = std.json.Cursor.new(raw)
+    if id.starts_with("mysticalagriculture:") { colors = [0xFFFFFFu32; 4] }
+    colors[0u64] = read_vessel_color(root, "mysticalagriculture:air_essence", colors[0u64])
+    colors[1u64] = read_vessel_color(root, "mysticalagriculture:earth_essence", colors[1u64])
+    colors[2u64] = read_vessel_color(root, "mysticalagriculture:water_essence", colors[2u64])
+    colors[3u64] = read_vessel_color(root, "mysticalagriculture:fire_essence", colors[3u64])
+}
+
+priv fn load_vessel_colors() -> Option<[u32; 4]> needs { marrow.Data } {
+    let colors = DEFAULT_VESSEL_COLORS
+    let .Some(files) = pack_entries(MA_NS, "essence_vessel_colors.json") else { return .None }
+    let i = 0u64
+    while i < files.len() {
+        let file: view PackEntry = files[i]
+        i += 1u64
+        if file.path != "essence_vessel_colors" { continue }
+        let .Some(raw) = server_resource(file.id, file.layer_index) else { return .None }
+        apply_vessel_colors(mut colors, file.id, raw.view_of())
+    }
+    .Some(colors)
+}
+
+// Additive packet: keep display and config layouts readable by older clients.
+priv fn send_vessel_colors(st: MaLiveState, pid: u32) needs { marrow.Net } {
+    let packet = [0u8; 13]
+    packet[0u64] = S2C_VESSEL_COLORS
+    let i = 0u64
+    while i < st.cat.vessel_colors.len() {
+        let rgb = st.cat.vessel_colors[i]
+        let offset = 1u64 + i * 3u64
+        packet[offset] = (rgb >> 16u32).to_u8()
+        packet[offset + 1u64] = ((rgb >> 8u32) & 255u32).to_u8()
+        packet[offset + 2u64] = (rgb & 255u32).to_u8()
+        i += 1u64
+    }
+    let _ = marrow.Net.send_player(pid, st.cat.chan_s2c, packet)
+}
+
+priv fn decode_vessel_colors(packet: [u8]) -> Option<[u32; 4]> {
+    if packet.len() != 13u64 { return .None }
+    let colors = [0u32; 4]
+    let i = 0u64
+    while i < colors.len() {
+        let offset = 1u64 + i * 3u64
+        colors[i] = (packet[offset].to_u32() << 16u32)
+            | (packet[offset + 1u64].to_u32() << 8u32) | packet[offset + 2u64].to_u32()
+        i += 1u64
+    }
+    .Some(colors)
+}

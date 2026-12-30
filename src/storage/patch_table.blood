@@ -1,0 +1,33 @@
+namespace mysticalagriculture
+
+// Both save and restore deduplicate by canonical bytes. The hash is only a
+// lookup hint: two distinct component patches can occupy the same bucket.
+priv struct PatchTable {
+    entries: Vec<MaMetaEntry>
+    hashes: Vec<u64>
+    first: Map<u64, u64>
+}
+
+priv fn patch_table(capacity: u64) -> PatchTable {
+    PatchTable {
+        entries: Vec.with_capacity<MaMetaEntry>(capacity),
+        hashes: Vec.with_capacity<u64>(capacity), first: Map.new<u64, u64>(),
+    }
+}
+
+priv fn intern_patch(mut table: PatchTable, id: u32, bytes: [u8]) -> u64 {
+    let hash = std.hash.xxh64(bytes, 0u64)
+    let next = table.entries.len()
+    if table.first.lookup(hash) is .Some(first) {
+        let i = first
+        while i < next {
+            if table.hashes[i] == hash && std.bytes.eq(table.entries[i].bytes.view_of(), bytes) { return i }
+            i += 1u64
+        }
+    } else {
+        table.first.insert(hash, next)
+    }
+    table.entries.push(MaMetaEntry { meta_id: id, bytes: clone_bytes_vec(bytes) })
+    table.hashes.push(hash)
+    next
+}

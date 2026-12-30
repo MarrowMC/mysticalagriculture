@@ -1,0 +1,54 @@
+namespace mysticalagriculture
+
+// Upstream floors seconds * [0.9, 1.1) BEFORE converting to ticks. Sampling
+// tenths has the same distribution for integral seconds. Zero runs next tick.
+pub fn accelerator_delay(seconds: u32, mut rng: prim.SplitMix64) -> u32 {
+    let tenths: u64 = seconds.to_u64() * 9u64 + rng_u32(mut rng, seconds * 2u32).to_u64()
+    // MAS1 stores ticks as a u32. Never wrap a long configured delay to a short one.
+    let ticks: u64 = tenths / 10u64 * 20u64
+    std.num.clamp(ticks, 1u64, 4294967295u64).to_u32()
+}
+
+priv fn accelerate_column(mut st: MaLiveState, a: GrowthAccel, mut ids: BlockIdentities) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let dy: i32 = 2i32
+    while dy <= a.tier.to_i32() * 9i32 + 2i32 {
+        let pos: PosKey = pos_key(a.pos.dim, a.pos.x, a.pos.y + dy, a.pos.z)
+        let sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z)
+        if sid != 0u32 {
+            let hash = scan_block_hash(mut ids, sid)
+            if pulse_plant(st.cat, st.cfg, mut st.rng, pos, sid, hash, false) { return }
+        }
+        dy += 1i32
+    }
+}
+
+pub fn tick_accelerators(mut st: MaLiveState) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let ids = block_identities()
+    let loaded: Option<(i32, i32, i32)> = .None
+    let repaired = false
+    let i = 0u64
+    while i < st.world.accels.len() {
+        let a: GrowthAccel = st.world.accels[i]
+        if a.cooldown > 1u32 {
+            st.world.accels[i].cooldown = a.cooldown - 1u32
+        } else if loaded_column(mut loaded, a.pos) {
+            // A command or explosion can replace a block without a player break.
+            // Validate only when due. Revisit the swapped-in entry after removal.
+            let sid = marrow.WorldRead.get_block(a.pos.dim, a.pos.x, a.pos.y, a.pos.z)
+            let tier = cat_accelerator_tier(st.cat, scan_block_hash(mut ids, sid))
+            if tier != a.tier {
+                if tier == 0u8 { remove_accelerator_at(mut st.world, i) }
+                else { st.world.accels[i].tier = tier }
+                if !repaired {
+                    mark_world_changed(mut st)
+                    repaired = true
+                }
+                continue
+            }
+            accelerate_column(mut st, a, mut ids)
+            let delay: u32 = accelerator_delay(st.cfg.growth_accelerator_cooldown, mut st.rng)
+            st.world.accels[i].cooldown = delay
+        }
+        i += 1u64
+    }
+}
