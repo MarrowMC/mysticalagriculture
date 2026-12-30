@@ -1,0 +1,170 @@
+namespace mysticalagriculture
+
+priv const OUTPUT_FILE: str = "kitchen:mysticalagriculture/outputs/metals.json"
+priv const PREFER_TIN: str = "{\"version\":1,\"prefer\":{\"c:ingots/tin\":\"alloys:tin_ingot\"}}"
+
+test "two tin providers share a seed recipe while only the essence output follows pack policy" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let foundry = content.id_hash("foundry", "tin_ingot")
+    let alloys = content.id_hash("alloys", "tin_ingot")
+    let tin = ma_hash("tin_essence")
+    let tag = "c:ingots/tin"
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, tag, [foundry, alloys])
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        let .Some(first) = first_tag_item(prim.id_hash_full(tag)) else { assert false; return }
+        assert convert_ring(sim, tin, 0u64) == stack_new(first, 4u32, 0u32)
+        let prefer = if first == foundry { PREFER_TIN } else { "{\"version\":1,\"prefer\":{\"c:ingots/tin\":\"foundry:tin_ingot\"}}" }
+        let other = if first == foundry { alloys } else { foundry }
+        marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, OUTPUT_FILE, prefer)
+        marrow.sim_set_data_revision(sim, 2u64)
+        on_server_tick()
+        assert convert_ring(sim, tin, 0u64) == stack_new(other, 4u32, 0u32)
+        assert first_tag_item(prim.id_hash_full(tag)) == .Some(first)
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            let a = stack_to_handle(stack_new(foundry, 1u32, 0u32))
+            let b = stack_to_handle(stack_new(alloys, 1u32, 0u32))
+            let e = stack_to_handle(stack_new(ma_hash("tertium_essence"), 1u32, 0u32))
+            let base = stack_to_handle(stack_new(ma_hash("prosperity_seed_base"), 1u32, 0u32))
+            assert seed_grid_result(sl[0u64].cat, sl[0u64].rb, [a, e, b, e, base, e, b, e, a]) == .Some(ma_hash("tin_seeds"))
+        }
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, tag, [first])
+        assert convert_ring(sim, tin, 0u64) == stack_new(first, 4u32, 0u32)
+        marrow.sim_set_data_revision(sim, 3u64)
+        on_server_tick()
+        assert convert_ring(sim, tin, 0u64) == stack_new(first, 4u32, 0u32)
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, tag, [])
+        assert stack_is_empty(convert_ring(sim, tin, 0u64))
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, tag, [foundry, alloys])
+        marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, OUTPUT_FILE, "{\"version\":2,\"prefer\":{}}")
+        marrow.sim_set_data_revision(sim, 4u64)
+        on_server_tick()
+        assert convert_ring(sim, tin, 0u64) == stack_new(first, 4u32, 0u32)
+    }
+}
+
+test "invalid output files never publish a partial map or ambiguous duplicate" {
+    let bad = [
+        "{}",
+        "[]",
+        "{\"version\":1,\"prefer\":[]}",
+        "{\"version\":2,\"prefer\":{}}",
+        "{\"version\":1,\"prefer\":{},\"other\":1}",
+        "{\"version\":1,\"version\":1,\"prefer\":{}}",
+        "{\"version\":1,\"prefer\":{},\"prefer\":{}}",
+        "{\"version\":1,\"prefer\":{\"c:ingots/tin\":\"alloys:tin_ingot\",\"c:ingots/tin\":\"b:tin\"}}",
+        "{\"version\":1,\"prefer\":{\"c:ingots/tin\":\"alloys:tin_ingot\",\"bad\":\"minecraft:iron_ingot\"}}",
+        "{\"version\":1,\"prefer\":{\"c:ingots/tin\":\"minecraft:air\"}}",
+        "{\"version\":1,\"prefer\":{\"#c:ingots/tin\":\"b:tin\"}}",
+        "{\"version\":1,\"prefer\":{\"c:ingots/tin\":\"#c:ingots/tin\"}}",
+        "{\"version\":1,\"prefer\":{\"c:ingots/tin\":3}}",
+        "{\"version\":1,\"prefer\":{}}[]",
+    ]
+    let i = 0u64
+    while i < bad.len() {
+        let raw: [u8] = bad[i]
+        assert read_output_rules(raw).is_none()
+        i += 1u64
+    }
+}
+
+test "highest resource layer wins before sorted file precedence and missing providers fall back" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let domain = marrow.DATA_DOMAIN_SERVER
+    let foundry = content.id_hash("foundry", "tin_ingot")
+    let alloys = content.id_hash("alloys", "tin_ingot")
+    let tag = content.id_hash("c", "ingots/tin")
+    let fallback = "{\"prefer\":{\"c:ingots/tin\":\"foundry:tin_ingot\"},\"version\":1}"
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/tin", [foundry, alloys])
+    marrow.sim_push_data_resource(sim, domain, "zinc:mysticalagriculture/outputs/other.json", fallback)
+    marrow.sim_push_data_resource(sim, domain, OUTPUT_FILE, fallback)
+    marrow.sim_push_data_resource(sim, domain, OUTPUT_FILE, PREFER_TIN)
+    provide { marrow.SimHost(sim) } {
+        let rows = conversion_table()
+        let report = PackReport { warnings: Vec.new<str>(), total: 0u64 }
+        let .Some(rules) = load_output_rules(rows.view_of(), mut report) else { assert false; return }
+        assert rules.lookup(tag) == .Some(alloys)
+        assert report.total == 1u64 && report.warnings[0u64].starts_with("zinc:")
+        marrow.sim_set_resolved_tags_available(sim, false)
+        assert load_output_rules(rows.view_of(), mut report).is_none()
+        marrow.sim_set_resolved_tags_available(sim, true)
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/tin", [foundry])
+        let .Some(missing) = load_output_rules(rows.view_of(), mut report) else { assert false; return }
+        assert missing.lookup(tag).is_none()
+        assert report.total == 3u64
+        marrow.sim_push_data_resource(sim, domain, OUTPUT_FILE, "{}")
+        let .Some(after) = load_output_rules(rows.view_of(), mut report) else { assert false; return }
+        assert after.lookup(tag) == .Some(foundry)
+        assert report.total == 4u64
+    }
+}
+
+test "pack diagnostics identify recipes shadowed by built-ins without changing the winner" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    addon_fixture(sim)
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, RUBY_FILE, "{\"tier\":4,\"ingredient\":\"#c:gems/ruby\"}")
+    provide { marrow.SimHost(sim) } {
+        let cat = MaCatalog.new()
+        let report = PackReport { warnings: Vec.new<str>(), total: 0u64 }
+        let .Some(extra) = load_farming_pack(mut report) else { assert false; return }
+        let book = build_recipe_book(cat.crops.view_of())
+        replace_addon_crops(mut cat, mut book, mut extra.crops)
+        report_seed_conflicts(cat, mut report)
+        assert report.total == 1u64
+        assert report.warnings[0u64].starts_with("gemworks:ruby")
+        assert cat.crops.len() == 137u64
+    }
+}
+
+test "a failed transfer cannot pay a stale output, even beyond the first page" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let members = [0u64; 80]
+    let i = 0u64
+    while i < members.len() {
+        members[i] = i + 1u64
+        i += 1u64
+    }
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/tin", members)
+    let row = EssenceConversion {
+        pattern: "E", width: 1u8, essence: ma_hash("tin_essence"), extra: ing_empty(),
+        result: ing_tag(content.id_hash("c", "ingots/tin")), count: 1u32, preferred: 80u64,
+    }
+    provide { marrow.SimHost(sim) } {
+        assert conversion_output(row) == 80u64
+        provide { BrokenTagTransfer } { assert conversion_output(row) == 0u64 }
+        row.preferred = 81u64
+        assert conversion_output(row) == 1u64
+        row.result = ing_item(mc_hash("iron_ingot"))
+        assert conversion_output(row) == mc_hash("iron_ingot")
+    }
+}
+
+test "conversion filtering keeps mirrored and blank-leading patterns and rejects zero amounts" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let book = build_recipe_book(cat.crops.view_of())
+    let essence = ma_hash("tin_essence")
+    let result = mc_hash("iron_ingot")
+    let item = stack_to_handle(stack_new(essence, 1u32, 0u32))
+    let slots = Vec.filled<marrow.StackHandle>(3u64, item)
+    slots[0u64] = marrow.stack_handle_empty()
+    let grid = marrow.CraftInput { recipe_hash: ma_hash("essence_conversion"), width: 3u8, height: 1u8, slots }
+    add_conversion(mut book.conversions, "EE ", 3u8, essence, ing_empty(), ing_item(result), 2u32)
+    provide { marrow.SimHost(sim) } {
+        assert conversion_result(cat, book, grid) == .Some(stack_new(result, 2u32, 0u32))
+        add_conversion(mut book.conversions, " EE", 3u8, essence, ing_empty(), ing_item(result), 4u32)
+        assert conversion_result(cat, book, grid) == .Some(stack_new(result, 4u32, 0u32))
+        grid.slots[2u64].amount = 0i64
+        assert conversion_result(cat, book, grid).is_none()
+    }
+}

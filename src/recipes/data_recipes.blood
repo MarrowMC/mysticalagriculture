@@ -198,6 +198,8 @@ pub struct EssenceConversion {
     pub extra: IngSpec
     pub result: IngSpec
     pub count: u32
+    /// A pack may prefer a member of an output tag, never change the tag itself.
+    pub preferred: u64
 }
 
 /// Complete compiled recipe book stored on the heap inside `MaLiveState`.
