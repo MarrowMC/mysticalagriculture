@@ -18,8 +18,7 @@ pub const ALTAR_GHOST_TINT_RGBA: u32 = 0xFFFFFF80u32
 /// Canonical `SECT_ASSET_VFS` path for the bundled Essence Vessel fill sprite (`16x16` grayscale RGBA8 PNG).
 pub const ESSENCE_VESSEL_CONTENTS_PATH: str = "assets/mysticalagriculture/textures/block/essence_vessel_contents.png"
 
-/// Initial single-shot `Assets.read_asset` buffer size (fits the bundled 408-byte PNG in one call).
-priv const VESSEL_PNG_INIT_BYTES: u64 = 4096u64
+
 /// Maximum compressed PNG byte size accepted for `essence_vessel_contents.png` (1 MiB).
 priv const VESSEL_PNG_MAX_BYTES: u64 = 1_048_576u64
 /// Maximum PNG width or height in texels accepted for `essence_vessel_contents.png`.
@@ -143,17 +142,18 @@ priv fn push_floating_item(
 
 priv fn load_vessel_contents_png() -> Option<image.RgbaImage> needs { marrow.Assets } {
     let h: u64 = std.hash.xxh64(ESSENCE_VESSEL_CONTENTS_PATH, 0u64)
-    let buf: Vec<u8> = Vec.filled<u8>(VESSEL_PNG_INIT_BYTES, 0u8)
-    let total: i64 = marrow.Assets.read_asset(h, mut buf.view_of_mut())
-    if total <= 0i64 { return .None }
-    let need: u64 = total.to_u64()
-    if need > VESSEL_PNG_MAX_BYTES { return .None }
-    if need > buf.len() {
-        buf = Vec.filled<u8>(need, 0u8)
-        let total2: i64 = marrow.Assets.read_asset(h, mut buf.view_of_mut())
-        if total2 <= 0i64 || total2.to_u64() != need { return .None }
-    }
-    let raw: [u8] = buf.view_of()[0u64..need]
+    // The bundled PNG fits on the stack. Allocate only for larger pack overrides.
+    let buf: [u8; 512] = [0u8; 512]
+    let total = marrow.Assets.read_asset(h, mut buf)
+    if total <= 0i64 || total > VESSEL_PNG_MAX_BYTES.to_i64() { return .None }
+    let need = total.to_u64()
+    if need <= buf.len() { return decode_vessel_png(buf[0u64..need]) }
+    let large = Vec.filled<u8>(need, 0u8)
+    if marrow.Assets.read_asset(h, mut large.view_of_mut()) != total { return .None }
+    decode_vessel_png(large.view_of())
+}
+
+priv fn decode_vessel_png(raw: [u8]) -> Option<image.RgbaImage> {
     // Reject zero or oversized IHDR dimensions before inflating IDAT.
     let .Some(ihdr_w) = prim.read_u32_be(raw, 16u64) else { return .None }
     let .Some(ihdr_h) = prim.read_u32_be(raw, 20u64) else { return .None }
@@ -219,29 +219,35 @@ priv fn ensure_vessel_mesh(mut rc: MaRenderCache) -> u32 needs { marrow.Gpu, mar
     // Bottom (-Y)
     let _ = caps.emit_quad([-0.5f32, 0.0f32, 0.5f32], [-0.5f32, 0.0f32, -0.5f32], [0.5f32, 0.0f32, -0.5f32], [0.5f32, 0.0f32, 0.5f32], [0.0f32, -1.0f32, 0.0f32], uv, 0u8, 0u8)
 
-    let sides_x: mesh.Vertex32Builder = mesh.Vertex32Builder.with_capacity(8u64, 12u64)
+    let m_caps = upload_vessel_part("mysticalagriculture:vessel_fill_caps", caps, tid)
+    if m_caps == 0u32 {
+        let _ = marrow.Gpu.tex_destroy(tid)
+        return 0u32
+    }
+    let sides_x = move caps
+    sides_x.clear()
     // West (-X): mesh U = Y, mesh V = Z
     let _ = sides_x.emit_quad([-0.5f32, 0.0f32, -0.5f32], [-0.5f32, 0.0f32, 0.5f32], [-0.5f32, 1.0f32, 0.5f32], [-0.5f32, 1.0f32, -0.5f32], [-1.0f32, 0.0f32, 0.0f32], uv, 0u8, 0u8)
     // East (+X): mesh U = Y, mesh V = 1 - Z (mirrored horizontal walk)
     let _ = sides_x.emit_quad([0.5f32, 0.0f32, 0.5f32], [0.5f32, 0.0f32, -0.5f32], [0.5f32, 1.0f32, -0.5f32], [0.5f32, 1.0f32, 0.5f32], [1.0f32, 0.0f32, 0.0f32], uv, 0u8, 0u8)
 
-    let sides_z: mesh.Vertex32Builder = mesh.Vertex32Builder.with_capacity(8u64, 12u64)
+    let m_sides_x = upload_vessel_part("mysticalagriculture:vessel_fill_sides_x", sides_x, tid)
+    if m_sides_x == 0u32 {
+        let _ = marrow.Gpu.mesh_unregister(m_caps)
+        let _ = marrow.Gpu.tex_destroy(tid)
+        return 0u32
+    }
+    let sides_z = move sides_x
+    sides_z.clear()
     // South (+Z): mesh U = 1 - X, mesh V = Y
     let _ = sides_z.emit_quad([0.5f32, 0.0f32, 0.5f32], [0.5f32, 1.0f32, 0.5f32], [-0.5f32, 1.0f32, 0.5f32], [-0.5f32, 0.0f32, 0.5f32], [0.0f32, 0.0f32, 1.0f32], uv, 0u8, 0u8)
     // North (-Z): mesh U = X, mesh V = Y
     let _ = sides_z.emit_quad([-0.5f32, 0.0f32, -0.5f32], [-0.5f32, 1.0f32, -0.5f32], [0.5f32, 1.0f32, -0.5f32], [0.5f32, 0.0f32, -0.5f32], [0.0f32, 0.0f32, -1.0f32], uv, 0u8, 0u8)
 
-    let m_caps: u32 = upload_vessel_part("mysticalagriculture:vessel_fill_caps", caps, tid)
-    let m_sides_x: u32 = if m_caps != 0u32 { upload_vessel_part("mysticalagriculture:vessel_fill_sides_x", sides_x, tid) } else { 0u32 }
-    let m_sides_z: u32 = if m_caps != 0u32 && m_sides_x != 0u32 {
-        upload_vessel_part("mysticalagriculture:vessel_fill_sides_z", sides_z, tid)
-    } else {
-        0u32
-    }
-    if m_caps == 0u32 || m_sides_x == 0u32 || m_sides_z == 0u32 {
-        if m_caps != 0u32 { let _ = marrow.Gpu.mesh_unregister(m_caps) }
-        if m_sides_x != 0u32 { let _ = marrow.Gpu.mesh_unregister(m_sides_x) }
-        if m_sides_z != 0u32 { let _ = marrow.Gpu.mesh_unregister(m_sides_z) }
+    let m_sides_z = upload_vessel_part("mysticalagriculture:vessel_fill_sides_z", sides_z, tid)
+    if m_sides_z == 0u32 {
+        let _ = marrow.Gpu.mesh_unregister(m_caps)
+        let _ = marrow.Gpu.mesh_unregister(m_sides_x)
         let _ = marrow.Gpu.tex_destroy(tid)
         return 0u32
     }
@@ -358,6 +364,11 @@ pub fn render_world_nodes(
     w: MaWorld,
     now_ns: u64,
 ) needs { marrow.Gpu, marrow.Assets, marrow.WorldRead } {
+    rc.items.clear()
+    rc.vessels.clear()
+    rc.vessel_clips.clear()
+    rc.ghosts.clear()
+    rc.entities.clear()
     if w.nodes.is_empty() { return }
     let cam: marrow.CameraPose = marrow.Gpu.camera_pose()
     let t: f64 = (now_ns % 3_600_000_000_000u64).to_f64() / 800_000_000.0
@@ -366,16 +377,9 @@ pub fn render_world_nodes(
     let spin_q: [f32; 4] = quat_axis_deg(QUAT_AXIS_Y, (t * 40.0) % 360.0)
     let ms: u64 = now_ns / 1_000_000u64
 
-    rc.items.clear()
-    rc.vessels.clear()
-    rc.vessel_sides_x.clear()
-    rc.vessel_sides_z.clear()
-    rc.ghosts.clear()
-    rc.entities.clear()
-
     let i: u64 = 0u64
     while i < w.nodes.len() {
-        let n: MaNode = w.nodes[i]
+        let n: view MaNode = w.nodes[i]
         if n.pos.dim == cam.dim {
             let dx: f64 = n.pos.x.to_f64() + 0.5 - cam.x
             let dy: f64 = n.pos.y.to_f64() + 0.5 - cam.y
@@ -396,14 +400,14 @@ pub fn render_world_nodes(
                         n.pos.x.to_f64() + 0.5, n.pos.y.to_f64() + 1.2, n.pos.z.to_f64() + 0.5,
                         is_block_scale(s.item_hash), bob, spin_q,
                     )
-                } else if n.kind == BE_TINKERING_TABLE {
+                } else if n.kind == BE_TINKERING_TABLE && !stack_is_empty(n.slots[0u64]) {
                     let s: MaStack = n.slots[0u64]
                     push_display_item(
                         mut rc.items, s,
                         [n.pos.x.to_f64() + 0.5, n.pos.y.to_f64() + 0.9, n.pos.z.to_f64() + 0.5],
                         quat_flat_facing(n.facing), 0.7f32,
                     )
-                } else if n.kind == BE_ENCHANTER {
+                } else if n.kind == BE_ENCHANTER && !stack_is_empty(n.slots[2u64]) {
                     let s: MaStack = n.slots[2u64]
                     let q: [f32; 4] = enchanter_quat(n.facing)
                     // Upstream translates (0, -0.08, 0) after scale and rotations.
@@ -438,7 +442,7 @@ pub fn render_world_nodes(
                             })
                         }
                     }
-                } else if n.kind == BE_ESSENCE_VESSEL {
+                } else if n.kind == BE_ESSENCE_VESSEL && (!rc.vessel_attempted || rc.vessel_mesh != 0u32) {
                     let s: MaStack = n.slots[0u64]
                     if !stack_is_empty(s) {
                         if cat_is_vessel_item(cat, s.item_hash) {
@@ -453,9 +457,9 @@ pub fn render_world_nodes(
                             let rgba: u32 = (rgb << 8u32) | 0xFFu32
                             let fill: marrow.MeshInstance = marrow.MeshInstance {
                                 rel_pos_sx: [
-                                    (n.pos.x.to_f64() + 0.5 - cam.x).to_f32(),
+                                    dx.to_f32(),
                                     (n.pos.y.to_f64() + 0.75 - cam.y).to_f32(),
-                                    (n.pos.z.to_f64() + 0.5 - cam.z).to_f32(),
+                                    dz.to_f32(),
                                     0.6f32,
                                 ],
                                 quat: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
@@ -466,12 +470,7 @@ pub fn render_world_nodes(
                                 meta: [0u16, 0u16, marrow.MESH_FLAG_UNSHADED | marrow.MESH_FLAG_WORLD_LIT, 0u16],
                             }
                             rc.vessels.push(fill)
-                            let sides_x: marrow.MeshInstance = fill
-                            sides_x.uv_rect = [clip, 0u16, 65535u16, 65535u16]
-                            rc.vessel_sides_x.push(sides_x)
-                            let sides_z: marrow.MeshInstance = fill
-                            sides_z.uv_rect = [0u16, clip, 65535u16, 65535u16]
-                            rc.vessel_sides_z.push(sides_z)
+                            rc.vessel_clips.push(clip)
                         }
                     }
                 }
@@ -489,18 +488,20 @@ pub fn render_world_nodes(
     if !rc.entities.is_empty() {
         let _: u32 = marrow.Gpu.world_entity_draw(rc.entities.view_of())
     }
-    if !rc.vessels.is_empty() || !rc.vessel_sides_x.is_empty() || !rc.vessel_sides_z.is_empty() {
-        let mid: u32 = ensure_vessel_mesh(mut rc)
-        if mid != 0u32 {
-            if !rc.vessels.is_empty() {
-                marrow.Gpu.mesh_draw_instanced(mid, rc.vessels.view_of())
-            }
-            if !rc.vessel_sides_x.is_empty() {
-                marrow.Gpu.mesh_draw_instanced(rc.vessel_sides_x_mesh, rc.vessel_sides_x.view_of())
-            }
-            if !rc.vessel_sides_z.is_empty() {
-                marrow.Gpu.mesh_draw_instanced(rc.vessel_sides_z_mesh, rc.vessel_sides_z.view_of())
-            }
-        }
+    if rc.vessels.is_empty() || ensure_vessel_mesh(mut rc) == 0u32 { return }
+    // The GPU consumes the slice at submission. Reuse its positions, tint and light.
+    marrow.Gpu.mesh_draw_instanced(rc.vessel_mesh, rc.vessels.view_of())
+    i = 0u64
+    while i < rc.vessels.len() {
+        rc.vessels[i].uv_rect[0u64] = rc.vessel_clips[i]
+        i += 1u64
     }
+    marrow.Gpu.mesh_draw_instanced(rc.vessel_sides_x_mesh, rc.vessels.view_of())
+    i = 0u64
+    while i < rc.vessels.len() {
+        rc.vessels[i].uv_rect[0u64] = 0u16
+        rc.vessels[i].uv_rect[1u64] = rc.vessel_clips[i]
+        i += 1u64
+    }
+    marrow.Gpu.mesh_draw_instanced(rc.vessel_sides_z_mesh, rc.vessels.view_of())
 }

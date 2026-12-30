@@ -92,6 +92,56 @@ test "lang lookup hashes canonical keys and accepts only valid bounded locale va
     }
 }
 
+test "lang labels follow locale replacement and keep placeholder behavior" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let key = "container.mysticalagriculture.furnace"
+    provide { marrow.SimHost(sim) } {
+        assert ma_node_title(BE_FURNACE) == "Furnace"
+        lt_set_locale(sim, key, "炉")
+        assert ma_node_title(BE_FURNACE) == "炉"
+        lt_set_locale(sim, key, "炎%s%s炉%s")
+        assert ma_node_title(BE_FURNACE) == "炎炉%s"
+        assert ma_lang_args("§7", key, "", "§e%s", "§c火") == "§7炎§e%s§7§c火§7炉%s"
+        lt_set_locale_bad_utf8(sim, key)
+        assert ma_node_title(BE_FURNACE) == "Furnace"
+    }
+}
+
+priv layer MixedMenuUi: marrow.Ui needs { marrow.Ui } {
+    fn measure_text(content: str, _page: u8, _scale: f32, _flags: u8) -> f32 {
+        if content == "Å𠮷" { return 11.0f32 }
+        assert content == "猫!"
+        7.0f32
+    }
+    fn sprite(key: u64, src: marrow.Rect, dst: marrow.Rect, tint: u32) -> bool {
+        assert key == full_hash("mysticalagriculture:textures/gui/sprites/menu_glyphs.png")
+        assert tint == 0xFFFFFFFFu32 && dst.y == 6.0f32
+        assert dst.x == 13.0f32 || dst.x == 22.0f32 || dst.x == 38.0f32
+        if dst.x == 13.0f32 { assert src.x == 0.0f32 && src.y == 0.0f32 }
+        true
+    }
+    fn glyph_run(_id: str, content: str, x: f32, _y: f32, _page: u8, _scale: f32, _rgba: u32, _flags: u8) {
+        if content == "Å𠮷" { assert x == 2.0f32 } else { assert content == "猫!" && x == 31.0f32 }
+    }
+    ..
+}
+
+@budget(max_heap_allocs: 0)
+priv fn check_mixed_menu_runs() needs { marrow.Ui } {
+    let text = "Å𠮷かが猫!炉"
+    assert menu_width(text) == 45.0f32
+    assert menu_run(text, menu_next_tile(text, 0u64), 2.0f32, 6.0f32, 0xFFFFFFFFu32, true) == 45.0f32
+}
+
+test "menu mixed UTF-8 runs use borrowed labels and preserve glyph positions" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        provide { MixedMenuUi } { check_mixed_menu_runs() }
+    }
+}
+
 test "lang format substitutes up to two percent-s placeholders and restores line color" {
     // Positive: two placeholders, left to right.
     assert ma_lang_format("A %s B %s C", "", "1", "2") == "A 1 B 2 C"

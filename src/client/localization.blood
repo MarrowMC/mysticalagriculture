@@ -31,16 +31,23 @@ pub fn ma_lang_lookup(key: str) -> Option<str> needs { marrow.Assets } {
     .None
 }
 
-priv fn ma_lang_arg_styled(arg: str) -> bool {
-    let raw: [u8] = arg
-    let n: u64 = raw.len()
-    let i: u64 = 0u64
-    while i + 1u64 < n {
-        // Legacy `§` is UTF-8 C2 A7; restore `color` after styled arguments only.
-        if raw[i] == 0xC2u8 && raw[i + 1u64] == 0xA7u8 { return true }
-        i += 1u64
+// Placeholder boundaries are ASCII, so every literal span is a valid UTF-8 view.
+priv fn format_translation(template: str, prefix: str, color: str, a: str, b: str) -> str {
+    let n = template.len()
+    let first = template.find("%s") ?? n
+    if first == n {
+        if prefix.is_empty() { return template.clone() }
+        return "${prefix}${template}"
     }
-    false
+    let after_a = first + 2u64
+    let second = template.find_from("%s", after_a) ?? n
+    let reset_a: view str = if after_a < n && !color.is_empty() && a.contains("§") { color } else { "" }
+    if second == n {
+        return "${prefix}${template[0u64..first]}${a}${reset_a}${template[after_a..n]}"
+    }
+    let after_b = second + 2u64
+    let reset_b: view str = if after_b < n && !color.is_empty() && b.contains("§") { color } else { "" }
+    "${prefix}${template[0u64..first]}${a}${reset_a}${template[after_a..second]}${b}${reset_b}${template[after_b..n]}"
 }
 
 /// Replaces up to two literal `%s` placeholders in `template`, left to right.
@@ -48,32 +55,7 @@ priv fn ma_lang_arg_styled(arg: str) -> bool {
 /// components). When `color` is non-empty it is emitted after each styled substituted
 /// argument that is followed by more template text, restoring the line color.
 pub fn ma_lang_format(template: str, color: str, a: str, b: str) -> str {
-    if !template.contains("%s") { return template.clone() }
-    let tb: [u8] = template
-    let n: u64 = tb.len()
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + a.len() + b.len() + 16u64)
-    let args: [str; 2] = [a.clone(), b.clone()]
-    let ai: u64 = 0u64
-    let i: u64 = 0u64
-    while i < n {
-        if ai < 2u64 && tb[i] == 37u8 && i + 1u64 < n && tb[i + 1u64] == 115u8 {
-            let arg: str = args[ai]
-            out.push_str(arg)
-            ai += 1u64
-            i += 2u64
-            if color.len() > 0u64 && i < n && ma_lang_arg_styled(arg) {
-                out.push_str(color)
-            }
-        } else {
-            out.push_byte(tb[i])
-            i += 1u64
-        }
-    }
-    let raw: Vec<u8> = std.bytes.Bytes.into_vec(move out)
-    if (try std.text.from_utf8_slice(raw.view_of())) is .Ok { value } {
-        return value
-    }
-    template.clone()
+    format_translation(template, "", color, a, b)
 }
 
 /// Resolves `key` (or English `fallback`) with no arguments, prefixed by `color` when non-empty.
@@ -83,16 +65,18 @@ pub fn ma_lang(color: str, key: str, fallback: str) -> str needs { marrow.Assets
 
 /// Resolves `key` (or English `fallback`), formats up to two `%s` arguments, and prefixes `color`.
 pub fn ma_lang_args(color: str, key: str, fallback: str, a: str, b: str) -> str needs { marrow.Assets } {
-    let tmpl: str = if ma_lang_lookup(key) is .Some(t) { t } else { fallback.clone() }
-    let body: str = ma_lang_format(tmpl, color, a, b)
-    if color.len() > 0u64 { "${color}${body}" } else { body }
+    if ma_lang_lookup(key) is .Some(t) {
+        if color.is_empty() && !t.contains("%s") { return t }
+        return format_translation(t, color, color, a, b)
+    }
+    format_translation(fallback, color, color, a, b)
 }
 
 /// A soul group (fish, slime, etc.) has a shared translation. A single
 /// creature takes its name from the corresponding entity, not the jar item.
 pub fn soul_display_name(soul: SoulTypeSpec) -> str needs { marrow.Assets } {
     if ma_lang_lookup("mobSoulType.mysticalagriculture.${soul.id}") is .Some(group) { return group }
-    let ns: str = if soul.req_mod.is_empty() { "minecraft" } else { soul.req_mod.clone() }
+    let ns: view str = if soul.req_mod.is_empty() { "minecraft" } else { soul.req_mod }
     if ma_lang_lookup("entity.${ns}.${soul.id}") is .Some(name) { return name }
     ma_lang("", "crop.mysticalagriculture.${soul.id}", soul.display)
 }

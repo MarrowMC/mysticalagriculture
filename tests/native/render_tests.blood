@@ -482,39 +482,14 @@ test "render_vessel_side_uv_clip_meshes_and_geometry_match_upstream" {
     let mid_z: u32 = rc.vessel_sides_z_mesh
     assert mid_caps != 0u32 && mid_x != 0u32 && mid_z != 0u32
     assert mid_caps != mid_x && mid_caps != mid_z && mid_x != mid_z
-    assert rc.vessels.len() == 3u64 && rc.vessel_sides_x.len() == 3u64 && rc.vessel_sides_z.len() == 3u64
+    assert rc.vessels.len() == 3u64 && rc.vessel_clips.len() == 3u64
 
     // Quantized upstream offsets: 1/40 -> 15.725/16, 20/40 -> 10.5/16, 40/40 -> 5/16.
     assert rt_clip_u16(1u32) == 64409u16
     assert rt_clip_u16(20u32) == 43007u16
     assert rt_clip_u16(40u32) == 20480u16
 
-    let j: u64 = 0u64
-    while j < 3u64 {
-        let clip: u16 = rt_clip_u16(counts[j])
-        let frac: f64 = counts[j].to_f64() / 40.0f64
-        let fill: marrow.MeshInstance = rc.vessels[j]
-        assert fill.uv_rect[0u64] == 0u16 && fill.uv_rect[1u64] == 0u16
-        assert fill.uv_rect[2u64] == 65535u16 && fill.uv_rect[3u64] == 65535u16
-        assert rt_approx64(fill.rel_pos_sx[1u64].to_f64(), 0.75f64)
-        assert rt_approx(fill.rel_pos_sx[3u64], 0.6f32)
-        assert rt_approx(fill.scale_yz[0u64], (0.4f64 * frac).to_f32())
-        assert rt_approx(fill.scale_yz[1u64], 0.6f32)
-        let sx: marrow.MeshInstance = rc.vessel_sides_x[j]
-        assert sx.uv_rect[0u64] == clip && sx.uv_rect[1u64] == 0u16
-        assert sx.uv_rect[2u64] == 65535u16 && sx.uv_rect[3u64] == 65535u16
-        let sz: marrow.MeshInstance = rc.vessel_sides_z[j]
-        assert sz.uv_rect[0u64] == 0u16 && sz.uv_rect[1u64] == clip
-        assert sz.uv_rect[2u64] == 65535u16 && sz.uv_rect[3u64] == 65535u16
-        assert sx.rel_pos_sx[0u64] == fill.rel_pos_sx[0u64] && sx.rel_pos_sx[1u64] == fill.rel_pos_sx[1u64]
-        assert sx.rel_pos_sx[2u64] == fill.rel_pos_sx[2u64] && sx.rel_pos_sx[3u64] == fill.rel_pos_sx[3u64]
-        assert sx.scale_yz[0u64] == fill.scale_yz[0u64] && sx.scale_yz[1u64] == fill.scale_yz[1u64]
-        assert sx.rgba_le == fill.rgba_le && sx.light_mat[0u64] == fill.light_mat[0u64]
-        assert sx.meta[2u64] == fill.meta[2u64]
-        assert sz.rgba_le == fill.rgba_le && sz.meta[2u64] == fill.meta[2u64]
-        j += 1u64
-    }
-
+    // Inspect the submitted draws, not the scratch buffer after its final UV patch.
     let gpu_ok: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut ss: marrow.SimState| -> bool {
         if ss.textures.len() != 1u64 || ss.textures[0u64].uploads != 1u32 { return false }
         let tid: u32 = ss.textures[0u64].id
@@ -542,25 +517,29 @@ test "render_vessel_side_uv_clip_meshes_and_geometry_match_upstream" {
         if !rt_vessel_caps_mesh_ok(ss.mesh_uploads[ci].verts_32b.view_of()) { return false }
         if !rt_vessel_sides_x_mesh_ok(ss.mesh_uploads[xi].verts_32b.view_of()) { return false }
         if !rt_vessel_sides_z_mesh_ok(ss.mesh_uploads[zi].verts_32b.view_of()) { return false }
-        let di: u64 = 0u64
-        while di < 3u64 {
-            let dm: u32 = ss.mesh_draws[di].mesh_id
-            if ss.mesh_draws[di].instances.len() != 3u64 { return false }
-            if dm != mid_caps && dm != mid_x && dm != mid_z { return false }
-            let dj: u64 = 0u64
-            while dj < 3u64 {
-                let dinst: marrow.MeshInstance = ss.mesh_draws[di].instances[dj]
-                let clip: u16 = rt_clip_u16(counts[dj])
-                if dm == mid_caps {
-                    if dinst.uv_rect[0u64] != 0u16 || dinst.uv_rect[1u64] != 0u16 { return false }
-                } else if dm == mid_x {
-                    if dinst.uv_rect[0u64] != clip || dinst.uv_rect[1u64] != 0u16 { return false }
-                } else {
-                    if dinst.uv_rect[0u64] != 0u16 || dinst.uv_rect[1u64] != clip { return false }
-                }
-                dj += 1u64
-            }
-            di += 1u64
+        assert ss.mesh_draws[0u64].mesh_id == mid_caps && ss.mesh_draws[0u64].instances.len() == 3u64
+        assert ss.mesh_draws[1u64].mesh_id == mid_x && ss.mesh_draws[1u64].instances.len() == 3u64
+        assert ss.mesh_draws[2u64].mesh_id == mid_z && ss.mesh_draws[2u64].instances.len() == 3u64
+        let j = 0u64
+        while j < 3u64 {
+            let clip = rt_clip_u16(counts[j])
+            let frac = counts[j].to_f64() / 40.0f64
+            let fill = ss.mesh_draws[0u64].instances[j]
+            let sx = ss.mesh_draws[1u64].instances[j]
+            let sz = ss.mesh_draws[2u64].instances[j]
+            assert fill.uv_rect == [0u16, 0u16, 65535u16, 65535u16]
+            assert sx.uv_rect == [clip, 0u16, 65535u16, 65535u16]
+            assert sz.uv_rect == [0u16, clip, 65535u16, 65535u16]
+            assert rt_approx64(fill.rel_pos_sx[1u64].to_f64(), 0.75f64)
+            assert rt_approx(fill.rel_pos_sx[3u64], 0.6f32)
+            assert rt_approx(fill.scale_yz[0u64], (0.4f64 * frac).to_f32())
+            assert rt_approx(fill.scale_yz[1u64], 0.6f32)
+            assert sx.rel_pos_sx == fill.rel_pos_sx && sz.rel_pos_sx == fill.rel_pos_sx
+            assert sx.scale_yz == fill.scale_yz && sz.scale_yz == fill.scale_yz
+            assert sx.rgba_le == fill.rgba_le && sz.rgba_le == fill.rgba_le
+            assert sx.light_mat == fill.light_mat && sz.light_mat == fill.light_mat
+            assert sx.meta == fill.meta && sz.meta == fill.meta
+            j += 1u64
         }
         true
     })
@@ -585,10 +564,9 @@ test "render_vessel_uv_clip_tracks_fill_without_mesh_or_texture_reupload" {
     let mid_caps: u32 = rc.vessel_mesh
     let mid_x: u32 = rc.vessel_sides_x_mesh
     let mid_z: u32 = rc.vessel_sides_z_mesh
-    assert rc.vessels.len() == 1u64 && rc.vessel_sides_x.len() == 1u64 && rc.vessel_sides_z.len() == 1u64
+    assert rc.vessels.len() == 1u64 && rc.vessel_clips.len() == 1u64
     let clip10: u16 = rt_clip_u16(10u32)
-    assert rc.vessel_sides_x[0u64].uv_rect[0u64] == clip10
-    assert rc.vessel_sides_z[0u64].uv_rect[1u64] == clip10
+    assert rc.vessel_clips[0u64] == clip10
 
     // Fill rises 10/40 -> 30/40: cached meshes/texture are reused and only per-instance UVs move.
     w.nodes[vi].slots[0u64] = stack_new(cat.h_earth_ess, 30u32, 0u32)
@@ -599,19 +577,24 @@ test "render_vessel_uv_clip_tracks_fill_without_mesh_or_texture_reupload" {
     let clip30: u16 = rt_clip_u16(30u32)
     assert clip30 < clip10
     assert rc.vessel_mesh == mid_caps && rc.vessel_sides_x_mesh == mid_x && rc.vessel_sides_z_mesh == mid_z
-    assert rc.vessels[0u64].uv_rect[0u64] == 0u16 && rc.vessels[0u64].uv_rect[1u64] == 0u16
-    assert rc.vessel_sides_x[0u64].uv_rect[0u64] == clip30
-    assert rc.vessel_sides_x[0u64].uv_rect[1u64] == 0u16
-    assert rc.vessel_sides_z[0u64].uv_rect[0u64] == 0u16
-    assert rc.vessel_sides_z[0u64].uv_rect[1u64] == clip30
+    assert rc.vessel_clips[0u64] == clip30
     assert rt_approx(rc.vessels[0u64].scale_yz[0u64], 0.3f32)
     let ok: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut ss: marrow.SimState| -> bool {
         ss.textures.len() == 1u64
             && ss.textures[0u64].uploads == 1u32
             && ss.mesh_uploads.len() == 3u64
             && ss.mesh_draws.len() == 3u64
+            && ss.mesh_draws[0u64].instances[0u64].uv_rect == [0u16, 0u16, 65535u16, 65535u16]
+            && ss.mesh_draws[1u64].instances[0u64].uv_rect == [clip30, 0u16, 65535u16, 65535u16]
+            && ss.mesh_draws[2u64].instances[0u64].uv_rect == [0u16, clip30, 65535u16, 65535u16]
     })
     assert ok
+    marrow.sim_advance_frame(sim)
+    provide { marrow.SimHost(sim) } {
+        render_world_nodes(mut rc, cat, rb, MaWorld.new(), 3_000_000_000u64)
+    }
+    assert rc.vessels.is_empty() && rc.vessel_clips.is_empty()
+    assert rc.vessel_mesh == mid_caps
 }
 
 test "render_vessel_missing_sprite_fails_closed_for_caps_and_sides" {
@@ -632,7 +615,7 @@ test "render_vessel_missing_sprite_fails_closed_for_caps_and_sides" {
     assert rc.vessel_tex == 0u32 && rc.vessel_mesh == 0u32
     assert rc.vessel_sides_x_mesh == 0u32 && rc.vessel_sides_z_mesh == 0u32
     // Instances are queued before GPU upload; the failed upload must still draw nothing.
-    assert rc.vessels.len() == 1u64 && rc.vessel_sides_x.len() == 1u64 && rc.vessel_sides_z.len() == 1u64
+    assert rc.vessels.len() == 1u64 && rc.vessel_clips.len() == 1u64
     let failed_ok: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut ss: marrow.SimState| -> bool {
         ss.textures.is_empty()
             && ss.mesh_uploads.is_empty()
@@ -659,7 +642,7 @@ test "render_vessel_emits_no_instances_for_empty_or_uncolored_items" {
     provide { marrow.SimHost(sim) } {
         render_world_nodes(mut rc, cat, rb, w, 1_000_000_000u64)
     }
-    assert rc.vessels.is_empty() && rc.vessel_sides_x.is_empty() && rc.vessel_sides_z.is_empty()
+    assert rc.vessels.is_empty() && rc.vessel_clips.is_empty()
     assert !rc.vessel_attempted
     assert rc.vessel_tex == 0u32 && rc.vessel_mesh == 0u32
     let clean_ok: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut ss: marrow.SimState| -> bool {
