@@ -1,7 +1,7 @@
 namespace mysticalagriculture
 
 // SimHost tests for Attack AOE (`augment_effects.blood` `attack_aoe_sweep`) against pinned
-// MysticalAgriculture 26.1.2-9.0.12 `AttackAOEAugment.onHitEntity`:
+// Mystical Agriculture `AttackAOEAugment.onHitEntity`:
 // - no fixed 32-entity cap (upstream `getEntitiesOfClass` has no count limit);
 // - dense queries retry once with capacity for all matches (no duplicate hits);
 // - eligibility is `LivingEntity` only, skipping attacker + direct target, with the item

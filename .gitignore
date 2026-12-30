@@ -1,5 +1,9 @@
-/.empryo/
+.empryo/
 /logs/
+/screenshots/
+/recordings/
+*.log
+*.log.gz
 .blood/
 .toolchain/
 .marrow/

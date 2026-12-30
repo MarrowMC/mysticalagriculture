@@ -1,7 +1,7 @@
 namespace mysticalagriculture
 
 // Property/registration tests for BLK-01..13 and ITM-12..22 gear against pinned
-// MysticalAgriculture c1597f2 and Cucumber 26.1.2 sources.
+// Mystical Agriculture and Cucumber sources.
 
 priv const EXPECTED_TOOL_DURABILITY: [u32; 6] = [2000u32, 2800u32, 4000u32, 6000u32, 0u32, 0u32]
 priv const EXPECTED_ENCHANTABILITY: [u16; 6] = [12u16, 14u16, 16u16, 18u16, 20u16, 22u16]

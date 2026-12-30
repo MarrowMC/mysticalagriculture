@@ -2,7 +2,7 @@ namespace mysticalagriculture
 
 // Tilling/Pathing AOE block-set parity with upstream `augment/TillingAOEAugment.till` and
 // `PathingAOEAugment.path` (c1597f2), which call `BlockState.getToolModifiedState(context,
-// ItemAbilities.HOE_TILL | SHOVEL_FLATTEN, false)`. On NeoForge 26.1.x that resolves to
+// ItemAbilities.HOE_TILL | SHOVEL_FLATTEN, false)`. On NeoForge that resolves to
 // `IBlockExtension.getToolModifiedState` ("Logic copied from HoeItem#TILLABLES") and
 // `ShovelItem.getShovelPathingState` (FLATTENABLES):
 //   grass_block | dirt | dirt_path -> farmland[moisture=0]   (air above)

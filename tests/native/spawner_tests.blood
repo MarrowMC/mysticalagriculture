@@ -191,7 +191,7 @@ test "spawner treats 31 nearby mobs as under the cap and fails when every column
     }
 }
 
-test "spawner mob sizes match the 26.1 entity hitboxes and fall back to the builder default" {
+test "spawner mob sizes match the reference entity hitboxes and fall back to the builder default" {
     let (cw, ch): (f32, f32) = spawner_mob_size(mc_hash("cow"))
     assert cw == 0.9f32 && ch == 1.4f32
     let (kw, kh): (f32, f32) = spawner_mob_size(mc_hash("chicken"))

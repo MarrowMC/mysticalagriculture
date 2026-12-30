@@ -47,7 +47,7 @@ pub fn spawner_offset(index: u32) -> (i32, i32) {
 }
 
 /// Bounding box `(width, height)` in blocks of one Soulium Spawner pool mob, taken from
-/// Minecraft `26.1.2` `EntityType.Builder.sized(...)` for the pool's 30 entity types. Types
+/// Vanilla `EntityType.Builder.sized(...)` for the pool's 30 entity types. Types
 /// outside the pool fall back to the vanilla builder default (`0.6 x 1.8`).
 pub fn spawner_mob_size(type_hash: u64) -> (f32, f32) {
     if type_hash == mc_hash("armadillo") { return (0.7f32, 0.65f32) }
@@ -84,7 +84,7 @@ pub fn spawner_mob_size(type_hash: u64) -> (f32, f32) {
 }
 
 // getEntitiesOfClass includes subclasses, not just identical registry ids.
-// In 26.1 MagmaCube still extends Slime. On 26.4 Frostbite is a Zombie.
+// Use the upstream Slime size for MagmaCube and the Zombie size for Frostbite.
 priv fn spawner_same_class(base: u64, actual: u64) -> bool {
     if base == actual { return true }
     if base == mc_hash("zombie") {
