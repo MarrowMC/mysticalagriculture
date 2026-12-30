@@ -31,7 +31,7 @@ Replace the example item with a real member of your tag. Keys are tag IDs **with
 The [kitchen example](../examples/kitchen.json) combines an existing shrub adapter and an output rule. The IDs are illustrative. Use the namespace of the mod that owns the blocks; use a separate input per namespace. For preferences alone, choose your pack namespace and omit both `plants` and `crops`.
 
 ```sh
-cd host
+cd .packtools
 blood run -- --data-only --preview ../examples/kitchen.json
 blood run -- --data-only ../examples/kitchen.json ../../kitchen-rules
 ```
@@ -40,7 +40,7 @@ Copy the generated `data/` into an existing server datapack. This is not a stand
 
 Use `--preview` instead of a destination to get JSON without writing files. It shows the seed IDs, tier, ingredient, conversion where generated, preferences and whether new registrations require rebuilding. It catches identical tier/ingredient pairs **within the input**. Only the running server knows installed IDs, active recipes and live tag membership. Check its log after reload for counts and up to 12 warnings per revision. Overlap checks compare identical items or identical tags, not the intersections of different tags.
 
-Scripts can pipe JSON to the same Blood tool. Run from `host/` so it can find the parent manifest and models:
+Scripts can pipe JSON to the same Blood tool. Run from `.packtools/` so it can find the parent manifest and models:
 
 ```sh
 blood run -- --preview - < ../examples/garden.json
@@ -63,7 +63,7 @@ From the repository root, save this as `crystals.json` or use [garden.json](../e
 ```
 
 ```sh
-(cd host && blood run -- ../crystals.json ../../crystalgarden)
+(cd .packtools && blood run -- ../crystals.json ../../crystalgarden)
 ```
 
 The output directory must be new. Place it alongside the Mystical Agriculture source mod and any mods supplying the resources in a clean mods directory, not inside this repository. With `MARROW_SDK` pointing to the matching SDK checkout and `MC` set to the target in the manifest:
@@ -112,7 +112,7 @@ The [cabbage example](../examples/farmersdelight.json) adapts an existing Farmer
 For an existing server, generate the data below and copy the resulting `data/` tree into an enabled datapack, then run `/reload`. No new IDs or companion build are needed.
 
 ```sh
-(cd host && blood run -- --data-only ../examples/farmersdelight.json ../../farm-rules)
+(cd .packtools && blood run -- --data-only ../examples/farmersdelight.json ../../farm-rules)
 ```
 
 To reproduce the [six-mod scenario](../tests/addons/kitchen_sink.json), use separate source directories for this mod, [Right Click Harvest](https://github.com/MarrowMC/rightclickharvest), [Farmer’s Delight](https://github.com/MarrowMC/farmersdelight), [Mekanism](https://github.com/MarrowMC/mekanism), [Storage Drawers](https://github.com/MarrowMC/storagedrawers) and [JEI](https://github.com/MarrowMC/jei) under a clean mods directory.
@@ -125,4 +125,4 @@ To reproduce the [six-mod scenario](../tests/addons/kitchen_sink.json), use sepa
 
 These are **server** resources. `/reload` replaces behavior for existing IDs; it cannot create registry entries. Add or remove actual items and blocks only by rebuilding the pack and restarting. Removing a rule does not delete inventory items. Higher-priority files replace lower ones; malformed or missing registrations are skipped, not merged. Interrupted reads retry on a later server tick without publishing half a revision. An empty resolved material tag never matches a baked fallback.
 
-Run `blood test` from `host/` for the generator and layout guards. [Native integration tests](../tests/native/integration_tests.blood) exercise registry reloads, a nonstandard plant, large crop catalogs and tag matching. The Garden scenario exercises an actual generated addon; it does not certify unrelated farming mods.
+Run `blood test` from `.packtools/` for the generator and layout guards. [Native integration tests](../tests/native/integration_tests.blood) exercise registry reloads, a nonstandard plant, large crop catalogs and tag matching. The Garden scenario exercises an actual generated addon; it does not certify unrelated farming mods.
