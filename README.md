@@ -26,9 +26,10 @@ Use the Blood toolchain required by your Marrow SDK. Set `MARROW_SDK` to the SDK
 marrow check . --strict-wiring --check-textures --check-animations
 marrow test . --sdk "$MARROW_SDK" --db .blood/native
 marrow fuse --compile . --sdk "$MARROW_SDK" --db .blood/fuse --mc "$MC" --release --timings -o mysticalagriculture.clot
-(cd host && blood test)
+(cd .packtools && blood test && blood lint)
+marrow pack . --sdk "$MARROW_SDK" --db .blood/pack -o dist
 ```
 
-Keep generated companions and test captures outside the source tree. Run [game scenarios](tests/e2e/) individually with `marrow mc-driver --scenario`. The [addon scenario](tests/addons/garden.json) requires a separate fusion with Garden.
+Keep generated companions and test captures outside the source tree. Run [game scenarios](tests/e2e/) individually with `marrow mc-driver --scenario`. For cross-mod testing, use the [generated Garden companion](tests/addons/garden.json) or the [six-mod pack setup](docs/CROP_ADDONS.md#mixed-pack-setup).
 
 [Architecture and asset pipeline](ARCHITECTURE.md) · [Marrow integration notes](docs/MARROW_UPSTREAM.md) · [License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

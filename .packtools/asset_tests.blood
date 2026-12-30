@@ -1,0 +1,86 @@
+namespace packtools
+
+// Marrow checks broken references. Check the other direction here: a chain
+// of otherwise valid models and textures can be unreachable from gameplay.
+priv fn art_refs(value: std.json.Cursor, slot: str, mut pending: Vec<str>) fails { std.json.Bad } {
+    match value.kind()? {
+        .Object => {
+            let obj = value
+            while obj.next_field()? is .Some(field) {
+                let key = field.key_str()?
+                let child = if slot == "textures" || key == "texture" { slot } else { key }
+                art_refs(field.value, child, mut pending)?
+            }
+        },
+        .Array => {
+            let arr = value
+            while arr.next_elem()? is .Some(elem) { art_refs(elem, slot, mut pending)? }
+        },
+        .Str => {
+            let id = value.as_str()?
+            let .Ok(path) = try std.text.strip_prefix(id, "$MA:") else { return }
+            match slot {
+                "parent" | "model" => pending.push("models/$path.json"),
+                "textures" => pending.push("textures/$path.png"),
+                "humanoid" | "humanoid_leggings" => pending.push("textures/entity/equipment/$slot/$path.png"),
+                _ => (),
+            }
+        },
+        _ => (),
+    }
+}
+
+priv fn unused_art(root: str, runtime: [str]) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let unseen = Set.new<str>()
+    let pending = Vec.new<str>()
+    let base = root.replace("\\", "/")
+    for entry in std.fs_ops.walk_dir(root)? {
+        if entry.is_dir { continue }
+        let path = std.path.relative(base, entry.path.replace("\\", "/")).replace("\\", "/")
+        if path.starts_with("items/") || path.starts_with("blockstates/") || path.starts_with("equipment/") {
+            if !path.ends_with(".json") { continue }
+            pending.push(path.clone())
+        } else if !path.starts_with("models/") && !path.starts_with("textures/") { continue }
+        unseen.insert(path)
+    }
+    for path in runtime {
+        assert unseen.contains_str(path)
+        pending.push(path.clone())
+    }
+    // Only open files found by the walk, once each. Never read PNG payloads.
+    while !pending.is_empty() {
+        let .Ok(path) = try pending.pop() else { break }
+        if !unseen.remove(path) { continue }
+        if path.ends_with(".png") { pending.push("$path.mcmeta"); continue }
+        let text = std.sys.Fs.read_text("$root/$path")?
+        art_refs(std.json.Cursor.new(text), "", mut pending)?
+    }
+    let unused = unseen.items()
+    unused.sort()
+    unused
+}
+
+test "asset reachability follows nested models, metadata and runtime roots but not orphan chains" {
+    provide { TestHost } {
+        let tmp = std.test.TempDir.with_prefix("packtools-art")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        for dir in ["items", "models/item", "textures/item"] { std.sys.Fs.make_dir_all(tmp.join(dir)?)? }
+        std.sys.write_text(tmp.join("items/live.json")?, r#"{"model":{"entries":[{"model":"mysticalagriculture:item/live"}]}}"#)?
+        std.sys.write_text(tmp.join("models/item/live.json")?, r#"{"parent":"mysticalagriculture:item/base"}"#)?
+        std.sys.write_text(tmp.join("models/item/base.json")?, r#"{"textures":{"layer0":"mysticalagriculture:item/live"}}"#)?
+        std.sys.write_text(tmp.join("textures/item/live.png.mcmeta")?, r#"{"ctm":{"textures":["mysticalagriculture:item/connected"]}}"#)?
+        std.sys.write_text(tmp.join("models/item/dead.json")?, r#"{"textures":{"layer0":"mysticalagriculture:item/dead"}}"#)?
+        for name in ["live", "connected", "direct", "dead"] { std.sys.write_text(tmp.join("textures/item/$name.png")?, "")? }
+        assert unused_art(tmp.path(), ["textures/item/direct.png"])? == ["models/item/dead.json", "textures/item/dead.png"]
+    }
+}
+
+test "asset reachability covers the bundled models and textures" {
+    provide { std.sys.SystemFs } {
+        let unused = unused_art("../assets/$MA", [
+            "textures/block/essence_vessel_contents.png",
+            "textures/gui/sprites/menu_glyphs.png",
+        ])?
+        std.test.assert_eq_str("unused artwork", std.text.join(unused, "; "), "")
+    }
+}

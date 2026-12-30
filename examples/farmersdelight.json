@@ -1,0 +1,10 @@
+{
+  "mod": "farmersdelight",
+  "plants": {
+    "cabbages": {
+      "property": "age",
+      "max_age": 7,
+      "seed": "farmersdelight:cabbage_seeds"
+    }
+  }
+}
