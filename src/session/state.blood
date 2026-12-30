@@ -1,0 +1,78 @@
+namespace mysticalagriculture
+
+// The SDK stores only an 8-byte anchor. Keep the aggregate off the JVM render-thread stack.
+
+/// Live mutable mod state stored on the heap behind `std.Box<MaLiveState>`.
+pub struct MaLiveState {
+    /// Whether `on_server_tick` has executed in this process (integrated server).
+    pub has_local_server: bool
+    pub journal: WorldJournal
+    /// Monotonic server tick counter.
+    pub server_tick: u64
+    /// Monotonic client tick counter.
+    pub client_tick: u64
+    /// Deterministic PRNG.
+    pub rng: prim.SplitMix64
+    pub settings: RuntimeSettings
+    /// Precomputed item/block/crop/augment/soul catalog.
+    pub cat: MaCatalog
+    pub datapack_revision: Option<u64>
+    /// Precomputed recipe book.
+    pub rb: MaRecipeBook
+    /// Persistent world block entities and growth accelerators.
+    pub world: MaWorld
+    /// Worldgen block-state ID cache.
+    pub wg: WgStateCache
+    /// Per-player active augment ability cache.
+    pub abilities: Vec<PlayerAbilityState>
+    /// Next permitted tick per synthetic actor and watering can tier.
+    pub automation_ready: Map<u64, u64>
+    /// 3D render cache (client).
+    pub rc: MaRenderCache
+    pub viewer: ViewerSession
+    pub display_sync: MaDisplaySync
+
+    // --- Strictly session-only UI & open-container state (never saved) ---
+    /// Each viewer owns only a private cursor, inventory mirror and click guards.
+    pub menus: Vec<ServerMenu>
+    pub menu_serial: u32
+    transport: Transport
+    pub keys: KeyHistory
+}
+
+/// 8-byte state anchor wrapping `std.Box<MaLiveState>`.
+pub struct MaStateAnchor {
+    /// Heap-boxed live state.
+    pub inner: std.Box<MaLiveState>
+}
+
+priv fn new_anchor() -> MaStateAnchor {
+    let cat: MaCatalog = MaCatalog.new()
+    let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
+    let st: MaLiveState = MaLiveState {
+        has_local_server: false, journal: WorldJournal.new(),
+        server_tick: 0u64, client_tick: 0u64,
+        rng: prim.SplitMix64.new(0x4D59_5354_4147_5249u64),
+        settings: runtime_settings(MaConfig.default()), cat, datapack_revision: .None, rb, world: MaWorld.new(),
+        wg: WgStateCache.empty(), abilities: Vec.new<PlayerAbilityState>(),
+        automation_ready: Map.new<u64, u64>(), rc: MaRenderCache.new(),
+        viewer: ViewerSession.new(), display_sync: MaDisplaySync.new(),
+        menus: Vec.new<ServerMenu>(), menu_serial: 0u32,
+        transport: new_transport(), keys: KeyHistory { esc: false, inventory: false, arrows: 0u8 },
+    }
+    MaStateAnchor { inner: std.Box.new<MaLiveState>(move st) }
+}
+
+priv fn claim_live_state() -> Option<marrow.StateLease<MaStateAnchor>> needs { marrow.Core } {
+    marrow.state_claim<MaStateAnchor>(|| new_anchor())
+}
+
+// Only the viewer, peer histories and pending actions belong to this binding.
+// Serial numbers, render handles and physical key history outlive it.
+priv fn reset_session_views(mut st: MaLiveState) {
+    st.menus.clear()
+    st.viewer = ViewerSession.new()
+    st.display_sync = MaDisplaySync.new()
+    st.has_local_server = false
+    st.transport.local.clear()
+}

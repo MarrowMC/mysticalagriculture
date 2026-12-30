@@ -1,0 +1,66 @@
+namespace mysticalagriculture
+
+/// Returns crop index matching `crop_hash`, or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn cat_find_crop_by_block(cat: MaCatalog, bh: u64) -> Option<u64> {
+    cat.crop_index.block.lookup(bh)
+}
+
+/// Returns crop index matching `seed_hash`, or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn cat_find_crop_by_seed(cat: MaCatalog, ih: u64) -> Option<u64> {
+    cat.crop_index.seed.lookup(ih)
+}
+
+/// Returns crop index matching `essence_hash`, or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn cat_find_crop_by_essence(cat: MaCatalog, ih: u64) -> Option<u64> {
+    cat.crop_index.essence.lookup(ih)
+}
+
+priv fn remove_extra_crops(mut cat: MaCatalog) {
+    let start = cat.crop_index.builtin_count
+    let i = start
+    while i < cat.crops.len() {
+        let _ = cat.crop_index.block.remove(cat.crops[i].crop_hash)
+        let _ = cat.crop_index.seed.remove(cat.crops[i].seed_hash)
+        let _ = cat.crop_index.essence.remove(cat.crops[i].essence_hash)
+        i += 1u64
+    }
+    cat.crops.truncate(start)
+}
+
+priv fn add_extra_crops(mut cat: MaCatalog, mut extra: Vec<CropSpec>) {
+    while !extra.is_empty() {
+        let .Ok { value: crop } = try extra.pop() else { break }
+        if cat.crop_index.block.lookup(crop.crop_hash).is_some() || cat.crop_index.seed.lookup(crop.seed_hash).is_some()
+            || cat.crop_index.essence.lookup(crop.essence_hash).is_some() { continue }
+        index_crop(mut cat.crop_index, crop, cat.crops.len())
+        cat.crops.push(move crop)
+    }
+}
+
+// ModCrops.withRequiredMods controls item availability, not material tags.
+// Seed recipes check the live item tag at match time so a pack reload takes effect.
+priv fn crop_available(crop: CropSpec) -> bool needs { marrow.Core } {
+    crop.req_mod_a.is_empty() || mod_loaded(crop.req_mod_a) || mod_loaded(crop.req_mod_b)
+}
+
+pub fn refresh_crop_availability(mut cat: MaCatalog) needs { marrow.Core, marrow.WorldWrite } {
+    let i: u64 = 0u64
+    while i < cat.souls.len() {
+        let enabled = cat.souls[i].req_mod.is_empty() || mod_loaded(cat.souls[i].req_mod)
+        cat.souls[i].enabled = enabled
+        i += 1u64
+    }
+    i = 0u64
+    while i < cat.crop_index.builtin_count {
+        let enabled: bool = crop_available(cat.crops[i])
+        cat.crops[i].enabled = enabled
+        let _: bool = marrow.WorldWrite.item_set_runtime_props(cat.crops[i].seed_hash, marrow.ITEM_RT_ENABLED, -1i32, enabled)
+        if cat.crops[i].id != "inferium" {
+            let _: bool = marrow.WorldWrite.item_set_runtime_props(cat.crops[i].essence_hash, marrow.ITEM_RT_ENABLED, -1i32, enabled)
+        }
+        i += 1u64
+    }
+}

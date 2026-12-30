@@ -1,0 +1,260 @@
+namespace mysticalagriculture
+
+/// Returns `true` when sided/`PortBus` insertion of `item_hash` into `slot` of `n` on `face` is
+/// allowed. Mirrors upstream `canInsertStackSided` (every machine with a sided wrapper feeds its
+/// input slots from `UP`, fuel/atomic inputs from the horizontal faces mapped to `NORTH`, and
+/// nothing from `DOWN`) plus `RegisterCapabilityHandler` (machines without an item capability accept
+/// nothing from automation).
+@budget(max_heap_allocs: 0)
+pub fn node_side_insert_allowed(cat: MaCatalog, n: MaNode, face: u8, slot: u64, item_hash: u64, is_fuel: bool) -> bool {
+    if face > 5u8 { return false }
+    if n.kind == BE_HARVESTER { return slot == 0u64 && is_fuel }
+    if n.kind == BE_ENCHANTER || n.kind == BE_TINKERING_TABLE { return false }
+    if !be_is_powered(n.kind) { return node_can_insert_gui(cat, n, slot, item_hash, is_fuel) }
+    if face == 0u8 { return false }
+    if face == 1u8 {
+        if n.kind == BE_ORE_INFUSER { return slot == 1u64 }
+        if n.kind == BE_SOUL_EXTRACTOR && item_hash == cat.h_soul_jar { return false }
+        return slot == 0u64
+    }
+    // Horizontal faces share the same inputs as NORTH in the upstream wrapper.
+    if n.kind == BE_SOUL_EXTRACTOR && slot == 2u64 { return item_hash == cat.h_soul_jar }
+    if n.kind == BE_ORE_INFUSER && !is_fuel { return slot == 0u64 }
+    is_fuel && slot == machine_fuel_slot(n.kind)
+}
+
+/// Sided `PortBus` item insertion (UP=1 -> input, sides 2..5 -> fuel/input, DOWN=0 -> output-only).
+@budget(max_heap_allocs: 0)
+pub fn node_port_insert_item(cat: MaCatalog, mut n: MaNode, face: u8, stack: MaStack, is_fuel: bool, item_max: u32, simulate: bool) -> u32 {
+    if stack_is_empty(stack) { return 0u32 }
+    let sc: u64 = be_slot_count(n.kind)
+    let rem: u32 = stack.count
+    let im: u32 = stack_limit_or_default(cat, stack.item_hash, item_max)
+    let i: u64 = 0u64
+    while i < sc && rem > 0u32 {
+        if node_side_insert_allowed(cat, n, face, i, stack.item_hash, is_fuel) {
+            let cur: MaStack = n.slots[i]
+            let lim: u32 = node_slot_limit(n.kind, i, im)
+            if stack_is_empty(cur) {
+                let take: u32 = std.num.min(rem, lim)
+                if !simulate { n.slots[i] = stack_new(stack.item_hash, take, stack.meta_id) }
+                rem -= take
+            } else if stack_same(cur, stack) && cur.count < lim {
+                let take: u32 = std.num.min(rem, lim - cur.count)
+                if !simulate { n.slots[i] = stack_new(cur.item_hash, cur.count + take, cur.meta_id) }
+                rem -= take
+            }
+        }
+        i += 1u64
+    }
+    stack.count - rem
+}
+
+/// Returns `true` when a `PortBus` extractor on `face` may pull from `slot` of `kind`.
+/// Upstream `SidedInventoryWrapper.create` passes a null extraction predicate, so automation pulls
+/// through the inventory's own `canExtract` rules from every face: pedestals and vessels expose
+/// their single slot, and every machine exposes its output slot(s).
+@budget(max_heap_allocs: 0)
+pub fn node_side_extract_allowed(kind: u8, face: u8, slot: u64) -> bool {
+    if face > 5u8 { return false }
+    match kind {
+        BE_INFUSION_PEDESTAL => true,
+        BE_AWAKENING_PEDESTAL => true,
+        BE_ESSENCE_VESSEL => true,
+        _ => node_is_output_slot(kind, slot),
+    }
+}
+
+/// A player can remove a partial jar manually; automation must wait for a full jar.
+pub fn machine_extract(cat: MaCatalog, mut n: MaNode, face: u8, item: u64, meta: u32, amount: u32, simulate: bool) -> u32 needs { marrow.WorldRead } {
+    if face > 5u8 || amount == 0u32 { return 0u32 }
+    if be_is_powered(n.kind) {
+        let slot = machine_fuel_slot(n.kind)
+        let fuel = n.slots[slot]
+        if !stack_is_empty(fuel) && (item == 0u64 || (item == fuel.item_hash && meta == fuel.meta_id)) && lookup_fuel(n.pos.dim, fuel.item_hash, fuel.meta_id).0 <= 0i32 {
+            let moved = std.num.min(amount, fuel.count)
+            if !simulate { n.slots[slot] = stack_new(fuel.item_hash, fuel.count - moved, fuel.meta_id) }
+            return moved
+        }
+    }
+    if n.kind == BE_SOUL_EXTRACTOR {
+        let jar = n.slots[2u64]
+        if jar.item_hash != cat.h_soul_jar { return 0u32 }
+        let souls = read_soul_jar(cat, jar.meta_id)
+        let idx = souls.soul_idx.to_u64()
+        if idx >= cat.souls.len() || souls.milli < cat.souls[idx].req_milli { return 0u32 }
+    }
+    node_port_extract_item(mut n, face, item, meta, amount, simulate)
+}
+
+/// Sided `PortBus` item extraction (returns moved count).
+@budget(max_heap_allocs: 0)
+pub fn node_port_extract_item(mut n: MaNode, face: u8, want_hash: u64, want_meta: u32, max_amt: u32, simulate: bool) -> u32 {
+    if max_amt == 0u32 || n.kind == BE_TINKERING_TABLE { return 0u32 }
+    let sc: u64 = be_slot_count(n.kind)
+    let taken: u32 = 0u32
+    let i: u64 = 0u64
+    while i < sc && taken < max_amt {
+        if node_side_extract_allowed(n.kind, face, i) {
+            let cur: MaStack = n.slots[i]
+            if !stack_is_empty(cur) && (want_hash == 0u64 || (cur.item_hash == want_hash && cur.meta_id == want_meta)) {
+                let take: u32 = std.num.min(max_amt - taken, cur.count)
+                if !simulate {
+                    n.slots[i] = stack_new(cur.item_hash, cur.count - take, cur.meta_id)
+                }
+                taken += take
+                if want_hash == 0u64 { break }
+            }
+        }
+        i += 1u64
+    }
+    taken
+}
+
+priv fn register_node_ports(pos: PosKey, kind: u8) needs { marrow.WorldWrite } {
+    if kind == BE_NONE || kind == BE_TINKERING_TABLE { return }
+    let f: u8 = 0u8
+    while f < 6u8 {
+        if marrow.WorldWrite.port_register(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ITEM, marrow.PORT_ACCESS_BOTH, 64i64) {
+            let _: bool = marrow.WorldWrite.port_set_flags(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ITEM, marrow.PORT_FLAG_DYNAMIC)
+        }
+        if be_is_powered(kind) {
+            if marrow.WorldWrite.port_register(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_ACCESS_INSERT, (BASE_FUEL_CAP * 7i32).to_i64()) {
+                let _: bool = marrow.WorldWrite.port_set_flags(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_FLAG_DYNAMIC)
+            }
+        }
+        f += 1u8
+    }
+}
+
+priv fn unregister_node_ports(pos: PosKey, kind: u8) needs { marrow.WorldWrite } {
+    let f: u8 = 0u8
+    while f < 6u8 {
+        let _: bool = marrow.WorldWrite.port_unregister(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ITEM)
+        if be_is_powered(kind) {
+            let _: bool = marrow.WorldWrite.port_unregister(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ENERGY)
+        }
+        f += 1u8
+    }
+}
+
+// The host may set a natural limit anywhere from 1 to MAX_LIVE_STACK. If
+// both extremes accept the same amount in each eligible slot, the cheaper
+// lower bound produces exactly the same insertion, including simulation.
+priv fn needs_port_limit(cat: MaCatalog, node: MaNode, face: u8, input: MaStack, fuel: bool) -> bool {
+    let count = be_slot_count(node.kind)
+    let slot = 0u64
+    while slot < count {
+        let current = node.slots[slot]
+        if (stack_is_empty(current) || stack_same(current, input)) && node_side_insert_allowed(cat, node, face, slot, input.item_hash, fuel) {
+            let low = node_slot_limit(node.kind, slot, 1u32)
+            let high = node_slot_limit(node.kind, slot, MAX_LIVE_STACK)
+            let used = if stack_is_empty(current) { 0u32 } else { current.count }
+            if low != high && used < high && used + input.count > low { return true }
+        }
+        slot += 1u64
+    }
+    false
+}
+
+priv fn insert_from_port(cat: MaCatalog, rb: MaRecipeBook, mut node: MaNode, face: u8, input: MaStack, simulate: bool) -> u32 needs { marrow.WorldRead, marrow.Data } {
+    if face > 5u8 || stack_is_empty(input) { return 0u32 }
+    // Ask about fuel only on faces that can actually route to the fuel slot.
+    let fuel = be_is_powered(node.kind)
+        && node_side_insert_allowed(cat, node, face, machine_fuel_slot(node.kind), input.item_hash, true)
+        && lookup_fuel(node.pos.dim, input.item_hash, input.meta_id).0 > 0i32
+    if !machine_accepts_input(cat, rb, node.kind, face, input, fuel) { return 0u32 }
+    let limit = if needs_port_limit(cat, node, face, input, fuel) {
+        item_max_stack_live(cat, input.item_hash, input.meta_id)
+    } else { 1u32 }
+    node_port_insert_item(cat, mut node, face, input, fuel, limit, simulate)
+}
+
+/// Extended `.PortIo` hook for sided `PortBus` item (hoppers/pipes) and FE energy transfer.
+pub fn on_port_io() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let .Some(req) = marrow.WorldWrite.port_io_request() else { return }
+    if req.domain != marrow.PORT_DOMAIN_ITEM && req.domain != marrow.PORT_DOMAIN_ENERGY { return }
+    let .Some(lease) = claim_live_state() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    let pos: PosKey = pos_key(req.dim, req.x, req.y, req.z)
+    let .Some(ni) = world_find_node(sl[0u64].world, pos) else { return }
+    let n: MaNode = sl[0u64].world.nodes[ni]
+    let empty_slots: [marrow.PortSlotView; 0] = []
+
+    if req.domain == marrow.PORT_DOMAIN_ENERGY {
+        if !be_is_powered(n.kind) { return }
+        if req.op == marrow.PORT_IO_OP_INSERT {
+            let moved: i64 = node_insert_energy(sl[0u64].cat, mut n, req.amount, req.simulate)
+            if moved > 0i64 && !req.simulate {
+                sl[0u64].world.nodes[ni] = n
+                mark_world_changed(mut sl[0u64].journal)
+            }
+            let _: bool = marrow.WorldWrite.port_io_reply(moved, empty_slots)
+        } else if req.op == marrow.PORT_IO_OP_QUERY {
+            let cap = node_machine_stats(sl[0u64].cat, n).capacity
+            let sv: [marrow.PortSlotView; 1] = [marrow.PortSlotView {
+                resource_hash: 0u64, amount: n.energy.to_i64(), capacity: cap.to_i64(), meta_id: 0u32, flags: 0u32,
+            }]
+            let _: bool = marrow.port_io_reply_slots(1u32, sv)
+        }
+        return
+    }
+
+    // Item domain
+    if !sl[0u64].journal.unmirrored.is_empty() {
+        retry_component_mirror(mut sl[0u64])
+        n = sl[0u64].world.nodes[ni]
+    }
+    if req.op == marrow.PORT_IO_OP_QUERY {
+        let sc: u64 = be_slot_count(n.kind)
+        let st_i: u64 = req.slot_start.to_u64()
+        let buf: [marrow.PortSlotView; 16] = [marrow.port_slot_view_empty(); 16]
+        let cnt: u64 = 0u64
+        while st_i + cnt < sc && cnt < 16u64 {
+            let s: MaStack = n.slots[st_i + cnt]
+            let lim: u32 = node_slot_limit(n.kind, st_i + cnt, cat_max_stack_default(sl[0u64].cat, s.item_hash))
+            buf[cnt] = marrow.PortSlotView {
+                resource_hash: s.item_hash, amount: s.count.to_i64(), capacity: lim.to_i64(), meta_id: s.meta_id, flags: 0u32,
+            }
+            cnt += 1u64
+        }
+        let _: bool = marrow.port_io_reply_slots(sc.to_u32(), buf[0u64..cnt])
+        return
+    }
+    if req.meta_id == META_ID_INVALID {
+        let _: bool = marrow.WorldWrite.port_io_reply(0i64, empty_slots)
+        return
+    }
+    let amt: u32 = if req.amount <= 0i64 { 0u32 } else if req.amount > 512i64 { 512u32 } else { req.amount.to_u32() }
+    if req.op == marrow.PORT_IO_OP_INSERT {
+        let input = stack_new(req.resource_hash, amt, req.meta_id)
+        let moved = insert_from_port(sl[0u64].cat, sl[0u64].rb, mut n, req.face, input, req.simulate)
+        if moved > 0u32 && !req.simulate {
+            sl[0u64].world.nodes[ni] = n
+            hk_cache_meta(mut sl[0u64], req.meta_id)
+            mark_world_changed(mut sl[0u64].journal)
+        }
+        let _: bool = marrow.WorldWrite.port_io_reply(moved.to_i64(), empty_slots)
+    } else if req.op == marrow.PORT_IO_OP_EXTRACT {
+        if node_has_unmirrored_meta(sl[0u64].journal, n) {
+            let _: bool = marrow.WorldWrite.port_io_reply(0i64, empty_slots)
+            return
+        }
+        let moved: u32 = machine_extract(sl[0u64].cat, mut n, req.face, req.resource_hash, req.meta_id, amt, req.simulate)
+        if moved > 0u32 && !req.simulate {
+            sl[0u64].world.nodes[ni] = n
+            mark_world_changed(mut sl[0u64].journal)
+        }
+        let _: bool = marrow.WorldWrite.port_io_reply(moved.to_i64(), empty_slots)
+    }
+}
+
+pub fn register_world_ports(world: MaWorld) needs { marrow.WorldWrite } {
+    let i = 0u64
+    while i < world.nodes.len() {
+        let node = world.nodes[i]
+        register_node_ports(node.pos, node.kind)
+        i += 1u64
+    }
+}

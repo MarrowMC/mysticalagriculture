@@ -1,0 +1,151 @@
+namespace mysticalagriculture
+
+// Tilling/Pathing AOE block-set parity with upstream `augment/TillingAOEAugment.till` and
+// `PathingAOEAugment.path` (c1597f2), which call `BlockState.getToolModifiedState(context,
+// ItemAbilities.HOE_TILL | SHOVEL_FLATTEN, false)`. On NeoForge 26.1.x that resolves to
+// `IBlockExtension.getToolModifiedState` ("Logic copied from HoeItem#TILLABLES") and
+// `ShovelItem.getShovelPathingState` (FLATTENABLES):
+//   grass_block | dirt | dirt_path -> farmland[moisture=0]   (air above)
+//   coarse_dirt                   -> dirt                    (air above)
+//   rooted_dirt                   -> dirt + 1 hanging_roots  (air above; shovel -> dirt_path)
+//   podzol | mycelium             -> untouched by hoes (MC-8231)
+// Every scenario crouch-uses a Tilling/Pathing AOE IV tool (9x9) on (6, 64, 6).
+
+priv const TT_DIRT: u32 = 801u32
+priv const TT_FARMLAND: u32 = 802u32
+priv const TT_PATH: u32 = 803u32
+priv const TT_GRASS: u32 = 804u32
+priv const TT_COARSE: u32 = 805u32
+priv const TT_ROOTED: u32 = 806u32
+priv const TT_PODZOL: u32 = 807u32
+priv const TT_MYCELIUM: u32 = 808u32
+priv const TT_STONE: u32 = 809u32
+
+@derive(Copy)
+priv struct TtCounts {
+    farmland: u32
+    dirt: u32
+    path: u32
+    roots: u32
+}
+
+priv fn tt_zero() -> TtCounts {
+    TtCounts { farmland: 0u32, dirt: 0u32, path: 0u32, roots: 0u32 }
+}
+
+/// Fills the 9x9 AOE plane at y=64 with `fill` (stone above the centre when `covered`), then runs one
+/// sneaking `HOOK_ITEM_ACTION` use of a `supremium_hoe` (`hoe`) or `supremium_shovel` on (6, 64, 6).
+/// Counts cells that changed into farmland/dirt/dirt_path and dropped `hanging_roots` stacks.
+priv fn tt_transform(fill: u32, hoe: bool, covered: bool) -> TtCounts {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, TT_DIRT, "minecraft:dirt", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, TT_FARMLAND, "minecraft:farmland[moisture=0]", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, TT_PATH, "minecraft:dirt_path", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, TT_GRASS, "minecraft:grass_block", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, TT_COARSE, "minecraft:coarse_dirt", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, TT_ROOTED, "minecraft:rooted_dirt", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, TT_PODZOL, "minecraft:podzol", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, TT_MYCELIUM, "minecraft:mycelium", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, TT_STONE, "minecraft:stone", false, 0u32, 0.5f32, [])
+    let cat = MaCatalog.new()
+    let id = if hoe { ma_hash("supremium_hoe") } else { ma_hash("supremium_shovel") }
+    let aug = if hoe { ma_hash("tilling_aoe_iv_augment") } else { ma_hash("pathing_aoe_iv_augment") }
+    let .Some(idx) = cat_find_augment(cat, aug) else { assert false; return tt_zero() }
+    let c = tt_zero()
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let ad = augment_data_empty()
+        ad.slot0 = idx
+        let meta = write_augments(0u32, ad)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(id, 1u32, meta)))
+        let ev = marrow.event_context_empty()
+        ev.player_id = 1u32
+        ev.item_hash = id
+        ev.meta_id = meta
+        ev.hook_id = 35u16
+        ev.x = 6i32
+        ev.y = 64i32
+        ev.z = 6i32
+        ev.face = 1u8
+        ev.flags = EV_SNEAKING
+        let i: i32 = 0i32
+        while i < 81i32 {
+            marrow.WorldWrite.set_block(0i32, 2i32 + i % 9i32, 64i32, 2i32 + i / 9i32, fill)
+            i += 1i32
+        }
+        if covered { marrow.WorldWrite.set_block(0i32, 6i32, 65i32, 6i32, TT_STONE) }
+        marrow.sim_set_event_cancelled(sim, false)
+        marrow.sim_set_event_context(sim, ev)
+        on_item_action()
+        let j: i32 = 0i32
+        while j < 81i32 {
+            let sid = marrow.WorldRead.get_block(0i32, 2i32 + j % 9i32, 64i32, 2i32 + j / 9i32)
+            if sid != fill {
+                if sid == TT_FARMLAND { c.farmland += 1u32 }
+                else if sid == TT_DIRT { c.dirt += 1u32 }
+                else if sid == TT_PATH { c.path += 1u32 }
+                else { assert false }
+            }
+            j += 1i32
+        }
+        let drops = marrow.sim_dropped_items_ex(sim)
+        let k: u64 = 0u64
+        while k < drops.len() {
+            let ds: MaStack = stack_from_handle(drops[k].stack)
+            assert ds.item_hash == mc_hash("hanging_roots") && ds.count == 1u32
+            k += 1u64
+        }
+        c.roots = drops.len().to_u32()
+    }
+    c
+}
+
+test "till_hoe_grass_block_and_dirt_path_become_farmland" {
+    let g = tt_transform(TT_GRASS, true, false)
+    assert g.farmland == 81u32 && g.dirt == 0u32 && g.path == 0u32 && g.roots == 0u32
+    let p = tt_transform(TT_PATH, true, false)
+    assert p.farmland == 81u32 && p.dirt == 0u32 && p.path == 0u32 && p.roots == 0u32
+}
+
+test "till_hoe_coarse_dirt_becomes_dirt_not_farmland" {
+    let c = tt_transform(TT_COARSE, true, false)
+    assert c.dirt == 81u32 && c.farmland == 0u32 && c.path == 0u32 && c.roots == 0u32
+}
+
+test "till_hoe_coarse_dirt_under_block_is_untouched" {
+    let c = tt_transform(TT_COARSE, true, true)
+    assert c.dirt == 80u32 && c.farmland == 0u32
+}
+
+test "till_hoe_rooted_dirt_becomes_dirt_and_drops_hanging_roots" {
+    let c = tt_transform(TT_ROOTED, true, false)
+    assert c.dirt == 81u32 && c.farmland == 0u32 && c.roots == 81u32
+}
+
+test "till_hoe_rooted_dirt_under_block_is_untouched" {
+    let c = tt_transform(TT_ROOTED, true, true)
+    assert c.dirt == 80u32 && c.roots == 80u32
+}
+
+test "till_hoe_leaves_podzol_and_mycelium_untouched" {
+    let pz = tt_transform(TT_PODZOL, true, false)
+    assert pz.farmland == 0u32 && pz.dirt == 0u32 && pz.path == 0u32 && pz.roots == 0u32
+    let my = tt_transform(TT_MYCELIUM, true, false)
+    assert my.farmland == 0u32 && my.dirt == 0u32 && my.path == 0u32 && my.roots == 0u32
+}
+
+test "till_shovel_still_paths_coarse_dirt_and_podzol" {
+    let cc = tt_transform(TT_COARSE, false, false)
+    assert cc.path == 81u32 && cc.dirt == 0u32 && cc.farmland == 0u32 && cc.roots == 0u32
+    let pz = tt_transform(TT_PODZOL, false, false)
+    assert pz.path == 81u32 && pz.dirt == 0u32 && pz.roots == 0u32
+}
+
+test "till_shovel_paths_rooted_dirt" {
+    let c = tt_transform(TT_ROOTED, false, false)
+    assert c.path == 81u32 && c.dirt == 0u32 && c.roots == 0u32
+}

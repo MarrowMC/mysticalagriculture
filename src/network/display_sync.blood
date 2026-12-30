@@ -1,0 +1,252 @@
+namespace mysticalagriculture
+
+// Render-only server -> remote client display sync for altars, pedestals, Essence Vessels,
+// Enchanters, Tinkering Tables, and Soulium Spawners. Only public visible slot stacks are
+// sent (never hidden machine inventory), metadata travels as canonical `MCP1` patches, and
+// the client keeps a separate `MaWorld` that no server code ever reads or writes back.
+
+/// Maximum display nodes in one snapshot packet.
+pub const DISPLAY_MAX_NODES: u64 = 48u64
+/// Maximum squared distance between a player and a synced display node (64 blocks).
+pub const DISPLAY_RADIUS_SQ: f64 = 4096.0
+/// Server ticks between snapshot checks for one player (0.5 s at 20 TPS).
+pub const DISPLAY_SYNC_PERIOD: u64 = 10u64
+
+/// One render-visible stack sent to a remote client.
+@derive(Copy, Eq)
+pub struct DisplayNode {
+    /// Block position and dimension.
+    pub pos: PosKey
+    /// Block entity kind (must be a display kind).
+    pub kind: u8
+    /// Horizontal facing (`2` N, `3` S, `4` W, `5` E).
+    pub facing: u8
+    /// Whether the block entity is active (used by the spawner spin animation).
+    pub active: bool
+    /// Visible slot index (`0`/`1` for altars, `2` for Enchanter, `0` otherwise).
+    pub slot: u8
+    /// Public visible stack in `slot` (may be empty).
+    pub stack: MaStack
+    /// Matched altar recipe result hash for HUD preview (altar kinds only; `0` otherwise).
+    pub preview_hash: u64
+}
+
+/// Returns `true` for block entity kinds whose render state is display-synced.
+@budget(max_heap_allocs: 0)
+pub fn be_is_display_kind(kind: u8) -> bool {
+    kind == BE_INFUSION_ALTAR
+        || kind == BE_AWAKENING_ALTAR
+        || kind == BE_INFUSION_PEDESTAL
+        || kind == BE_AWAKENING_PEDESTAL
+        || kind == BE_ESSENCE_VESSEL
+        || kind == BE_ENCHANTER
+        || kind == BE_TINKERING_TABLE
+        || kind == BE_SPAWNER
+}
+
+/// Returns the single public visible `(slot, stack)` for a display node, or `(255, empty)`.
+/// Altars show output slot 1 when present, else input slot 0; Enchanter shows target slot 2;
+/// pedestal/vessel/table/spawner show slot 0. Hidden machine slots are never returned.
+@budget(max_heap_allocs: 0)
+pub fn display_visible_slot(kind: u8, n: MaNode) -> (u8, MaStack) {
+    if kind == BE_INFUSION_ALTAR || kind == BE_AWAKENING_ALTAR {
+        if !stack_is_empty(n.slots[1u64]) { return (1u8, n.slots[1u64]) }
+        return (0u8, n.slots[0u64])
+    }
+    if kind == BE_ENCHANTER { return (2u8, n.slots[2u64]) }
+    if kind == BE_INFUSION_PEDESTAL
+        || kind == BE_AWAKENING_PEDESTAL
+        || kind == BE_ESSENCE_VESSEL
+        || kind == BE_TINKERING_TABLE
+        || kind == BE_SPAWNER
+    {
+        return (0u8, n.slots[0u64])
+    }
+    (255u8, stack_empty())
+}
+
+/// Encodes one complete display snapshot. Returns an empty vector when `nodes` exceeds
+/// `DISPLAY_MAX_NODES`; callers treat that as "do not send".
+pub fn encode_display_snapshot(serial: u32, nodes: [DisplayNode]) -> Vec<u8> needs { marrow.WorldRead } {
+    if nodes.len() > DISPLAY_MAX_NODES || serial == 0u32 {
+        return Vec.new<u8>()
+    }
+    let w = prim.ByteWriter.with_capacity(1024u64)
+    w.push_u8(S2C_DISPLAY)
+    w.push_u32_le(serial)
+    w.push_u16_le(nodes.len().to_u16())
+    let i: u64 = 0u64
+    while i < nodes.len() {
+        let d: DisplayNode = nodes[i]
+        write_packet_pos(mut w, d.pos)
+        w.push_u8(d.kind)
+        w.push_u8(d.facing)
+        w.push_u8(if d.active { 1u8 } else { 0u8 })
+        w.push_u8(d.slot)
+        if d.kind == BE_INFUSION_ALTAR || d.kind == BE_AWAKENING_ALTAR {
+            w.push_u64_le(d.preview_hash)
+        }
+        write_packet_stack(mut w, d.stack, S2C_DISPLAY)
+        i += 1u64
+    }
+    w.into_vec()
+}
+
+/// Decodes one display snapshot packet, rejecting any malformed, unlisted kind, wrong
+/// visible slot, duplicate position, or non-display node content.
+pub fn decode_display_packet(src: [u8]) -> Option<(u32, Vec<DisplayNode>)> needs { marrow.Ui } {
+    if src.len() < 7u64 || src.len() > DISPLAY_PACKET_LIMIT { return .None }
+    let r = prim.ByteReader.new(src)
+    if r.read_u8() != .Some(S2C_DISPLAY) { return .None }
+    let .Some(serial) = r.read_u32_le() else { return .None }
+    if serial == 0u32 { return .None }
+    let .Some(count) = r.read_u16_le() else { return .None }
+    if count.to_u64() > DISPLAY_MAX_NODES { return .None }
+    let out: Vec<DisplayNode> = Vec.with_capacity<DisplayNode>(count.to_u64())
+    let i: u64 = 0u64
+    while i < count.to_u64() {
+        let .Some(pos) = read_packet_pos(mut r) else { return .None }
+        let .Some(kind) = r.read_u8() else { return .None }
+        let .Some(facing) = r.read_u8() else { return .None }
+        let .Some(active) = r.read_u8() else { return .None }
+        let .Some(slot) = r.read_u8() else { return .None }
+        if !be_is_display_kind(kind) || facing < 2u8 || facing > 5u8 || active > 1u8 {
+            return .None
+        }
+        if kind == BE_INFUSION_ALTAR || kind == BE_AWAKENING_ALTAR {
+            if slot > 1u8 { return .None }
+        } else if kind == BE_ENCHANTER {
+            if slot != 2u8 { return .None }
+        } else if slot != 0u8 {
+            return .None
+        }
+        let preview: u64 = if kind == BE_INFUSION_ALTAR || kind == BE_AWAKENING_ALTAR {
+            let .Some(ph) = r.read_u64_le() else { return .None }
+            ph
+        } else {
+            0u64
+        }
+        let .Some(stack) = read_packet_stack(mut r, S2C_DISPLAY) else { return .None }
+        let j: u64 = 0u64
+        while j < out.len() {
+            if out[j].pos == pos { return .None }
+            j += 1u64
+        }
+        out.push(DisplayNode {
+            pos, kind, facing, active: active == 1u8, slot, stack, preview_hash: preview,
+        })
+        i += 1u64
+    }
+    if !r.is_empty() { return .None }
+    .Some((serial, move out))
+}
+
+/// Applies a decoded snapshot to the client-only display world. Never mutates server
+/// state, and always ignores snapshots when an integrated server is running in this process.
+pub fn apply_display_packet(mut c: MaDisplayClient, src: [u8], has_local_server: bool) -> bool needs { marrow.Ui } {
+    if has_local_server { return false }
+    let .Some((serial, nodes)) = decode_display_packet(src) else { return false }
+    if !display_serial_newer(serial, c.serial) { return false }
+    let w: MaWorld = MaWorld.new()
+    let i: u64 = 0u64
+    while i < nodes.len() {
+        let d: DisplayNode = nodes[i]
+        let ni: u64 = world_upsert_node(mut w, d.pos, d.kind, d.facing)
+        w.nodes[ni].active = d.active
+        w.nodes[ni].preview_hash = d.preview_hash
+        w.nodes[ni].slots[d.slot.to_u64()] = d.stack
+        i += 1u64
+    }
+    c.world = w
+    c.serial = serial
+    true
+}
+
+// Serial comparison tolerates u32 wrap: incoming is newer when its modular difference
+// from current lies in 1..2^31. Rejects duplicates and regressions.
+priv fn display_serial_newer(inc: u32, cur: u32) -> bool {
+    if inc == cur || inc == 0u32 { return false }
+    if cur == 0u32 { return true }
+    let raw: i64 = inc.to_i64() - cur.to_i64()
+    let d: i64 = if raw < 0i64 { raw + 4294967296i64 } else { raw }
+    d > 0i64 && d < 2147483648i64
+}
+
+// Collects at most `DISPLAY_MAX_NODES` public visible display nodes for `pid`: same
+// dimension, node chunk loaded, chunk tracked by the player, and within 64 blocks.
+priv fn display_collect(w: MaWorld, pid: u32, mut out: Vec<DisplayNode>) needs { marrow.WorldRead } {
+    let pp: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
+    if !std.f64.is_finite(pp.x) || !std.f64.is_finite(pp.y) || !std.f64.is_finite(pp.z) { return }
+    let dim: i32 = marrow.WorldRead.player_dim(pid)
+    // A positive result can be shared only within this viewer's snapshot.
+    let tracked: Option<(i32, i32)> = .None
+    let i = 0u64
+    while i < w.nodes.len() && out.len() < DISPLAY_MAX_NODES {
+        let node: view MaNode = w.nodes[i]
+        i += 1u64
+        let pos = node.pos
+        if pos.dim != dim || !be_is_display_kind(node.kind) { continue }
+        let dx = pp.x - (pos.x.to_f64() + 0.5f64)
+        let dy = pp.y - (pos.y.to_f64() + 0.5f64)
+        let dz = pp.z - (pos.z.to_f64() + 0.5f64)
+        if dx * dx + dy * dy + dz * dz > DISPLAY_RADIUS_SQ { continue }
+        let cx = pos.x >> 4i32
+        let cz = pos.z >> 4i32
+        let known = match tracked {
+            .Some((x, z)) => x == cx && z == cz,
+            .None => false,
+        }
+        if !known {
+            if !marrow.WorldRead.is_loaded(dim, cx, cz) { continue }
+            if !marrow.WorldRead.player_tracks_chunk(pid, dim, cx, cz) { continue }
+            tracked = .Some((cx, cz))
+        }
+        let (slot, stack) = display_visible_slot(node.kind, node)
+        let altar = node.kind == BE_INFUSION_ALTAR || node.kind == BE_AWAKENING_ALTAR
+        out.push(DisplayNode {
+            pos, kind: node.kind, facing: node.facing, active: node.active,
+            slot, stack, preview_hash: if altar { node.preview_hash } else { 0u64 },
+        })
+    }
+}
+
+// Suppress an initial empty view, but send an empty one to clear an old view.
+// A failed send advances neither the serial nor the recipient's content hash.
+priv fn publish_display(mut sync: MaDisplaySync, index: u64, nodes: [DisplayNode], channel: u64, tick: u64) needs { marrow.WorldRead, marrow.Net } {
+    let peer = sync.peers[index]
+    sync.peers[index].next_tick = tick + DISPLAY_SYNC_PERIOD
+    if nodes.is_empty() && peer.last_sent.is_none() { return }
+    let serial = if sync.serial == 4294967295u32 { 1u32 } else { sync.serial + 1u32 }
+    let bytes = encode_display_snapshot(serial, nodes)
+    if bytes.len() < 5u64 || bytes.len() > DISPLAY_PACKET_LIMIT { return }
+    // The tag and serial are transport metadata, not part of the visible state.
+    let hash = std.hash.xxh64(bytes.view_of()[5u64..bytes.len()], 0u64)
+    if peer.last_sent == .Some(hash) { return }
+    if !marrow.Net.send_player(peer.pid, channel, bytes.view_of()) {
+        sync.peers[index].next_tick = tick + 1u64
+        return
+    }
+    sync.serial = serial
+    sync.peers[index].last_sent = .Some(hash)
+}
+
+pub fn display_sync_tick(mut sync: MaDisplaySync, w: MaWorld, tick: u64, chan_s2c: u64, pids: [u32]) needs { marrow.WorldRead, marrow.Net } {
+    retain_online_peers(mut sync, pids)
+    let nodes = Vec.new<DisplayNode>()
+    let i = 0u64
+    while i < pids.len() {
+        let pid = pids[i]
+        i += 1u64
+        let .Some(index) = due_display_peer(mut sync, pid, tick) else { continue }
+        nodes.clear()
+        display_collect(w, pid, mut nodes)
+        publish_display(mut sync, index, nodes.view_of(), chan_s2c, tick)
+    }
+}
+
+/// Use the same tick roster as player effects. A lone integrated viewer can
+/// already see the world; keep visiting old peers until they are pruned.
+pub fn sync_player_displays(mut st: MaLiveState, players: [u32]) needs { marrow.WorldRead, marrow.Net } {
+    if players.len() <= 1u64 && st.viewer.pid != 0u32 && st.display_sync.peers.is_empty() { return }
+    display_sync_tick(mut st.display_sync, st.world, st.server_tick, st.cat.chan_s2c, players)
+}

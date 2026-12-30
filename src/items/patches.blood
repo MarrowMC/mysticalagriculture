@@ -1,0 +1,36 @@
+namespace mysticalagriculture
+
+/// Returns `true` when `raw` is a non-empty canonical `MCP1` patch within `marrow.COMPONENT_MAX_PATCH_BYTES`.
+@budget(max_heap_allocs: 0)
+pub fn is_persistable_mcp1(raw: [u8]) -> bool {
+    raw.len() > component.PATCH_HEADER_BYTES
+        && raw.len() <= marrow.COMPONENT_MAX_PATCH_BYTES
+        && !component.is_empty_canonical_patch(raw)
+        && component.is_valid_canonical_patch(raw)
+}
+
+/// Copies a byte slice into a newly owned `Vec<u8>`.
+priv fn clone_bytes_vec(raw: [u8]) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len())
+    b.push_bytes(raw)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+// Reads the full canonical `MCP1` patch via `WorldRead.component_read` (hash 0) so server-side
+// saves preserve `minecraft:container_loot` seeds and work in hosts without a query upcall stub.
+pub fn hk_read_host_mcp1(meta_id: u32) -> Option<Vec<u8>> needs { marrow.WorldRead } {
+    if !meta_id_is_valid(meta_id) { return .None }
+    let probe: [u8; 0] = []
+    let total: i64 = marrow.WorldRead.component_read(meta_id, 0u64, mut probe)
+    if total <= 0i64 { return .None }
+    let need: u64 = total.to_u64()
+    if need <= component.PATCH_HEADER_BYTES || need > marrow.COMPONENT_MAX_PATCH_BYTES {
+        return .None
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(need, 0u8)
+    let got: i64 = marrow.WorldRead.component_read(meta_id, 0u64, mut buf.view_of_mut())
+    if got != total || !is_persistable_mcp1(buf.view_of()) {
+        return .None
+    }
+    .Some(move buf)
+}

@@ -1,0 +1,82 @@
+namespace mysticalagriculture
+
+priv fn sync_running_block(n: MaNode) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if !be_is_powered(n.kind) { return }
+    let bp: str = be_block_path(n.kind)
+    if bp.is_empty() { return }
+    let fn_s: str = facing_name(n.facing)
+    let rs: str = if n.active { "true" } else { "false" }
+    let name: str = "mysticalagriculture:${bp}[facing=${fn_s},running=${rs}]"
+    if marrow.WorldRead.block_state_id(name) is .Some(sid) {
+        marrow.WorldWrite.set_block(n.pos.dim, n.pos.x, n.pos.y, n.pos.z, sid)
+    }
+}
+
+priv fn extractor_job(cat: MaCatalog, rb: MaRecipeBook, n: MaNode) -> Option<(SoulExtractionRecipe, SoulJarData, u32)> needs { marrow.WorldRead, marrow.Data } {
+    let input = n.slots[0u64]
+    let jar = n.slots[2u64]
+    if stack_is_empty(input) || jar.item_hash != cat.h_soul_jar || jar.count != 1u32 { return .None }
+    let .Some(recipe) = match_soul_extraction(cat, rb, input) else { return .None }
+    let souls = read_soul_jar(cat, jar.meta_id)
+    let required = cat.souls[recipe.soul_idx.to_u64()].req_milli
+    if souls.soul_idx != SOUL_NONE && souls.soul_idx != recipe.soul_idx { return .None }
+    if souls.milli >= required { return .None }
+    .Some((recipe, souls, required))
+}
+
+priv fn tick_extractor(cat: MaCatalog, rb: MaRecipeBook, mut n: MaNode, rates: MachineRates) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let .Some((recipe, souls, required)) = extractor_job(cat, rb, n) else {
+        let reset = n.progress != 0i32
+        n.progress = 0i32
+        return reset
+    }
+    if n.energy < rates.cost { return false }
+    n.active = true
+    n.energy -= rates.cost
+    n.progress += 1i32
+    if n.progress < rates.ticks { return true }
+    let filled = souls
+    let _ = soul_jar_add(mut filled, recipe.soul_idx, required, recipe.souls_milli)
+    // Preserve paid progress and both inputs if the component write fails.
+    let .Some(meta) = try_write_soul_jar(cat, n.slots[2u64].meta_id, filled) else { return true }
+    let input = n.slots[0u64]
+    n.progress = 0i32
+    n.slots[2u64] = stack_new(cat.h_soul_jar, 1u32, meta)
+    n.slots[0u64] = stack_new(input.item_hash, input.count - 1u32, input.meta_id)
+    true
+}
+
+priv fn machine_work(mut st: MaLiveState, mut n: MaNode, rates: MachineRates, mut batch: ProcessingTick) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    if n.kind == BE_SPAWNER {
+        let rng = st.rng
+        let step = spawner_tick(st.cat, st.rb, mut n, rates.ticks, rates.cost, mut rng)
+        st.rng = rng
+        return step.changed
+    }
+    n.active = false
+    match n.kind {
+        BE_HARVESTER => tick_harvester(mut st, mut n, rates),
+        BE_SOUL_EXTRACTOR => tick_extractor(st.cat, st.rb, mut n, rates),
+        _ => process_items(mut batch, st.cat, st.rb, mut n, rates.ticks, rates.cost),
+    }
+}
+
+/// Commit the node once. Fuel changes must never short-circuit the work step.
+pub fn tick_machine(mut st: MaLiveState, ni: u64, mut batch: ProcessingTick) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let n = st.world.nodes[ni]
+    let rates = node_machine_stats(st.cat, n)
+    let running = n.active
+    let fueled = refuel_machine(mut n, rates)
+    let worked = machine_work(mut st, mut n, rates, mut batch)
+    if running != n.active { sync_running_block(n) }
+    else if !fueled && !worked { return }
+    st.world.nodes[ni] = n
+    hk_cache_node_metas(mut st, n)
+    st.journal.dirty = true
+    // Marrow tracks dirtiness per mod, not per block. Notify on the first
+    // change of the save tick, even if the world was already dirty.
+    if !batch.save_notified && st.server_tick % 20u64 == 0u64 {
+        marrow.Save.mark_dirty()
+        batch.save_notified = true
+    }
+}

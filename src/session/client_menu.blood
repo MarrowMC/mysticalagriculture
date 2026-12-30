@@ -1,0 +1,40 @@
+namespace mysticalagriculture
+
+// Closing retains just the serial. Late packets for that serial cannot make
+// inventory interactive again, even if the native screen is still visible.
+@derive(Copy)
+pub enum ClientMenu {
+    Closed
+    Open { snapshot: MenuView, visible: bool }
+    Closing { serial: u32 }
+}
+
+priv fn client_menu_serial(menu: ClientMenu) -> u32 {
+    match menu {
+        .Closed => 0u32,
+        .Open { snapshot, .. } => snapshot.serial,
+        .Closing { serial } => serial,
+    }
+}
+
+pub fn show_menu(mut menu: ClientMenu, next: MenuView) {
+    let shown = match menu {
+        .Closed => false,
+        .Closing { serial } => {
+            if serial == next.serial { return }
+            false
+        },
+        .Open { snapshot, visible } => visible && snapshot.serial == next.serial,
+    }
+    menu = .Open { snapshot: next, visible: shown }
+}
+
+pub fn client_menu_interactive(menu: ClientMenu) -> bool {
+    menu is .Open { .. }
+}
+
+priv fn begin_menu_close(mut menu: ClientMenu) -> bool {
+    let .Open { snapshot, .. } = menu else { return false }
+    menu = .Closing { serial: snapshot.serial }
+    true
+}

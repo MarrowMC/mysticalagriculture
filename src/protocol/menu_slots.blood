@@ -1,0 +1,69 @@
+namespace mysticalagriculture
+
+/// Container slot click action codes (wire-safe `u8`).
+pub const ACT_NONE: u8 = 0u8
+/// Left-click pickup/swap/place-all.
+pub const ACT_PICKUP_ALL: u8 = 1u8
+/// Right-click split-half / place-one.
+pub const ACT_PICKUP_HALF: u8 = 2u8
+/// Place entire carried stack.
+pub const ACT_PLACE_ALL: u8 = 3u8
+/// Place one item from carried stack.
+pub const ACT_PLACE_ONE: u8 = 4u8
+/// Shift-click quick-move.
+pub const ACT_QUICK_MOVE: u8 = 5u8
+/// Number-key swap with hotbar `0..=8`.
+pub const ACT_HOTBAR_SWAP: u8 = 6u8
+/// Drop one (`arg == 0`) or full stack (`arg == 1`).
+pub const ACT_DROP: u8 = 7u8
+/// Creative middle-click clone.
+pub const ACT_CLONE: u8 = 8u8
+/// Double-click gather matching stacks into cursor.
+pub const ACT_PICKUP_MATCHING: u8 = 9u8
+
+/// Virtual slot index inside a GUI representing the machine upgrade slot.
+pub const VSLOT_UPGRADE: i32 = 100i32
+/// Virtual slot index inside the Enchanter GUI representing the output preview slot.
+pub const VSLOT_ENCH_OUT: i32 = 101i32
+/// Base virtual slot index for the 36 player inventory slots (`200..=235`).
+pub const VSLOT_PLAYER_BASE: i32 = 200i32
+
+priv fn player_slot_index(vslot: i32) -> Option<u64> {
+    if vslot < VSLOT_PLAYER_BASE || vslot >= VSLOT_PLAYER_BASE + 36i32 { return .None }
+    .Some((vslot - VSLOT_PLAYER_BASE).to_u64())
+}
+
+/// Encodes a `marrow.SlotAction` into `(ACT_*, arg)`.
+@budget(max_heap_allocs: 0)
+pub fn encode_slot_action(act: marrow.SlotAction) -> (u8, u8) {
+    match act {
+        .None => (ACT_NONE, 0u8),
+        .PickupAll => (ACT_PICKUP_ALL, 0u8),
+        .PickupHalf => (ACT_PICKUP_HALF, 0u8),
+        .PlaceAll => (ACT_PLACE_ALL, 0u8),
+        .PlaceOne => (ACT_PLACE_ONE, 0u8),
+        .QuickMove => (ACT_QUICK_MOVE, 0u8),
+        .HotbarSwap { bar_slot } => (ACT_HOTBAR_SWAP, bar_slot),
+        .Drop { full_stack } => (ACT_DROP, if full_stack { 1u8 } else { 0u8 }),
+        .Clone => (ACT_CLONE, 0u8),
+        .PickupAllMatching => (ACT_PICKUP_MATCHING, 0u8),
+        .QuickCraft { .. } => (ACT_NONE, 0u8),
+    }
+}
+
+/// One inventory intent shared by the GUI and the server-side slot solver.
+@derive(Copy, Eq)
+pub struct MenuClick {
+    /// Clicked virtual slot index (`-1` when none).
+    pub vslot: i32
+    /// `ACT_*` code.
+    pub act: u8
+    /// Action argument (hotbar slot or drop-all).
+    pub arg: u8
+}
+
+/// Returns an empty `MenuClick`.
+@budget(max_heap_allocs: 0)
+pub fn MenuClick.none() -> MenuClick {
+    MenuClick { vslot: -1i32, act: ACT_NONE, arg: 0u8 }
+}

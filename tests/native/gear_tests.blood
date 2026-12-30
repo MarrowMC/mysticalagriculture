@@ -1,0 +1,612 @@
+namespace mysticalagriculture
+
+// Property/registration tests for BLK-01..13 and ITM-12..22 gear against pinned
+// MysticalAgriculture c1597f2 and Cucumber 26.1.2 sources.
+
+priv const EXPECTED_TOOL_DURABILITY: [u32; 6] = [2000u32, 2800u32, 4000u32, 6000u32, 0u32, 0u32]
+priv const EXPECTED_ENCHANTABILITY: [u16; 6] = [12u16, 14u16, 16u16, 18u16, 20u16, 22u16]
+
+priv fn gt_item_extras(raw: [u8], v: content.ContentPackView, name: str) -> Option<content.ItemExtras> {
+    let .Some(idx) = content.find_index(raw, content.TBL_ITEM, ma_hash(name)) else {
+        return .None
+    }
+    let .Some(entry) = v.item_extras(raw, idx) else {
+        return .None
+    }
+    .Some(v.decode_item_extras(raw, entry))
+}
+
+priv fn gt_item_ext2(raw: [u8], v: content.ContentPackView, name: str) -> Option<content.ItemExt2Def> {
+    let h: u64 = ma_hash(name)
+    let n: u32 = v.item_ext2_count()
+    let i: u32 = 0u32
+    while i < n {
+        let .Some(d) = v.item_ext2_at(raw, i) else {
+            return .None
+        }
+        if d.item_hash == h {
+            return .Some(d)
+        }
+        i += 1u32
+    }
+    .None
+}
+
+test "blk_01_13_block_properties_match_upstream" {
+    let raw: Vec<u8> = build_content_defs()
+    let r: [u8] = raw.view_of()
+
+    // BLK-01..03: 8 storage material sets; ingot blocks need stone/copper, gemstone blocks need iron.
+    let mats: [str; 8] = [
+        "prosperity", "inferium", "prudentium", "tertium",
+        "imperium", "supremium", "awakened_supremium", "soulium",
+    ]
+    let mi: u64 = 0u64
+    while mi < 8u64 {
+        let m: str = mats[mi]
+        let blast: f32 = if m == "imperium" { 5.0f32 } else { 6.0f32 }
+        let .Some(eb) = content.find_block(r, ma_hash("${m}_block")) else { assert false; return }
+        assert eb.hardness == 4.0f32 && eb.blast_res == blast
+        assert eb.min_tool_tier == content.TOOL_TIER_WOOD
+        assert eb.tool_kind_mask == content.TOOL_PICKAXE
+        assert (eb.flags & content.BLK_REQUIRES_TOOL) != 0u32
+
+        let .Some(ib) = content.find_block(r, ma_hash("${m}_ingot_block")) else { assert false; return }
+        assert ib.hardness == 5.0f32 && ib.blast_res == 6.0f32
+        assert ib.min_tool_tier == content.TOOL_TIER_STONE
+        assert ib.tool_kind_mask == content.TOOL_PICKAXE
+        assert (ib.flags & content.BLK_REQUIRES_TOOL) != 0u32
+
+        let .Some(gb) = content.find_block(r, ma_hash("${m}_gemstone_block")) else { assert false; return }
+        assert gb.hardness == 5.0f32 && gb.blast_res == 6.0f32
+        assert gb.min_tool_tier == content.TOOL_TIER_IRON
+        assert gb.tool_kind_mask == content.TOOL_PICKAXE
+        assert (gb.flags & content.BLK_REQUIRES_TOOL) != 0u32
+        mi += 1u64
+    }
+
+    // BLK-08: prosperity ores need iron, inferium ores need stone, soulium ore has no tier tag.
+    let ores: [(str, f32, u8); 5] = [
+        ("prosperity_ore", 3.0f32, content.TOOL_TIER_IRON),
+        ("deepslate_prosperity_ore", 4.5f32, content.TOOL_TIER_IRON),
+        ("inferium_ore", 3.0f32, content.TOOL_TIER_STONE),
+        ("deepslate_inferium_ore", 4.5f32, content.TOOL_TIER_STONE),
+        ("soulium_ore", 3.0f32, content.TOOL_TIER_WOOD),
+    ]
+    let oi: u64 = 0u64
+    while oi < 5u64 {
+        let (on, oh, ot) = ores[oi]
+        let .Some(ob) = content.find_block(r, ma_hash(on)) else { assert false; return }
+        assert ob.hardness == oh && ob.blast_res == 3.0f32
+        assert ob.min_tool_tier == ot && ob.tool_kind_mask == content.TOOL_PICKAXE
+        assert (ob.flags & content.BLK_REQUIRES_TOOL) != 0u32
+        oi += 1u64
+    }
+
+    // BLK-12: explosion immune, correct tool required, but no needs_*_tool tier tag upstream.
+    let wp: [(str, f32, u8); 3] = [
+        ("witherproof_block", 20.0f32, content.RENDER_SOLID),
+        ("witherproof_bricks", 20.0f32, content.RENDER_SOLID),
+        ("witherproof_glass", 18.0f32, content.RENDER_TRANSLUCENT),
+    ]
+    let wi: u64 = 0u64
+    while wi < 3u64 {
+        let (wn, wh, wr) = wp[wi]
+        let .Some(wb) = content.find_block(r, ma_hash(wn)) else { assert false; return }
+        assert wb.hardness == wh && wb.blast_res == 2000.0f32
+        assert wb.min_tool_tier == content.TOOL_TIER_WOOD
+        assert wb.min_tool_tier != content.TOOL_TIER_STONE
+        assert wb.render_layer == wr
+        assert (wb.flags & content.BLK_REQUIRES_TOOL) != 0u32
+        assert (wb.flags & content.BLK_EXPLOSION_IMMUNE) != 0u32
+        wi += 1u64
+    }
+
+    // BLK-13: machine_frame is in upstream minecraft:needs_stone_tool.
+    let .Some(mf) = content.find_block(r, ma_hash("machine_frame")) else { assert false; return }
+    assert mf.hardness == 1.5f32 && mf.blast_res == 6.0f32
+    assert mf.min_tool_tier == content.TOOL_TIER_STONE
+    assert mf.tool_kind_mask == content.TOOL_PICKAXE
+    assert (mf.flags & content.BLK_REQUIRES_TOOL) != 0u32
+    assert (mf.flags & content.BLK_OPAQUE) != 0u32
+    assert (mf.flags & content.BLK_TICKLESS) != 0u32
+}
+
+test "itm_12_vanilla_sickles_scythes_match_upstream" {
+    let raw: Vec<u8> = build_content_defs()
+    let r: [u8] = raw.view_of()
+    let .Ok(v) = content.ContentPackView.open(r) else { assert false; return }
+
+    let names: [str; 7] = ["wooden", "stone", "copper", "iron", "golden", "diamond", "netherite"]
+    let durs: [u32; 7] = [59u32, 131u32, 190u32, 250u32, 32u32, 1561u32, 2031u32]
+    let spds: [f32; 7] = [2.0f32, 4.0f32, 5.0f32, 6.0f32, 12.0f32, 8.0f32, 9.0f32]
+    let dmgs: [f32; 7] = [0.0f32, 1.0f32, 1.0f32, 2.0f32, 0.0f32, 3.0f32, 4.0f32]
+    let hts: [u8; 7] = [0u8, 1u8, 1u8, 2u8, 0u8, 3u8, 4u8]
+    let enchs: [u16; 7] = [15u16, 5u16, 13u16, 14u16, 22u16, 10u16, 15u16]
+
+    let i: u64 = 0u64
+    while i < 7u64 {
+        let vn: str = names[i]
+        let fl: u32 = if vn == "netherite" { content.ITEM_FIREPROOF } else { 0u32 }
+        let tags: [str; 7] = ["wooden", "stone", "copper", "iron", "gold", "diamond", "netherite"]
+        let rep: str = "#minecraft:${tags[i]}_tool_materials"
+
+        let .Some(sk) = content.find_item(r, ma_hash("${vn}_sickle")) else { assert false; return }
+        assert sk.max_stack == 1u16 && sk.durability == durs[i]
+        assert sk.category == content.ITEM_TOOL
+        assert sk.attack_dmg == 5.0f32 + dmgs[i] && sk.attack_speed == -3.0f32
+        assert sk.mining_speed == spds[i] * 0.5f32 && sk.harvest_tier == hts[i] && sk.enchantability == enchs[i]
+        assert sk.flags == fl
+        let .Some(ske) = gt_item_extras(r, v, "${vn}_sickle") else { assert false; return }
+        assert ske.repair_id == rep
+        assert ske.mineable_tag == "mysticalagriculture:mineable/sickle"
+
+        let .Some(sc) = content.find_item(r, ma_hash("${vn}_scythe")) else { assert false; return }
+        assert sc.max_stack == 1u16 && sc.durability == durs[i]
+        // BaseScytheItem uses p.sword -> weapon category and -2.8 attack speed.
+        assert sc.category == content.ITEM_WEAPON
+        assert sc.attack_dmg == 5.0f32 + dmgs[i] && sc.attack_speed == -2.8f32
+        assert sc.attack_speed != -3.2f32
+        assert sc.mining_speed == spds[i] && sc.harvest_tier == hts[i] && sc.enchantability == enchs[i]
+        assert sc.flags == fl
+        let .Some(sce) = gt_item_extras(r, v, "${vn}_scythe") else { assert false; return }
+        assert sce.repair_id == rep
+        assert sce.mineable_tag.is_empty()
+        i += 1u64
+    }
+}
+
+test "itm_13_14_16_essence_tool_tiers_match_upstream" {
+    let catalog = MaCatalog.new()
+    let raw: Vec<u8> = build_content_defs()
+    let r: [u8] = raw.view_of()
+    let .Ok(v) = content.ContentPackView.open(r) else { assert false; return }
+
+    let spds: [f32; 6] = [9.0f32, 11.0f32, 14.0f32, 19.0f32, 25.0f32, 30.0f32]
+    let dmgs: [f32; 6] = [4.0f32, 6.0f32, 9.0f32, 13.0f32, 20.0f32, 25.0f32]
+
+    let t: u8 = 1u8
+    while t <= 6u8 {
+        let idx: u64 = (t - 1u8).to_u64()
+        let p: str = tier_prefix(t)
+        let rep: str = "#mysticalagriculture:${p}_tool_materials"
+
+        let .Some(sw) = content.find_item(r, ma_hash("${p}_sword")) else { assert false; return }
+        assert sw.durability == EXPECTED_TOOL_DURABILITY[idx] && sw.category == content.ITEM_WEAPON
+        assert sw.attack_dmg == 4.0f32 + dmgs[idx] && sw.attack_speed == -2.4f32
+        assert sw.harvest_tier == 4u8 && sw.enchantability == EXPECTED_ENCHANTABILITY[idx]
+        assert (sw.flags & content.ITEM_NO_CREATIVE_BREAK) != 0u32
+        let .Some(swe) = gt_item_extras(r, v, "${p}_sword") else { assert false; return }
+        assert swe.repair_id == rep && swe.mineable_tag.is_empty()
+
+        let .Some(pk) = content.find_item(r, ma_hash("${p}_pickaxe")) else { assert false; return }
+        assert pk.durability == EXPECTED_TOOL_DURABILITY[idx] && pk.category == content.ITEM_TOOL
+        assert pk.attack_dmg == 2.0f32 + dmgs[idx] && pk.attack_speed == -2.8f32
+        assert pk.mining_speed == spds[idx] && pk.harvest_tier == 4u8
+
+        let .Some(sh) = content.find_item(r, ma_hash("${p}_shovel")) else { assert false; return }
+        assert sh.attack_dmg == 2.5f32 + dmgs[idx] && sh.attack_speed == -3.0f32
+        assert sh.mining_speed == spds[idx]
+
+        let .Some(ax) = content.find_item(r, ma_hash("${p}_axe")) else { assert false; return }
+        assert ax.attack_dmg == 6.0f32 + dmgs[idx] && ax.attack_speed == -3.0f32
+
+        let .Some(ho) = content.find_item(r, ma_hash("${p}_hoe")) else { assert false; return }
+        assert ho.attack_dmg == 1.0f32 && ho.attack_speed == 0.0f32
+
+        let .Some(sp) = content.find_item(r, ma_hash("${p}_spear")) else { assert false; return }
+        assert sp.category == content.ITEM_WEAPON && sp.durability == EXPECTED_TOOL_DURABILITY[idx]
+        assert sp.attack_dmg == 1.0f32 + dmgs[idx] && sp.attack_speed == -3.047619f32
+        let .Some(spe) = gt_item_extras(r, v, "${p}_spear") else { assert false; return }
+        assert spe.repair_id == rep
+
+        let .Some(sk) = content.find_item(r, ma_hash("${p}_sickle")) else { assert false; return }
+        assert sk.category == content.ITEM_TOOL && sk.durability == EXPECTED_TOOL_DURABILITY[idx]
+        assert sk.attack_dmg == 5.0f32 + dmgs[idx] && sk.attack_speed == -3.0f32
+        let .Some(ske) = gt_item_extras(r, v, "${p}_sickle") else { assert false; return }
+        assert ske.repair_id == rep && ske.mineable_tag == "mysticalagriculture:mineable/sickle"
+
+        let .Some(sy) = content.find_item(r, ma_hash("${p}_scythe")) else { assert false; return }
+        assert sy.category == content.ITEM_WEAPON && sy.durability == EXPECTED_TOOL_DURABILITY[idx]
+        assert sy.attack_dmg == 5.0f32 + dmgs[idx] && sy.attack_speed == -2.8f32
+        let .Some(sye) = gt_item_extras(r, v, "${p}_scythe") else { assert false; return }
+        assert sye.repair_id == rep && sye.mineable_tag.is_empty()
+
+        // ModItems gives every staff one slot, including awakened supremium.
+        let staff = ma_hash("${p}_staff")
+        let .Some(spec) = cat_find_tinkerable(catalog, staff) else { assert false; return }
+        assert spec.slots == 1u8
+        let .Some(st) = content.find_item(r, staff) else { assert false; return }
+        assert st.category == content.ITEM_PLAIN && st.max_stack == 1u16 && st.durability == 0u32
+        assert st.attack_dmg == 0.0f32 && st.enchantability == 0u16
+        t += 1u8
+    }
+
+    // High tiers are unbreakable-by-durability-0; low tiers have finite durability.
+    let .Some(inf_sw) = content.find_item(r, ma_hash("inferium_sword")) else { assert false; return }
+    let .Some(awk_sw) = content.find_item(r, ma_hash("awakened_supremium_sword")) else { assert false; return }
+    assert inf_sw.durability > 0u32 && awk_sw.durability == 0u32
+    assert inf_sw.durability != awk_sw.durability
+}
+
+test "itm_15_17_bows_crossbows_shears_and_rods_match_upstream" {
+    let raw: Vec<u8> = build_content_defs()
+    let r: [u8] = raw.view_of()
+    let .Ok(v) = content.ContentPackView.open(r) else { assert false; return }
+
+    let drawm: [f32; 6] = [1.1f32, 1.2f32, 1.35f32, 1.55f32, 1.80f32, 2.10f32]
+    let bonus: [f32; 6] = [1.0f32, 1.5f32, 2.0f32, 2.5f32, 3.0f32, 4.0f32]
+
+    let t: u8 = 1u8
+    while t <= 6u8 {
+        let idx: u64 = (t - 1u8).to_u64()
+        let p: str = tier_prefix(t)
+
+        let .Some(bw) = content.find_item(r, ma_hash("${p}_bow")) else { assert false; return }
+        assert bw.durability == EXPECTED_TOOL_DURABILITY[idx] && bw.category == content.ITEM_BOW
+        assert bw.enchantability == 0u16 && bw.attack_dmg == 0.0f32
+        assert gt_item_extras(r, v, "${p}_bow").is_none()
+        let .Some(bwe) = gt_item_ext2(r, v, "${p}_bow") else { assert false; return }
+        assert bwe.item_base == content.ITEM_BASE_BOW
+        assert bwe.draw_speed_mult == drawm[idx] && bwe.bonus_damage == bonus[idx]
+        assert (bwe.flags & content.MIT2_FLAG_ALLOW_FIREWORKS) == 0u8
+
+        let .Some(xb) = content.find_item(r, ma_hash("${p}_crossbow")) else { assert false; return }
+        assert xb.durability == EXPECTED_TOOL_DURABILITY[idx] && xb.category == content.ITEM_BOW
+        assert xb.enchantability == 0u16
+        assert gt_item_extras(r, v, "${p}_crossbow").is_none()
+        let .Some(xbe) = gt_item_ext2(r, v, "${p}_crossbow") else { assert false; return }
+        assert xbe.item_base == content.ITEM_BASE_CROSSBOW
+        assert (xbe.flags & content.MIT2_FLAG_ALLOW_FIREWORKS) != 0u8
+        assert xbe.draw_speed_mult == drawm[idx] && xbe.bonus_damage == bonus[idx]
+
+        let .Some(sh) = content.find_item(r, ma_hash("${p}_shears")) else { assert false; return }
+        assert sh.durability == EXPECTED_TOOL_DURABILITY[idx] && sh.mining_speed == 0.0f32
+        assert sh.enchantability == 0u16 && sh.harvest_tier == 0u8
+        assert gt_item_extras(r, v, "${p}_shears").is_none()
+        let .Some(she) = gt_item_ext2(r, v, "${p}_shears") else { assert false; return }
+        assert she.item_base == content.ITEM_BASE_SHEARS && she.transformer_len == 0u32
+
+        let .Some(rd) = content.find_item(r, ma_hash("${p}_fishing_rod")) else { assert false; return }
+        assert rd.durability == EXPECTED_TOOL_DURABILITY[idx] && rd.enchantability == 0u16
+        assert gt_item_extras(r, v, "${p}_fishing_rod").is_none()
+        let .Some(rde) = gt_item_ext2(r, v, "${p}_fishing_rod") else { assert false; return }
+        assert rde.item_base == content.ITEM_BASE_FISHING_ROD
+        t += 1u8
+    }
+}
+
+test "itm_18_armor_tiers_match_upstream_materials" {
+    let raw: Vec<u8> = build_content_defs()
+    let r: [u8] = raw.view_of()
+    let .Ok(v) = content.ContentPackView.open(r) else { assert false; return }
+
+    let arm: [u32; 6] = [40u32, 60u32, 80u32, 140u32, 280u32, 320u32]
+    let tough: [f32; 6] = [2.0f32, 2.25f32, 2.5f32, 2.75f32, 3.0f32, 3.5f32]
+    let dh: [f32; 6] = [3.0f32, 4.0f32, 4.0f32, 5.0f32, 5.0f32, 6.0f32]
+    let dc: [f32; 6] = [8.0f32, 8.0f32, 9.0f32, 9.0f32, 10.0f32, 12.0f32]
+    let dl: [f32; 6] = [6.0f32, 7.0f32, 8.0f32, 8.0f32, 8.0f32, 10.0f32]
+    let db: [f32; 6] = [4.0f32, 4.0f32, 5.0f32, 5.0f32, 6.0f32, 8.0f32]
+    let pieces: [str; 4] = ["helmet", "chestplate", "leggings", "boots"]
+    let slots: [u8; 4] = [content.ARMOR_HEAD, content.ARMOR_CHEST, content.ARMOR_LEGS, content.ARMOR_FEET]
+    let mults: [u32; 4] = [11u32, 16u32, 15u32, 13u32]
+
+    let t: u8 = 1u8
+    while t <= 6u8 {
+        let idx: u64 = (t - 1u8).to_u64()
+        let p: str = tier_prefix(t)
+        let rep: str = "#mysticalagriculture:repairs_${p}_armor"
+        let asset: str = "mysticalagriculture:${p}"
+        let defs: [f32; 4] = [dh[idx], dc[idx], dl[idx], db[idx]]
+
+        let pi: u64 = 0u64
+        while pi < 4u64 {
+            let an: str = "${p}_${pieces[pi]}"
+            let .Some(it) = content.find_item(r, ma_hash(an)) else { assert false; return }
+            assert it.max_stack == 1u16 && it.category == content.ITEM_ARMOR
+            assert it.armor_slot == slots[pi]
+            assert it.durability == arm[idx] * mults[pi]
+            assert it.armor_pts == defs[pi] && it.toughness == tough[idx]
+            assert it.knockback_res == 0.0f32
+            assert it.enchantability == EXPECTED_ENCHANTABILITY[idx]
+            let .Some(ex) = gt_item_extras(r, v, an) else { assert false; return }
+            assert ex.repair_id == rep
+            assert ex.equip_asset == asset
+            assert ex.equip_sound == "minecraft:item.armor.equip_gold"
+            pi += 1u64
+        }
+        t += 1u8
+    }
+
+    // Low vs high tier exception: armor durability keeps scaling and is never 0.
+    let .Some(inf_h) = content.find_item(r, ma_hash("inferium_helmet")) else { assert false; return }
+    let .Some(awk_h) = content.find_item(r, ma_hash("awakened_supremium_helmet")) else { assert false; return }
+    assert inf_h.durability > 0u32 && awk_h.durability > inf_h.durability
+    assert awk_h.armor_pts > inf_h.armor_pts
+    assert awk_h.toughness > inf_h.toughness
+}
+
+test "sickle queues vertical plant breaks, respects vetoes and skips recursive area harvests" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let plant = mc_hash("short_grass")
+    marrow.sim_register_block_state(sim, 91u32, "minecraft:short_grass", true, 0u32, 0.0f32, [])
+    marrow.sim_register_block_state(sim, 92u32, "minecraft:stone", false, 0u32, 1.5f32, [])
+    marrow.sim_add_named_tag(sim, marrow.TAG_KIND_BLOCK, "mysticalagriculture:mineable/sickle", [plant, mc_hash("stone")])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_BLOCK, "mysticalagriculture:mineable/sickle", [plant])
+    marrow.sim_set_data_revision(sim, 1u64)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        let sickle = stack_new(ma_hash("iron_sickle"), 1u32, 0u32)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(sickle))
+        marrow.WorldWrite.set_block(0i32, 4i32, 65i32, 4i32, 91u32)
+        marrow.WorldWrite.set_block(0i32, 5i32, 64i32, 4i32, 91u32)
+        marrow.WorldWrite.set_block(0i32, 3i32, 64i32, 4i32, 92u32)
+        let ev = marrow.event_context_empty()
+        ev.player_id = 1u32
+        ev.x = 4i32
+        ev.y = 64i32
+        ev.z = 4i32
+        ev.block_state_id = 91u32
+        ev.block_hash = plant
+        ev.flags = marrow.EV_FLAG_QUEUED
+        marrow.sim_set_event_context(sim, ev)
+        on_block_break()
+        assert marrow.sim_drain_player_break_blocks(sim) == 0u32
+        ev.flags = 0u32
+        marrow.sim_set_event_context(sim, ev)
+        on_block_break()
+        marrow.sim_set_player_break_block_veto(sim, 0i32, 5i32, 64i32, 4i32, true)
+        assert marrow.sim_drain_player_break_blocks(sim) == 1u32
+        let broken = marrow.sim_player_broken_blocks(sim)
+        assert broken.len() == 1u64 && broken[0u64].y == 65i32
+        assert marrow.WorldRead.get_block(0i32, 5i32, 64i32, 4i32) == 91u32
+        assert marrow.WorldRead.get_block(0i32, 3i32, 64i32, 4i32) == 92u32
+    }
+}
+
+test "simhost_tinkering_table_install_and_flight_augment" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let cat: MaCatalog = MaCatalog.new()
+    let h_tt: u64 = ma_hash("tinkering_table")
+    let h_chest: u64 = ma_hash("supremium_chestplate")
+    let h_flight: u64 = ma_hash("flight_augment")
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        place_test_block(sim, 1i32, 64i32, 0i32, h_tt)
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(h_chest, 1u32, 0u32)))
+        assert marrow.WorldWrite.set_player_slot(1u32, 1u16, stack_to_handle(stack_new(h_flight, 1u32, 0u32)))
+        interact_with_test_block(sim, 1u32, 1i32, 64i32, 0i32, h_tt, false)
+
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_TINKERING, 200i32, ACT_QUICK_MOVE)
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_TINKERING, 201i32, ACT_QUICK_MOVE)
+        queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_TINKERING, 0i32, ACT_QUICK_MOVE)
+        on_net_c2s()
+
+        let out_c: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 8u16))
+        assert out_c.item_hash == h_chest && out_c.count == 1u32
+        assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 1u16))
+        let ad: AugmentData = read_augments(cat, out_c.meta_id)
+        let .Some(flight) = cat_find_augment(cat, h_flight) else { assert false; return }
+        assert ad.slot0 == flight
+
+        assert marrow.WorldWrite.set_player_slot(1u32, SLOT_CHESTPLATE, stack_to_handle(out_c))
+        on_server_tick()
+        assert_player_flight(1u32, true)
+        assert marrow.WorldWrite.set_player_slot(1u32, SLOT_CHESTPLATE, marrow.stack_handle_empty())
+        on_server_tick()
+        assert_player_flight(1u32, false)
+    }
+}
+
+priv fn count_transformed_neighbors(hoe: bool, sneak: bool, attached: bool) -> u32 {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let cat = MaCatalog.new()
+    let id = if hoe { ma_hash("supremium_hoe") } else { ma_hash("supremium_shovel") }
+    let aug = if hoe { ma_hash("tilling_aoe_iv_augment") } else { ma_hash("pathing_aoe_iv_augment") }
+    let .Some(idx) = cat_find_augment(cat, aug) else { assert false; return 0u32 }
+    marrow.sim_register_block_state(sim, 701u32, "minecraft:dirt", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, 702u32, "minecraft:farmland[moisture=0]", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, 703u32, "minecraft:dirt_path", false, 0u32, 0.5f32, [])
+    let changed: u32 = 0u32
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let ad = augment_data_empty()
+        ad.slot0 = idx
+        let meta = if attached { write_augments(0u32, ad) } else { 0u32 }
+        if attached { assert read_augments(cat, meta).slot0 == idx }
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(id, 1u32, meta)))
+        let ev = marrow.event_context_empty()
+        ev.player_id = 1u32
+        ev.item_hash = id
+        ev.meta_id = meta
+        ev.hook_id = 35u16
+        ev.x = 6i32
+        ev.y = 64i32
+        ev.z = 6i32
+        ev.face = 1u8
+        ev.flags = if sneak { EV_SNEAKING } else { 0u32 }
+        let i: i32 = 0i32
+        while i < 81i32 {
+            marrow.WorldWrite.set_block(0i32, 2i32 + i % 9i32, 64i32, 2i32 + i / 9i32, 701u32)
+            i += 1i32
+        }
+        marrow.sim_set_event_context(sim, ev)
+        on_item_action()
+        i = 0i32
+        while i < 81i32 {
+            let sid = marrow.WorldRead.get_block(0i32, 2i32 + i % 9i32, 64i32, 2i32 + i / 9i32)
+            if i != 40i32 && sid != 701u32 {
+                if hoe { assert sid == 702u32 } else { assert sid == 703u32 }
+                changed += 1u32
+            }
+            i += 1i32
+        }
+    }
+    changed
+}
+
+test "area_no_augment_preserves_neighbors" { assert count_transformed_neighbors(true, false, false) == 0u32 }
+test "area_standing_hoe" { assert count_transformed_neighbors(true, false, true) == 0u32 }
+test "area_crouching_hoe" { assert count_transformed_neighbors(true, true, true) == 80u32 }
+test "area_standing_shovel" { assert count_transformed_neighbors(false, false, true) == 0u32 }
+test "area_crouching_shovel" { assert count_transformed_neighbors(false, true, true) == 80u32 }
+
+test "absorption last application belongs to player data and survives session removal" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 2u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_entity_data_mod_id(sim, MA_NS)
+    let wi = marrow.world_info_empty()
+    wi.game_time = 9601i64
+    marrow.sim_set_world_info(sim, 0i32, wi)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        apply_absorption(1u32, 0u8)
+        assert absorb_last_tick(live_entity_id(1u32)) == 9601i64
+        assert absorb_last_tick(live_entity_id(2u32)) == 0i64
+        let ev = marrow.event_context_empty()
+        ev.player_id = 1u32
+        marrow.sim_set_event_context(sim, ev)
+        on_player_leave()
+        on_player_join()
+        wi.game_time = 19201i64
+        marrow.sim_set_world_info(sim, 0i32, wi)
+        apply_absorption(1u32, 0u8)
+        assert absorb_last_tick(live_entity_id(1u32)) == 9601i64
+        wi.game_time = 19202i64
+        marrow.sim_set_world_info(sim, 0i32, wi)
+        apply_absorption(1u32, 0u8)
+        assert absorb_last_tick(live_entity_id(1u32)) == 19202i64
+    }
+}
+
+priv fn assert_player_flight(pid: u32, expected: bool) needs { marrow.Core } {
+    let .Some(lease) = claim_live_state() else { assert false; return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let state = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    assert state[0u64].abilities.len() == 1u64
+    assert state[0u64].abilities[0u64].player_id == pid
+    assert state[0u64].abilities[0u64].flight_granted == expected
+}
+
+priv layer NoIdleWaterCheck: marrow.WorldRead needs { marrow.WorldRead } {
+    fn player_item_cooldown(_pid: u32, _item: u64) -> f32 {
+        assert false
+        0.0f32
+    }
+    ..
+}
+
+test "plain equipment skips activation checks while removing previously applied effects" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let prior = ability_state_new(1u32)
+        prior.flight_granted = true
+        sl[0u64].abilities.push(prior)
+        let can = sl[0u64].cat.watering_cans[1u64]
+        assert can.tier > 0u8
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(can.item_hash, 1u32, 0u32)))
+        provide { NoIdleWaterCheck } {
+            tick_player_augments(mut sl[0u64], 1u32)
+        }
+        assert sl[0u64].abilities[0u64] == ability_state_new(1u32)
+    }
+}
+
+test "Slow Falling lasts one tick, stops when sneaking and leaves potion effects alone" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    let cat = MaCatalog.new()
+    let .Some(slow) = cat_find_augment(cat, ma_hash("slow_falling_augment")) else { assert false; return }
+    let .Some(jump) = cat_find_augment(cat, ma_hash("jump_boost_ii_augment")) else { assert false; return }
+    let gear = augment_data_empty()
+    gear.slot0 = slow
+    gear.slot1 = jump
+    let effect = mc_hash("slow_falling")
+    provide { marrow.SimHost(sim) } {
+        let boots = stack_new(ma_hash("awakened_supremium_boots"), 1u32, write_augments(0u32, gear))
+        assert marrow.WorldWrite.set_player_slot(1u32, SLOT_BOOTS, stack_to_handle(boots))
+        let desired = ability_state_new(1u32)
+        let _ = collect_armor_effects(cat, 1u32, true, mut desired)
+        assert marrow.sim_player_effect_get(sim, 1u64, effect).is_none()
+        let .Some(boost) = marrow.sim_player_effect_get(sim, 1u64, mc_hash("jump_boost")) else { assert false; return }
+        assert boost.duration_ticks == 5i32 && boost.amplifier == 1u8
+        let _ = collect_armor_effects(cat, 1u32, false, mut desired)
+        let .Some(fall) = marrow.sim_player_effect_get(sim, 1u64, effect) else { assert false; return }
+        assert fall.duration_ticks == 1i32 && fall.amplifier == 0u8
+        assert marrow.WorldWrite.player_effect(1u64, effect, 1200i32, 0u8, false, true)
+        let _ = collect_armor_effects(cat, 1u32, true, mut desired)
+        let .Some(potion) = marrow.sim_player_effect_get(sim, 1u64, effect) else { assert false; return }
+        assert potion.duration_ticks == 1200i32
+    }
+}
+
+priv layer RejectAbsorption: marrow.WorldWrite needs { marrow.WorldWrite } {
+    fn player_effect(_id: u64, _effect: u64, _duration: i32, _amplifier: u8, _ambient: bool, _particles: bool) -> bool { false }
+    ..
+}
+
+test "a rejected absorption attempt still starts the cooldown" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_entity_data_mod_id(sim, MA_NS)
+    let world = marrow.world_info_empty()
+    world.game_time = 9601i64
+    marrow.sim_set_world_info(sim, 0i32, world)
+    provide { marrow.SimHost(sim) } {
+        provide { RejectAbsorption } { apply_absorption(1u32, 1u8) }
+        world.game_time += 1i64
+        marrow.sim_set_world_info(sim, 0i32, world)
+        apply_absorption(1u32, 1u8)
+        assert absorb_last_tick(live_entity_id(1u32)) == 9601i64
+        assert marrow.sim_player_effect_get(sim, 1u64, mc_hash("absorption")).is_none()
+    }
+}
+
+test "removing or downgrading Health Boost preserves unrelated hearts" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    provide { marrow.SimHost(sim) } {
+        let previous = ability_state_new(1u32)
+        let desired = ability_state_new(1u32)
+        let v = marrow.player_vitals_empty()
+        let boosts = [4i32, 20i32]
+        let i = 0u64
+        while i < boosts.len() {
+            previous.health_boost = boosts[i]
+            desired.health_boost = if i == 0u64 { 0i32 } else { 4i32 }
+            v.max_health = 24.0f32 + previous.health_boost.to_f32()
+            v.health = v.max_health
+            marrow.sim_set_player_vitals(sim, 1u32, .Some(v))
+            sync_armor_attributes(previous, desired, v, false)
+            let .Some(after) = marrow.WorldRead.player_vitals(1u32) else { assert false; return }
+            assert after.health == 24.0f32
+            i += 1u64
+        }
+    }
+}

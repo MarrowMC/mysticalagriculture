@@ -1,0 +1,33 @@
+namespace mysticalagriculture
+
+priv const LOCAL_QUEUE_LIMIT: u64 = 64u64
+
+priv struct Transport {
+    local: Vec<LocalAction>
+    received_this_tick: u32
+    client_bytes: Vec<u8>
+    server_bytes: Vec<u8>
+}
+
+priv fn new_transport() -> Transport {
+    Transport {
+        local: Vec.new<LocalAction>(), received_this_tick: 0u32,
+        client_bytes: Vec.filled<u8>(128u64, 0u8),
+        server_bytes: Vec.filled<u8>(SNAPSHOT_LIMIT, 0u8),
+    }
+}
+
+@derive(Copy)
+pub struct LocalAction {
+    pub pid: u32
+    pub serial: u32
+    pub pkt: MaC2s
+}
+
+// Capture the session serial when the input arrives. The live handler checks
+// it again after any world or menu changes made earlier in the tick.
+priv fn queue_local_action(mut transport: Transport, pid: u32, serial: u32, pkt: MaC2s) {
+    if transport.local.len() < LOCAL_QUEUE_LIMIT {
+        transport.local.push(LocalAction { pid, serial, pkt })
+    }
+}

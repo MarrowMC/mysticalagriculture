@@ -1,0 +1,46 @@
+namespace mysticalagriculture
+
+priv fn set_shape_outline(mut b: content.ContentPackBuilder, owner: str, blk: str, boxes: [content.QuarterBox]) {
+    let sk: u16 = content.MSH2_STATE_DEFAULT
+    let empty: [content.QuarterBox; 0] = []
+    let _: bool = b.set_block_shape_msh2_channel(owner, blk, sk, content.MSH2_CH_OUTLINE, boxes)
+    let _: bool = b.set_block_shape_msh2_channel(owner, blk, sk, content.MSH2_CH_COLLISION, empty)
+    let _: bool = b.set_block_shape_msh2_channel(owner, blk, sk, content.MSH2_CH_RAYCAST, boxes)
+}
+
+pub fn register_crop_age(mut b: content.ContentPackBuilder, owner: str) {
+    add_prop(mut b, owner, "age", "0,1,2,3,4,5,6,7", content.PROP_INT, 3u8, 8u16)
+}
+
+// Also used by the addon generator. The supplying mod owns its IDs and age property.
+pub fn register_resource_crop(mut b: content.ContentPackBuilder, owner: str, cid: str) {
+    let crop_flags: u32 = content.BLK_NO_COLLISION | content.BLK_SUB_BOX_SHAPE | content.BLK_NO_SUFFOCATE | content.BLK_NO_REDSTONE_CONDUCT | content.BLK_CROP
+    let crop_box: [content.QuarterBox; 1] = [content.QuarterBox.from_pixels(0i16, 0i16, 0i16, 16i16, 4i16, 16i16)]
+    let age_h: [u64; 1] = [content.id_hash(owner, "age")]
+    let bpath: str = "${cid}_crop"
+    let spath: str = "${cid}_seeds"
+    let epath: str = "${cid}_essence"
+    b.add_block(owner, bpath, ma_blk(0.0f32, 0.0f32, 0u8, 0u16, content.RENDER_CUTOUT, crop_flags, 0u16, 0x3C8C28FFu32))
+    let _ = b.set_block_sound(owner, bpath, .Crop)
+    set_shape_outline(mut b, owner, bpath, crop_box)
+    let _: bool = b.set_block_state_props(owner, bpath, age_h)
+    let bex: content.BlockExtras = content.block_extras_default()
+    bex.flags = content.MBLX_RANDOM_TICKS | content.MBLX_BONEMEALABLE
+    bex.push_reaction = content.PUSH_POPPED
+    bex.support_rule = content.SUPPORT_TAG_BELOW
+    bex.support_tag = "mysticalagriculture:farmland_support"
+    bex.clone_item_hash = content.id_hash(owner, spath)
+    let _: bool = b.set_block_extras(owner, bpath, bex)
+
+    if owner != "mysticalagriculture" || cid != "inferium" {
+        let essence = ma_item(64u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32)
+        b.add_item_in_tab(owner, epath, essence, "mysticalagriculture", "creative_tab")
+    }
+    let seed_def: content.ItemDef = ma_item(64u16, 0u32, content.ITEM_BLOCK_ITEM, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32)
+    b.add_item_in_tab(owner, spath, seed_def, "mysticalagriculture", "creative_tab")
+    let sex: content.ItemExtras = content.item_extras_empty()
+    sex.flags = content.MITX_FLAG_USE_ITEM_DESC_PREFIX
+    sex.block_id = "${owner}:${bpath}"
+    sex.compost_chance_bps = 3000u16
+    let _: bool = b.set_item_extras(owner, spath, sex)
+}

@@ -1,0 +1,14 @@
+namespace mysticalagriculture
+
+/// `MCP1` key for Soul Jar state (8 B: `soul_idx: u8`, pad 3, `milli: u32`).
+pub const KEY_SOUL_JAR: str = "mysticalagriculture:soul_jar"
+/// `MCP1` key for Experience Capsule stored XP (4 B LE `i32`).
+pub const KEY_XP_CAPSULE: str = "mysticalagriculture:experience_capsule"
+/// `MCP1` key for Infusion Crystal consumed uses (4 B LE `u32`).
+pub const KEY_CRYSTAL_USES: str = "mysticalagriculture:crystal_uses"
+/// `MCP1` key for Watering Can filled flag (4 B LE `u32`, `0` or `1`).
+pub const KEY_WC_FILLED: str = "mysticalagriculture:watering_filled"
+/// `MCP1` key for Essence Watering Can active auto-water flag (4 B LE `u32`, `0` or `1`; drives `MITD` foil).
+pub const KEY_WC_ACTIVE: str = "mysticalagriculture:watering_active"
+/// `MCP1` key for equipped augments and AOE offset (4 B: `aug0: u8, aug1: u8, off_h_u8: u8, off_v_u8: u8`).
+pub const KEY_AUGMENTS: str = "mysticalagriculture:augments"

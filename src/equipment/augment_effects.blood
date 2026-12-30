@@ -1,0 +1,365 @@
+namespace mysticalagriculture
+
+// Augment gameplay helpers isolated from `hooks.blood` for parity with pinned
+// MysticalAgriculture 26.1.2-9.0.12 (c1597f2):
+// - `api.tinkering.AOEAugment` facing-relative AOE center/cells (incl. c34cbae8 offset controls)
+// - `augment.TillingAOEAugment` / `augment.PathingAOEAugment` crouch-gated AOE
+// - `augment.AttackAOEAugment` sweep damage, box, knockback direction and alliance gate
+// - `augment.AbsorptionAugment` 9600-tick cooldown persisted in player entity data (game time)
+// - `item.armor.EssenceChestplateItem` Awakened Supremium 11x11x11 growth cube
+
+// ============================================================================
+// AOE augment geometry (upstream `api.tinkering.AOEAugment`)
+// ============================================================================
+
+/// `Direction.DOWN` ordinal.
+pub const DIR_DOWN: u8 = 0u8
+/// `Direction.UP` ordinal.
+pub const DIR_UP: u8 = 1u8
+/// `Direction.NORTH` ordinal (`-Z`).
+pub const DIR_NORTH: u8 = 2u8
+/// `Direction.SOUTH` ordinal (`+Z`, Minecraft yaw `0`).
+pub const DIR_SOUTH: u8 = 3u8
+/// `Direction.WEST` ordinal (`-X`, Minecraft yaw `90`).
+pub const DIR_WEST: u8 = 4u8
+/// `Direction.EAST` ordinal (`+X`, Minecraft yaw `270`).
+pub const DIR_EAST: u8 = 5u8
+
+/// Returns the `Direction.getClockWise()` ordinal of a horizontal direction, or `255` otherwise.
+@budget(max_heap_allocs: 0)
+pub fn dir_clockwise(dir: u8) -> u8 {
+    if dir == DIR_NORTH { return DIR_EAST }
+    if dir == DIR_EAST { return DIR_SOUTH }
+    if dir == DIR_SOUTH { return DIR_WEST }
+    if dir == DIR_WEST { return DIR_NORTH }
+    255u8
+}
+
+/// Returns the `Direction.getCounterClockWise()` ordinal of a horizontal direction, or `255` otherwise.
+@budget(max_heap_allocs: 0)
+pub fn dir_counter_clockwise(dir: u8) -> u8 {
+    if dir == DIR_NORTH { return DIR_WEST }
+    if dir == DIR_WEST { return DIR_SOUTH }
+    if dir == DIR_SOUTH { return DIR_EAST }
+    if dir == DIR_EAST { return DIR_NORTH }
+    255u8
+}
+
+/// Maps a player yaw (degrees) to `Direction.fromYRot`: `floor(yaw / 90 + 0.5) & 3`
+/// yields SOUTH, WEST, NORTH, EAST (`3, 4, 2, 5`), matching Java `& 3` for negative yaw.
+@budget(max_heap_allocs: 0)
+pub fn facing_from_yaw(yaw_deg: f32) -> u8 {
+    let q: i32 = std.f32.floor(yaw_deg / 90.0f32 + 0.5f32).to_i32()
+    let m: i32 = q - (q / 4i32) * 4i32
+    let m2: i32 = if m < 0i32 { m + 4i32 } else { m }
+    if m2 == 0i32 { return DIR_SOUTH }
+    if m2 == 1i32 { return DIR_WEST }
+    if m2 == 2i32 { return DIR_NORTH }
+    DIR_EAST
+}
+
+priv fn dir_delta(dir: u8) -> (i32, i32, i32) {
+    if dir == DIR_DOWN { return (0i32, -1i32, 0i32) }
+    if dir == DIR_UP { return (0i32, 1i32, 0i32) }
+    if dir == DIR_NORTH { return (0i32, 0i32, -1i32) }
+    if dir == DIR_SOUTH { return (0i32, 0i32, 1i32) }
+    if dir == DIR_WEST { return (-1i32, 0i32, 0i32) }
+    if dir == DIR_EAST { return (1i32, 0i32, 0i32) }
+    (0i32, 0i32, 0i32)
+}
+
+/// World-axis center offset added to the clicked block by upstream `AOEAugment.getAOEBlocks`:
+/// UP/DOWN faces shift by `clockwise(playerFacing) * offH + playerFacing * offV`; side faces
+/// shift by `side.getCounterClockWise() * offH + UP * offV`. Offsets clamp to `-rad..=rad`.
+@budget(max_heap_allocs: 0)
+pub fn aoe_center_offset(face: u8, facing: u8, rad: i32, off_h: i32, off_v: i32) -> (i32, i32, i32) {
+    let r: i32 = if rad < 0i32 { 0i32 } else { rad }
+    let h: i32 = std.num.clamp(off_h, -r, r)
+    let v: i32 = std.num.clamp(off_v, -r, r)
+    let (hx, hy, hz): (i32, i32, i32) = if face == DIR_DOWN || face == DIR_UP {
+        let d: u8 = dir_clockwise(facing)
+        dir_delta(d)
+    } else {
+        let d: u8 = dir_counter_clockwise(face)
+        dir_delta(d)
+    }
+    let (vx, vy, vz): (i32, i32, i32) = if face == DIR_DOWN || face == DIR_UP {
+        dir_delta(facing)
+    } else {
+        (0i32, 1i32, 0i32)
+    }
+    (hx * h + vx * v, hy * h + vy * v, hz * h + vz * v)
+}
+
+/// World-axis cell delta for AOE loop indices `(u, v)` in `-rad..=rad`, matching upstream
+/// `AOEAugment.getAOEBlocks`: the working plane is fixed by `face` (X/Z for UP/DOWN, X/Y for
+/// N/S, Z/Y for E/W) and shifted by `aoe_center_offset`. The origin cell is not excluded.
+@budget(max_heap_allocs: 0)
+pub fn aoe_cell(face: u8, facing: u8, rad: i32, u: i32, v: i32, off_h: i32, off_v: i32) -> (i32, i32, i32) {
+    let (cx, cy, cz): (i32, i32, i32) = aoe_center_offset(face, facing, rad, off_h, off_v)
+    if face == DIR_DOWN || face == DIR_UP {
+        return (u + cx, cy, v + cz)
+    }
+    if face == DIR_NORTH || face == DIR_SOUTH {
+        return (u + cx, v + cy, cz)
+    }
+    (cx, v + cy, u + cz)
+}
+
+/// Horizontal plane cell `(dx, dz)` for Tilling/Pathing AOE: upstream always passes `Direction.UP`
+/// to `getAOEBlocks`, so the plane lies at the clicked block's Y and rotates with player facing.
+@budget(max_heap_allocs: 0)
+pub fn tilling_cell(facing: u8, rad: i32, u: i32, v: i32, off_h: i32, off_v: i32) -> (i32, i32) {
+    let (dx, _, dz): (i32, i32, i32) = aoe_cell(DIR_UP, facing, rad, u, v, off_h, off_v)
+    (dx, dz)
+}
+
+/// Returns the player's horizontal facing (`Direction.fromYRot`), defaulting to SOUTH when the
+/// pose is unavailable.
+pub fn aoe_player_facing(pid: u32) -> u8 needs { marrow.WorldRead } {
+    let .Some((_, yaw, _)) = marrow.WorldRead.player_pose(pid) else { return DIR_SOUTH }
+    facing_from_yaw(yaw)
+}
+
+/// Returns the largest amplifier/radius among the two augment slots whose kind is `kind`
+/// (`0` when absent or the slot index is out of catalog range).
+@budget(max_heap_allocs: 0)
+pub fn augment_amp(cat: MaCatalog, ad: AugmentData, kind: u8) -> i32 {
+    let r: i32 = 0i32
+    if ad.slot0.to_u64() < cat.augments.len() && cat.augments[ad.slot0.to_u64()].kind == kind {
+        r = cat.augments[ad.slot0.to_u64()].amp.to_i32()
+    }
+    if ad.slot1.to_u64() < cat.augments.len() && cat.augments[ad.slot1.to_u64()].kind == kind {
+        let a: i32 = cat.augments[ad.slot1.to_u64()].amp.to_i32()
+        if a > r { r = a }
+    }
+    r
+}
+
+/// Active AOE radius for an Essence Hoe (`is_hoe`) or Essence Shovel. Upstream
+/// `TillingAOEAugment` / `PathingAOEAugment` run the AOE loop only while `player.isCrouching()`;
+/// while standing the tool transforms the clicked block only.
+@budget(max_heap_allocs: 0)
+pub fn tilling_pathing_radius(cat: MaCatalog, ad: AugmentData, is_hoe: bool, sneaking: bool) -> i32 {
+    if !sneaking { return 0i32 }
+    augment_amp(cat, ad, if is_hoe { AUG_TILLING_AOE } else { AUG_PATHING_AOE })
+}
+
+// ============================================================================
+// Attack AOE (upstream `augment.AttackAOEAugment`)
+// ============================================================================
+
+/// Attack AOE horizontal box inflation per amplifier (`1.5 * amp`).
+@budget(max_heap_allocs: 0)
+pub fn attack_aoe_box_h(amp: u8) -> f64 { 1.5f64 * amp.to_f64() }
+
+/// Attack AOE vertical box inflation per amplifier (`0.25 * amp`).
+@budget(max_heap_allocs: 0)
+pub fn attack_aoe_box_v(amp: u8) -> f64 { 0.25f64 * amp.to_f64() }
+
+/// Attack AOE sweep damage (`5.0 + 5.0 * amp`; amps `1..=3` yield `10/15/20`).
+@budget(max_heap_allocs: 0)
+pub fn attack_aoe_damage(amp: u8) -> f32 { 5.0f32 + 5.0f32 * amp.to_f32() }
+
+/// Knockback direction `(x, z)` upstream passes to `knockback`: `(sin(yawRad), -cos(yawRad))`.
+@budget(max_heap_allocs: 0)
+pub fn attack_aoe_knockback_from_yaw(yaw_deg: f32) -> (f64, f64) {
+    let rad: f64 = yaw_deg.to_f64() * 0.017453292519943295f64
+    (std.f64.sin(rad), -std.f64.cos(rad))
+}
+
+/// Player-facing wrapper for `attack_aoe_knockback_from_yaw` (south when pose is unavailable).
+pub fn attack_aoe_knockback_dir(pid: u32) -> (f64, f64) needs { marrow.WorldRead } {
+    let .Some((_, yaw, _)) = marrow.WorldRead.player_pose(pid) else { return (0.0f64, -1.0f64) }
+    attack_aoe_knockback_from_yaw(yaw)
+}
+
+/// Upstream sweep gate: skip while the held item is on item cooldown or the primary target is
+/// allied to the player (`!player.isAlliedTo(target)`, checked on the primary target only).
+/// This helper never adds an item cooldown.
+@budget(max_heap_allocs: 0)
+pub fn attack_aoe_gate(item_cooldown: f32, target_allied: bool) -> bool {
+    item_cooldown <= 0.0f32 && !target_allied
+}
+
+/// One `entity_query_infos` output slot capacity for the Attack AOE probe. Kept at `16` so the
+/// live SDK takes its stack-buffer path (no heap allocation when 16 or fewer match) and `SimHost`
+/// pages from a fixed 16-slot stack buffer.
+pub const ATTACK_AOE_QUERY_CAP: u64 = 16u64
+
+/// Applies the upstream `AttackAOEAugment.onHitEntity` loop body to the first `n` query entries:
+/// `getEntitiesOfClass(LivingEntity.class, ...)` keeps living entities only
+/// (`ENTITY_FLAG_LIVING`), skips the attacker and the direct target, then calls `knockback`
+/// before `hurt`. No health gate: upstream still knocks back and calls `hurt` (which fails
+/// server-side for dead entities). `apply_damage_ex` is non-re-entrant, so sweep hits cannot
+/// re-enter the direct-hit attack hook.
+priv fn attack_aoe_apply_list(dmg: f32, aid: u32, tid: u64, aeid: ai.EntityId, kx: f64, kz: f64, ids: [ai.EntityId], infos: [marrow.EntityInfo], n: u64) needs { marrow.WorldWrite } {
+    let i: u64 = 0u64
+    while i < n && i < ids.len() && i < infos.len() {
+        let oe: ai.EntityId = ids[i]
+        let oi: marrow.EntityInfo = infos[i]
+        if !ai.EntityId.is_null(oe) && (oi.flags & marrow.ENTITY_FLAG_LIVING) != 0u32 {
+            let low: u64 = oe.bits & 0xFFFF_FFFFu64
+            if low != aid.to_u64() && low != tid {
+                let _: bool = marrow.WorldWrite.entity_knockback(oe, 0.4f32, kx, kz)
+                let _: bool = marrow.WorldWrite.apply_damage_ex(oe, mc_hash("player_attack"), dmg, aeid, 0u32, 0u8)
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Runs the Attack AOE sweep for a direct sword hit on `target_eid`. Secondary damage is a
+/// synchronous direct `minecraft:player_attack` hit (`apply_damage_ex`); no item cooldown is
+/// written. Queries with `WorldRead.entity_query_infos` using one 16-slot stack probe (returns
+/// the total match count); when more than 16 entities match, retries once with buffers sized
+/// `min(total, ENTITY_QUERY_INFOS_MAX)` for the full box and processes only that response, so
+/// there is no fixed 32-entity cap while the allocation stays bounded.
+pub fn attack_aoe_sweep(cat: MaCatalog, ad: AugmentData, aid: u32, target_eid: ai.EntityId, item_cooldown: f32) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let amp: u8 = augment_amp(cat, ad, AUG_ATTACK_AOE).to_u8()
+    if amp == 0u8 { return }
+    let aeid: ai.EntityId = live_entity_id(aid)
+    let allied: bool = marrow.WorldRead.entity_allied(aeid, target_eid)
+    if !attack_aoe_gate(item_cooldown, allied) { return }
+    let .Some(ti) = marrow.WorldRead.entity_get(target_eid) else { return }
+    let rx: f64 = attack_aoe_box_h(amp)
+    let ry: f64 = attack_aoe_box_v(amp)
+    let mn: marrow.Vec3d = marrow.Vec3d { x: ti.bb_min.x - rx, y: ti.bb_min.y - ry, z: ti.bb_min.z - rx }
+    let mx: marrow.Vec3d = marrow.Vec3d { x: ti.bb_max.x + rx, y: ti.bb_max.y + ry, z: ti.bb_max.z + rx }
+    let dmg: f32 = attack_aoe_damage(amp)
+    let (kx, kz): (f64, f64) = attack_aoe_knockback_dir(aid)
+    let tid: u64 = target_eid.bits & 0xFFFF_FFFFu64
+    let pids: [ai.EntityId; 16] = [ai.ENTITY_NULL; 16]
+    let pinfos: [marrow.EntityInfo; 16] = [marrow.entity_info_empty(); 16]
+    let total: u32 = marrow.WorldRead.entity_query_infos(ti.dim, mn, mx, 0u64, mut pids, mut pinfos)
+    if total.to_u64() <= ATTACK_AOE_QUERY_CAP {
+        attack_aoe_apply_list(dmg, aid, tid, aeid, kx, kz, pids, pinfos, total.to_u64())
+    } else {
+        let want: u64 = if total.to_u64() < marrow.ENTITY_QUERY_INFOS_MAX { total.to_u64() } else { marrow.ENTITY_QUERY_INFOS_MAX }
+        let ids: Vec<ai.EntityId> = Vec.filled<ai.EntityId>(want, ai.ENTITY_NULL)
+        let infos: Vec<marrow.EntityInfo> = Vec.filled<marrow.EntityInfo>(want, marrow.entity_info_empty())
+        let total2: u32 = marrow.WorldRead.entity_query_infos(ti.dim, mn, mx, 0u64, mut ids.view_of_mut(), mut infos.view_of_mut())
+        let written: u64 = if total2.to_u64() < want { total2.to_u64() } else { want }
+        attack_aoe_apply_list(dmg, aid, tid, aeid, kx, kz, ids.view_of(), infos.view_of(), written)
+    }
+    let pp: marrow.Vec3d = marrow.WorldRead.player_pos(aid)
+    marrow.WorldWrite.play_sound(mc_hash("entity.player.attack.sweep"), 0u64, ti.dim, pp, 1.0f32, 1.0f32, 0u16)
+}
+
+// ============================================================================
+// Absorption cooldown persistence (upstream `augment.AbsorptionAugment`)
+// ============================================================================
+
+/// Upstream cooldown and effect duration (`9600` ticks).
+pub const ABSORB_COOLDOWN_TICKS: i64 = 9600i64
+/// `MobEffectInstance` duration granted on application (`9600` ticks).
+pub const ABSORB_EFFECT_DURATION: i32 = 9600i32
+
+/// Upstream reapply test `lastApplicationTime + 9600 < gameTime`.
+@budget(max_heap_allocs: 0)
+pub fn absorption_ready(last_applied_tick: i64, now_tick: i64) -> bool {
+    now_tick > ABSORB_COOLDOWN_TICKS && last_applied_tick < now_tick - ABSORB_COOLDOWN_TICKS
+}
+
+/// Encodes the persisted `lastApplicationTime` (8 bytes LE, non-negative ticks; `<= 0` -> `0`,
+/// matching the Java `getLongOr(..., 0)` default and `gameTime >= 0`).
+@budget(max_heap_allocs: 0)
+pub fn absorb_encode_last(tick: i64) -> [u8; 8] {
+    let out: [u8; 8] = [0u8; 8]
+    let v: i64 = if tick <= 0i64 { 0i64 } else { tick }
+    wire.put_i64_le(mut out, 0u64, v)
+    out
+}
+
+/// Decodes the persisted `lastApplicationTime`; wrong length, negative/high-bit values, or
+/// missing data yield the Java default `0`.
+@budget(max_heap_allocs: 0)
+pub fn absorb_decode_last(raw: [u8]) -> i64 {
+    if raw.len() != 8u64 { return 0i64 }
+    let v: u64 = wire.get_u64_le(raw, 0u64)
+    if v > 0x7FFF_FFFF_FFFF_FFFFu64 { return 0i64 }
+    v.to_i64()
+}
+
+/// Reads `MA_AbsorptionAugment`-equivalent last-application game time from the player entity's
+/// persistent mod data (`getLongOr(..., 0)` when absent, `-1`, or malformed).
+pub fn absorb_last_tick(eid: ai.EntityId) -> i64 needs { marrow.WorldRead } {
+    if ai.EntityId.is_null(eid) { return 0i64 }
+    let buf: [u8; 8] = [0u8; 8]
+    let rc: i64 = marrow.WorldRead.entity_data_get(eid, mut buf)
+    if rc != 8i64 { return 0i64 }
+    absorb_decode_last(buf)
+}
+
+/// Upstream `AbsorptionAugment.onArmorTick`: applies Absorption (`9600` ticks, amplifier `amp`,
+/// ambient + no particles) when `lastApplicationTime + 9600 < gameTime` and stores the current
+/// `gameTime` on the player entity's persistent mod data. Persists across reconnect/reload.
+pub fn apply_absorption(pid: u32, amp: u8) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if pid == 0u32 { return }
+    let eid: ai.EntityId = live_entity_id(pid)
+    if ai.EntityId.is_null(eid) { return }
+    let dim: i32 = marrow.WorldRead.player_dim(pid)
+    let .Some(wi) = marrow.WorldRead.world_info(dim) else { return }
+    let now: i64 = wi.game_time
+    let last: i64 = absorb_last_tick(eid)
+    if !absorption_ready(last, now) { return }
+    // Even a stronger active potion that rejects this attempt starts the cooldown.
+    let _ = marrow.WorldWrite.player_effect(pid.to_u64(), mc_hash("absorption"), ABSORB_EFFECT_DURATION, amp, true, false)
+    let raw: [u8; 8] = absorb_encode_last(now)
+    let _: bool = marrow.WorldWrite.entity_data_set(eid, raw)
+}
+
+// ============================================================================
+// Awakened Supremium set bonus growth cube (upstream `EssenceChestplateItem`)
+// ============================================================================
+
+/// Cube half-extent: upstream `player.getOnPos().offset(-5,-5,-5)` through `offset(5,5,5)`.
+pub const GROWTH_CUBE_RANGE: i32 = 5i32
+
+/// Cube center from player position: `floor(x)`, `floor(y - 0.2)` (`Entity.getOnPos()`),
+/// `floor(z)`.
+@budget(max_heap_allocs: 0)
+pub fn growth_cube_center(px: f64, py: f64, pz: f64) -> (i32, i32, i32) {
+    (std.f64.floor(px).to_i32(), std.f64.floor(py - 0.2f64).to_i32(), std.f64.floor(pz).to_i32())
+}
+
+/// Per-position gate replacing upstream `if (Math.random() < 0.5) return;`: `roll100` is a
+/// uniform draw in `0..100` (`rng_u32(rng, 100)`); cells at or above `50` are ticked.
+@budget(max_heap_allocs: 0)
+pub fn growth_cube_cell_enabled(roll100: u32) -> bool {
+    roll100 >= 50u32
+}
+
+/// Ticks plants in the 11x11x11 cube centered at `(cx, cy, cz)` with the upstream 50% per-position
+/// skip. MA crops use the mod's random tick; other plants must be in `#minecraft:crops`
+/// (`state.is(BlockTags.CROPS)`) and use `WorldWrite.random_tick_block`.
+pub fn growth_cube_tick(cat: MaCatalog, cfg: MaConfig, mut rng: prim.SplitMix64, dim: i32, cx: i32, cy: i32, cz: i32) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let ids = block_identities()
+    if cat.growth_blocks.is_empty() { return }
+    let happy = mc_hash("happy_villager")
+    let zero = marrow.Vec3d { x: 0.0, y: 0.0, z: 0.0 }
+    let dy: i32 = -GROWTH_CUBE_RANGE
+    while dy <= GROWTH_CUBE_RANGE {
+        let dz: i32 = -GROWTH_CUBE_RANGE
+        while dz <= GROWTH_CUBE_RANGE {
+            let dx: i32 = -GROWTH_CUBE_RANGE
+            while dx <= GROWTH_CUBE_RANGE {
+                if growth_cube_cell_enabled(rng_u32(mut rng, 100u32)) {
+                    let p: PosKey = pos_key(dim, cx + dx, cy + dy, cz + dz)
+                    let sid: u32 = marrow.WorldRead.get_block(dim, p.x, p.y, p.z)
+                    if sid != 0u32 {
+                        let bh = scan_block_hash(mut ids, sid)
+                        if cat.growth_blocks.contains(bh) {
+                            let _ = pulse_plant(cat, cfg, mut rng, p, sid, bh, true)
+                            let at = marrow.Vec3d { x: p.x.to_f64() + rng.next_f64(), y: p.y.to_f64(), z: p.z.to_f64() + rng.next_f64() }
+                            let _ = marrow.WorldWrite.spawn_particle(dim, happy, at, zero, 0.1f32, 1u32, 0u64, 0u32)
+                        }
+                    }
+                }
+                dx += 1i32
+            }
+            dz += 1i32
+        }
+        dy += 1i32
+    }
+}

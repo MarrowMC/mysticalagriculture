@@ -1,0 +1,265 @@
+namespace mysticalagriculture
+
+// Generated-from-upstream static tables for Mystical Agriculture 26.1.2-9.0.12
+// (55 augments, 23 mob soul types, and entity-to-soul mappings).
+// Clean-room Blood data definitions; no runtime file I/O.
+
+/// Absorption I-V (armor, 9600-tick cooldown).
+pub const AUG_ABSORPTION: u8 = 1u8
+/// Luck I-III (armor).
+pub const AUG_LUCK: u8 = 2u8
+/// Health Boost I-V (armor, +4 * amp max health).
+pub const AUG_HEALTH_BOOST: u8 = 3u8
+/// Pathing AOE I-IV (shovel).
+pub const AUG_PATHING_AOE: u8 = 4u8
+/// Nausea Resistance (helmet).
+pub const AUG_NAUSEA_RES: u8 = 5u8
+/// Night Vision (helmet).
+pub const AUG_NIGHT_VISION: u8 = 6u8
+/// Water Breathing (helmet).
+pub const AUG_WATER_BREATHING: u8 = 7u8
+/// Jump Boost I-III (boots).
+pub const AUG_JUMP_BOOST: u8 = 8u8
+/// Speed I-III (leggings).
+pub const AUG_SPEED: u8 = 9u8
+/// Mining AOE I-IV (pickaxe, axe, shovel).
+pub const AUG_MINING_AOE: u8 = 10u8
+/// Tilling AOE I-IV (hoe).
+pub const AUG_TILLING_AOE: u8 = 11u8
+/// Blindness Resistance (helmet).
+pub const AUG_BLINDNESS_RES: u8 = 12u8
+/// Fire Resistance (armor).
+pub const AUG_FIRE_RES: u8 = 13u8
+/// Step Assist (leggings, boots, +1.0 step height when not sneaking).
+pub const AUG_STEP_ASSIST: u8 = 14u8
+/// Strength I-III (sword, +5 * amp attack damage).
+pub const AUG_STRENGTH: u8 = 15u8
+/// Haste I-III (chestplate).
+pub const AUG_HASTE: u8 = 16u8
+/// No Fall Damage (boots).
+pub const AUG_NO_FALL: u8 = 17u8
+/// Slow Falling (boots).
+pub const AUG_SLOW_FALLING: u8 = 18u8
+/// Attack AOE I-III (sword).
+pub const AUG_ATTACK_AOE: u8 = 19u8
+/// Weakness Resistance (chestplate).
+pub const AUG_WEAKNESS_RES: u8 = 20u8
+/// Slowness Resistance (leggings).
+pub const AUG_SLOWNESS_RES: u8 = 21u8
+/// Poison Resistance (armor).
+pub const AUG_POISON_RES: u8 = 22u8
+/// Mining Fatigue Resistance (armor).
+pub const AUG_MINING_FATIGUE_RES: u8 = 23u8
+/// Hunger Resistance (helmet).
+pub const AUG_HUNGER_RES: u8 = 24u8
+/// Wither Resistance (armor).
+pub const AUG_WITHER_RES: u8 = 25u8
+/// Creative Flight (chestplate).
+pub const AUG_FLIGHT: u8 = 26u8
+
+/// Static metadata for one of the 55 Mystical Agriculture augments.
+pub struct AugmentSpec {
+    /// Short augment ID (e.g. `"flight"`).
+    pub id: str
+    /// English display name (e.g. `"Flight"`).
+    pub display: str
+    /// Item ID hash of `mysticalagriculture:<id>_augment`.
+    pub item_hash: u64
+    /// Augment kind (`AUG_*`).
+    pub kind: u8
+    /// Minimum tinkerable tier (`1..=5`).
+    pub tier: u8
+    /// Amplifier or AOE radius.
+    pub amp: u8
+    /// Bitmask of compatible `ATYPE_*` slots.
+    pub type_mask: u32
+    /// Primary 24-bit RGB tint color.
+    pub color_primary: u32
+    /// Secondary 24-bit RGB tint color.
+    pub color_secondary: u32
+}
+
+/// Static metadata for one of the 23 mob soul types.
+pub struct SoulTypeSpec {
+    /// Short soul type ID (e.g. `"zombie"`).
+    pub id: str
+    /// English display name (e.g. `"Zombie"`).
+    pub display: str
+    /// Canonical hash of `mysticalagriculture:<id>`.
+    pub id_hash: u64
+    /// Souls required to fill one Soul Jar, in milli-souls (`req * 1000`).
+    pub req_milli: u32
+    /// 24-bit RGB jar tint color.
+    pub color_rgb: u32
+    /// Whether this mob is passive for Soulium Dagger attunement.
+    pub passive: bool
+    /// Optional required mod ID (empty for vanilla mobs).
+    pub req_mod: str
+    /// Snapshot of the current world’s mod requirements.
+    pub enabled: bool
+}
+
+/// Entity type hash to `SoulTypeSpec` index mapping.
+@derive(Copy, Eq)
+pub struct SoulEntityMap {
+    /// Canonical entity type hash.
+    pub entity_hash: u64
+    /// Index into `soul_types` (`0..23`).
+    pub soul_idx: u8
+}
+
+priv fn mk_aug(id: str, display: str, kind: u8, tier: u8, amp: u8, type_mask: u32, c0: u32, c1: u32) -> AugmentSpec {
+    let p: str = "${id}_augment"
+    AugmentSpec {
+        id: id.clone()
+        display: display.clone()
+        item_hash: ma_hash(p)
+        kind
+        tier
+        amp
+        type_mask
+        color_primary: c0
+        color_secondary: c1
+    }
+}
+
+priv fn mk_soul(id: str, display: str, req: u32, color_rgb: u32, passive: bool, req_mod: str) -> SoulTypeSpec {
+    SoulTypeSpec {
+        id: id.clone()
+        display: display.clone()
+        id_hash: ma_hash(id)
+        req_milli: req * 1000u32
+        color_rgb
+        passive
+        req_mod: req_mod.clone()
+        enabled: req_mod.is_empty()
+    }
+}
+
+/// Builds the complete 55-entry augment specification table.
+pub fn build_augment_specs() -> Vec<AugmentSpec> {
+    let v: Vec<AugmentSpec> = Vec.with_capacity<AugmentSpec>(55u64)
+    v.push(mk_aug("absorption_i", "Absorption I", 1u8, 1u8, 0u8, 0x4u32, 0x9DA2A5u32, 0xA8BFC4u32))
+    v.push(mk_aug("luck_i", "Luck I", 2u8, 1u8, 0u8, 0x4u32, 0xBDDCB0u32, 0x85997Au32))
+    v.push(mk_aug("health_boost_i", "Health Boost I", 3u8, 1u8, 1u8, 0x4u32, 0xC6A5AAu32, 0x3B3030u32))
+    v.push(mk_aug("pathing_aoe_i", "Pathing AOE I", 4u8, 1u8, 1u8, 0x40u32, 0xAAA497u32, 0x858076u32))
+    v.push(mk_aug("nausea_resistance", "Nausea Resistance", 5u8, 1u8, 0u8, 0x10000u32, 0x66BF00u32, 0x1F8057u32))
+    v.push(mk_aug("night_vision", "Night Vision", 6u8, 2u8, 0u8, 0x10000u32, 0xEEE050u32, 0x2B1E74u32))
+    v.push(mk_aug("water_breathing", "Water Breathing", 7u8, 2u8, 0u8, 0x10000u32, 0xF2FFFFu32, 0x5AAFCFu32))
+    v.push(mk_aug("absorption_ii", "Absorption II", 1u8, 2u8, 1u8, 0x4u32, 0x959FA5u32, 0x8DBAC4u32))
+    v.push(mk_aug("jump_boost_i", "Jump Boost I", 8u8, 2u8, 0u8, 0x80000u32, 0xFAFAFAu32, 0x82A0ABu32))
+    v.push(mk_aug("health_boost_ii", "Health Boost II", 3u8, 2u8, 2u8, 0x4u32, 0xC6848Eu32, 0x3B2524u32))
+    v.push(mk_aug("speed_i", "Speed I", 9u8, 2u8, 1u8, 0x40000u32, 0xAD8987u32, 0x241918u32))
+    v.push(mk_aug("mining_aoe_i", "Mining AOE I", 10u8, 2u8, 1u8, 0xE0u32, 0xEEFFFBu32, 0x77BCBDu32))
+    v.push(mk_aug("tilling_aoe_i", "Tilling AOE I", 11u8, 2u8, 1u8, 0x100u32, 0xB9A494u32, 0x594E46u32))
+    v.push(mk_aug("pathing_aoe_ii", "Pathing AOE II", 4u8, 2u8, 2u8, 0x40u32, 0xAA9E84u32, 0x857B67u32))
+    v.push(mk_aug("blindness_resistance", "Blindness Resistance", 12u8, 2u8, 0u8, 0x10000u32, 0x500080u32, 0x270040u32))
+    v.push(mk_aug("absorption_iii", "Absorption III", 1u8, 3u8, 2u8, 0x4u32, 0x8E9BA5u32, 0x71B4C4u32))
+    v.push(mk_aug("luck_ii", "Luck II", 2u8, 3u8, 1u8, 0x4u32, 0x7EDC58u32, 0x5C993Du32))
+    v.push(mk_aug("fire_resistance", "Fire Resistance", 13u8, 3u8, 0u8, 0x4u32, 0xFFAA3Fu32, 0x623E4Eu32))
+    v.push(mk_aug("jump_boost_ii", "Jump Boost II", 8u8, 3u8, 1u8, 0x80000u32, 0xFAFAFAu32, 0x6E9AABu32))
+    v.push(mk_aug("step_assist", "Step Assist", 14u8, 3u8, 0u8, 0xC0000u32, 0xFC4F00u32, 0x602600u32))
+    v.push(mk_aug("health_boost_iii", "Health Boost III", 3u8, 3u8, 3u8, 0x4u32, 0xC66473u32, 0x3B1A19u32))
+    v.push(mk_aug("strength_i", "Strength I", 15u8, 3u8, 1u8, 0x10u32, 0xFFFEBCu32, 0xCCA769u32))
+    v.push(mk_aug("speed_ii", "Speed II", 9u8, 3u8, 2u8, 0x40000u32, 0xAD7673u32, 0x241311u32))
+    v.push(mk_aug("haste_i", "Haste I", 16u8, 3u8, 0u8, 0x20000u32, 0xBAB34Au32, 0x807933u32))
+    v.push(mk_aug("no_fall_damage", "No Fall Damage", 17u8, 3u8, 0u8, 0x80000u32, 0x0092F4u32, 0x004272u32))
+    v.push(mk_aug("slow_falling", "Slow Falling", 18u8, 3u8, 0u8, 0x80000u32, 0xFFEFD1u32, 0xA5957Au32))
+    v.push(mk_aug("mining_aoe_ii", "Mining AOE II", 10u8, 3u8, 2u8, 0xE0u32, 0xE6FFFAu32, 0x54BBBDu32))
+    v.push(mk_aug("attack_aoe_i", "Attack AOE I", 19u8, 3u8, 1u8, 0x10u32, 0xFF6666u32, 0x702D2Du32))
+    v.push(mk_aug("tilling_aoe_ii", "Tilling AOE II", 11u8, 3u8, 2u8, 0x100u32, 0xB99A81u32, 0x59483Cu32))
+    v.push(mk_aug("pathing_aoe_iii", "Pathing AOE III", 4u8, 3u8, 3u8, 0x40u32, 0xAA9970u32, 0x857558u32))
+    v.push(mk_aug("weakness_resistance", "Weakness Resistance", 20u8, 3u8, 0u8, 0x20000u32, 0xBF007Cu32, 0x800053u32))
+    v.push(mk_aug("slowness_resistance", "Slowness Resistance", 21u8, 3u8, 0u8, 0x40000u32, 0x333333u32, 0x111111u32))
+    v.push(mk_aug("absorption_iv", "Absorption IV", 1u8, 4u8, 3u8, 0x4u32, 0x8698A5u32, 0x56AFC4u32))
+    v.push(mk_aug("poison_resistance", "Poison Resistance", 22u8, 4u8, 0u8, 0x4u32, 0x76DB4Cu32, 0x364B15u32))
+    v.push(mk_aug("jump_boost_iii", "Jump Boost III", 8u8, 4u8, 2u8, 0x80000u32, 0xFAFAFAu32, 0x5995ABu32))
+    v.push(mk_aug("health_boost_iv", "Health Boost IV", 3u8, 4u8, 4u8, 0x4u32, 0xC64357u32, 0x3B0F0Du32))
+    v.push(mk_aug("strength_ii", "Strength II", 15u8, 4u8, 2u8, 0x10u32, 0xFFFDA6u32, 0xCC9A48u32))
+    v.push(mk_aug("speed_iii", "Speed III", 9u8, 4u8, 3u8, 0x40000u32, 0xAD6460u32, 0x240E0Bu32))
+    v.push(mk_aug("haste_ii", "Haste II", 16u8, 4u8, 1u8, 0x20000u32, 0xBAB125u32, 0x80771Au32))
+    v.push(mk_aug("mining_aoe_iii", "Mining AOE III", 10u8, 4u8, 3u8, 0xE0u32, 0xDDFFF8u32, 0x31BBBDu32))
+    v.push(mk_aug("attack_aoe_ii", "Attack AOE II", 19u8, 4u8, 2u8, 0x10u32, 0xFF3333u32, 0x701616u32))
+    v.push(mk_aug("tilling_aoe_iii", "Tilling AOE III", 11u8, 4u8, 3u8, 0x100u32, 0xB98F6Fu32, 0x594333u32))
+    v.push(mk_aug("pathing_aoe_iv", "Pathing AOE IV", 4u8, 4u8, 4u8, 0x40u32, 0xAA935Du32, 0x857049u32))
+    v.push(mk_aug("mining_fatigue_resistance", "Mining Fatigue Resistance", 23u8, 4u8, 0u8, 0x4u32, 0xADB4E4u32, 0x101534u32))
+    v.push(mk_aug("hunger_resistance", "Hunger Resistance", 24u8, 4u8, 0u8, 0x10000u32, 0x6C8000u32, 0x364000u32))
+    v.push(mk_aug("absorption_v", "Absorption V", 1u8, 5u8, 4u8, 0x4u32, 0x7E95A5u32, 0x3AAAC4u32))
+    v.push(mk_aug("luck_iii", "Luck III", 2u8, 5u8, 2u8, 0x4u32, 0x3FDC00u32, 0x339900u32))
+    v.push(mk_aug("wither_resistance", "Wither Resistance", 25u8, 5u8, 0u8, 0x4u32, 0x764857u32, 0x1A1616u32))
+    v.push(mk_aug("health_boost_v", "Health Boost V", 3u8, 5u8, 5u8, 0x4u32, 0xC6223Bu32, 0x3B0402u32))
+    v.push(mk_aug("strength_iii", "Strength III", 15u8, 5u8, 4u8, 0x10u32, 0xFFFD90u32, 0xCC8E27u32))
+    v.push(mk_aug("haste_iii", "Haste III", 16u8, 5u8, 2u8, 0x20000u32, 0xBAAF00u32, 0x807500u32))
+    v.push(mk_aug("flight", "Flight", 26u8, 5u8, 0u8, 0x20000u32, 0xCBD6D6u32, 0x556B6Bu32))
+    v.push(mk_aug("mining_aoe_iv", "Mining AOE IV", 10u8, 5u8, 4u8, 0xE0u32, 0xD5FFF6u32, 0x0EBABDu32))
+    v.push(mk_aug("attack_aoe_iii", "Attack AOE III", 19u8, 5u8, 3u8, 0x10u32, 0xFF0000u32, 0x700000u32))
+    v.push(mk_aug("tilling_aoe_iv", "Tilling AOE IV", 11u8, 5u8, 4u8, 0x100u32, 0xB9855Cu32, 0x593D29u32))
+    v
+}
+
+/// Builds the complete 23-entry mob soul type table.
+pub fn build_soul_type_specs() -> Vec<SoulTypeSpec> {
+    let v: Vec<SoulTypeSpec> = Vec.with_capacity<SoulTypeSpec>(23u64)
+    v.push(mk_soul("pig", "Pig", 8u32, 0xF0A5A2u32, true, ""))
+    v.push(mk_soul("chicken", "Chicken", 8u32, 0xA1A1A1u32, true, ""))
+    v.push(mk_soul("cow", "Cow", 8u32, 0x443626u32, true, ""))
+    v.push(mk_soul("sheep", "Sheep", 8u32, 0xE7E7E7u32, true, ""))
+    v.push(mk_soul("squid", "Squid", 6u32, 0x223B4Du32, true, ""))
+    v.push(mk_soul("fish", "Fish", 6u32, 0xC1A76Au32, true, ""))
+    v.push(mk_soul("slime", "Slime", 12u32, 0x51A03Eu32, false, ""))
+    v.push(mk_soul("turtle", "Turtle", 6u32, 0x00AFAFu32, true, ""))
+    v.push(mk_soul("armadillo", "Armadillo", 6u32, 0xB67B76u32, true, ""))
+    v.push(mk_soul("zombie", "Zombie", 10u32, 0x799C65u32, false, ""))
+    v.push(mk_soul("skeleton", "Skeleton", 10u32, 0xC1C1C1u32, false, ""))
+    v.push(mk_soul("creeper", "Creeper", 10u32, 0x0DA70Bu32, false, ""))
+    v.push(mk_soul("spider", "Spider", 10u32, 0x342D27u32, false, ""))
+    v.push(mk_soul("phantom", "Phantom", 6u32, 0x374377u32, false, ""))
+    v.push(mk_soul("rabbit", "Rabbit", 6u32, 0x995F40u32, true, ""))
+    v.push(mk_soul("breeze", "Breeze", 4u32, 0x7982C7u32, false, ""))
+    v.push(mk_soul("blaze", "Blaze", 10u32, 0xF6B201u32, false, ""))
+    v.push(mk_soul("ghast", "Ghast", 4u32, 0xF9F9F9u32, false, ""))
+    v.push(mk_soul("enderman", "Enderman", 8u32, 0x161616u32, false, ""))
+    v.push(mk_soul("wither_skeleton", "Wither Skeleton", 8u32, 0x141414u32, false, ""))
+    v.push(mk_soul("blizz", "Blizz", 6u32, 0x7BD4FFu32, false, "thermal"))
+    v.push(mk_soul("blitz", "Blitz", 6u32, 0xECFEFCu32, false, "thermal"))
+    v.push(mk_soul("basalz", "Basalz", 6u32, 0x363840u32, false, "thermal"))
+    v
+}
+
+/// Builds the entity-type-hash to mob-soul-type index mapping.
+pub fn build_soul_entity_map() -> Vec<SoulEntityMap> {
+    let v: Vec<SoulEntityMap> = Vec.with_capacity<SoulEntityMap>(32u64)
+    v.push(SoulEntityMap { entity_hash: mc_hash("pig"), soul_idx: 0u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("chicken"), soul_idx: 1u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("cow"), soul_idx: 2u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("sheep"), soul_idx: 3u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("squid"), soul_idx: 4u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("cod"), soul_idx: 5u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("salmon"), soul_idx: 5u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("tropical_fish"), soul_idx: 5u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("pufferfish"), soul_idx: 5u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("slime"), soul_idx: 6u8 })
+    v.push(SoulEntityMap { entity_hash: content.id_hash("tconstruct", "earth_slime"), soul_idx: 6u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("turtle"), soul_idx: 7u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("armadillo"), soul_idx: 8u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("zombie"), soul_idx: 9u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("zombie_villager"), soul_idx: 9u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("husk"), soul_idx: 9u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("drowned"), soul_idx: 9u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("skeleton"), soul_idx: 10u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("stray"), soul_idx: 10u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("creeper"), soul_idx: 11u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("spider"), soul_idx: 12u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("cave_spider"), soul_idx: 12u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("phantom"), soul_idx: 13u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("rabbit"), soul_idx: 14u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("breeze"), soul_idx: 15u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("blaze"), soul_idx: 16u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("ghast"), soul_idx: 17u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("enderman"), soul_idx: 18u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("wither_skeleton"), soul_idx: 19u8 })
+    v.push(SoulEntityMap { entity_hash: content.id_hash("thermal", "blizz"), soul_idx: 20u8 })
+    v.push(SoulEntityMap { entity_hash: content.id_hash("thermal", "blitz"), soul_idx: 21u8 })
+    v.push(SoulEntityMap { entity_hash: content.id_hash("thermal", "basalz"), soul_idx: 22u8 })
+    v
+}

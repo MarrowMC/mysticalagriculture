@@ -1,0 +1,82 @@
+namespace mysticalagriculture
+
+priv fn ma_blk(
+    hardness: f32,
+    blast: f32,
+    min_tier: u8,
+    tool_mask: u16,
+    layer: u8,
+    flags: u32,
+    state_bits: u16,
+    map_color: u32,
+) -> content.BlockDef {
+    content.BlockDef {
+        id_hash: 0u64
+        name_off: 0u32
+        name_len: 0u32
+        hardness
+        blast_res: blast
+        light_level: 0u8
+        min_tool_tier: min_tier
+        tool_kind_mask: tool_mask
+        render_layer: layer
+        flags
+        state_bits
+        model_id: 0u32
+        loot_table_id: 0u32
+        map_color
+    }
+}
+
+priv fn ma_item(
+    max_stack: u16,
+    durability: u32,
+    category: u8,
+    attack_dmg: f32,
+    attack_speed: f32,
+    mining_speed: f32,
+    harvest_tier: u8,
+    enchantability: u16,
+    flags: u32,
+) -> content.ItemDef {
+    content.ItemDef {
+        id_hash: 0u64
+        name_off: 0u32
+        name_len: 0u32
+        max_stack
+        durability
+        rarity: content.RARITY_COMMON
+        category
+        attack_dmg
+        attack_speed
+        mining_speed
+        harvest_tier
+        enchantability
+        armor_slot: content.ARMOR_NONE
+        armor_pts: 0.0f32
+        toughness: 0.0f32
+        knockback_res: 0.0f32
+        energy_cap: 0u64
+        nutrition: 0u16
+        saturation: 0.0f32
+        flags
+        block_id: 0u32
+        model_id: 0u32
+        tab_id: content.CREATIVE_TAB_UNASSIGNED
+    }
+}
+
+priv fn add_prop(mut b: content.ContentPackBuilder, owner: str, path: str, values: str, kind: u8, bits: u8, count: u16) {
+    b.add_state_prop(owner, path, values, content.StatePropSpec {
+        id_hash: 0u64
+        name_off: 0u32
+        name_len: 0u32
+        values_off: 0u32
+        values_len: 0u32
+        kind
+        bit_width: bits
+        value_count: count
+        min_val: 0i16
+        default_val: 0u16
+    })
+}

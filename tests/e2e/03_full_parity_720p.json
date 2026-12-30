@@ -4274,7 +4274,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/execute if items entity @p hotbar.0 minecraft:diamond_sword[minecraft:enchantments~[{enchantments:\"minecraft:unbreaking\",levels:2},{enchantments:\"minecraft:sharpness\",levels:1}]] run setblock 13 80 -30 minecraft:emerald_block"
+        "text": "/execute if items entity @p hotbar.8 minecraft:diamond_sword[minecraft:enchantments~[{enchantments:\"minecraft:unbreaking\",levels:2},{enchantments:\"minecraft:sharpness\",levels:1}]] run setblock 13 80 -30 minecraft:emerald_block"
       }
     },
     {
@@ -4333,6 +4333,53 @@
       "path": "/act",
       "body": {
         "type": "mouse_move",
+        "x": 248,
+        "y": 252,
+        "space": "gui"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "ShiftLeft",
+        "action": "down"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 248,
+        "y": 252,
+        "button": 0,
+        "action": "tap",
+        "space": "gui"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "ShiftLeft",
+        "action": "up"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
         "x": 266,
         "y": 252,
         "space": "gui"
@@ -4380,7 +4427,7 @@
       "path": "/act",
       "body": {
         "type": "mouse_move",
-        "x": 284,
+        "x": 392,
         "y": 252,
         "space": "gui"
       }
@@ -4399,54 +4446,7 @@
       "path": "/act",
       "body": {
         "type": "click",
-        "x": 284,
-        "y": 252,
-        "button": 0,
-        "action": "tap",
-        "space": "gui"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "key",
-        "key": "ShiftLeft",
-        "action": "up"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "ticks": 3
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "mouse_move",
-        "x": 248,
-        "y": 252,
-        "space": "gui"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "key",
-        "key": "ShiftLeft",
-        "action": "down"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "click",
-        "x": 248,
+        "x": 392,
         "y": 252,
         "button": 0,
         "action": "tap",
@@ -4905,7 +4905,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p armor.head from entity @p hotbar.0"
+        "text": "/item replace entity @p armor.head from entity @p hotbar.8"
       }
     },
     {
@@ -4913,7 +4913,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p hotbar.0 with minecraft:air"
+        "text": "/item replace entity @p hotbar.8 with minecraft:air"
       }
     },
     {
@@ -5198,7 +5198,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p armor.chest from entity @p hotbar.0"
+        "text": "/item replace entity @p armor.chest from entity @p hotbar.8"
       }
     },
     {
@@ -5206,7 +5206,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p hotbar.0 with minecraft:air"
+        "text": "/item replace entity @p hotbar.8 with minecraft:air"
       }
     },
     {
@@ -5491,7 +5491,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p armor.legs from entity @p hotbar.0"
+        "text": "/item replace entity @p armor.legs from entity @p hotbar.8"
       }
     },
     {
@@ -5499,7 +5499,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p hotbar.0 with minecraft:air"
+        "text": "/item replace entity @p hotbar.8 with minecraft:air"
       }
     },
     {
@@ -5729,7 +5729,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p armor.feet from entity @p hotbar.0"
+        "text": "/item replace entity @p armor.feet from entity @p hotbar.8"
       }
     },
     {
@@ -5737,7 +5737,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p hotbar.0 with minecraft:air"
+        "text": "/item replace entity @p hotbar.8 with minecraft:air"
       }
     },
     {
@@ -6254,7 +6254,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p armor.head from entity @p hotbar.0"
+        "text": "/item replace entity @p armor.head from entity @p hotbar.8"
       }
     },
     {
@@ -6262,7 +6262,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p hotbar.0 with minecraft:air"
+        "text": "/item replace entity @p hotbar.8 with minecraft:air"
       }
     },
     {
@@ -6492,7 +6492,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p armor.chest from entity @p hotbar.0"
+        "text": "/item replace entity @p armor.chest from entity @p hotbar.8"
       }
     },
     {
@@ -6500,7 +6500,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p hotbar.0 with minecraft:air"
+        "text": "/item replace entity @p hotbar.8 with minecraft:air"
       }
     },
     {
@@ -6864,7 +6864,7 @@
       "path": "/act",
       "body": {
         "type": "select_hotbar",
-        "slot": 0
+        "slot": 8
       }
     },
     {

@@ -1,0 +1,49 @@
+namespace mysticalagriculture
+
+priv fn append_crop_recipes(mut v: Vec<InfusionRecipe>, mut reprocessor: Vec<ReprocessorRecipe>, crops: [CropSpec], start: u64) {
+    let pros_base: u64 = ma_hash("prosperity_seed_base")
+    let soul_base: u64 = ma_hash("soulium_seed_base")
+    let i = start
+    while i < crops.len() {
+        let c: view CropSpec = crops[i]
+        reprocessor.push(ReprocessorRecipe { input_hash: c.seed_hash, result_hash: c.essence_hash, result_count: 2u32 })
+        if c.id != "inferium" {
+            let ess_h: u64 = tier_essence_hash(c.tier_val)
+            let base_h: u64 = if c.is_mob { soul_base } else { pros_base }
+            let mat: IngSpec = match c.mat_kind {
+                MAT_TAG => ing_tag(c.mat_hash),
+                MAT_SOUL_JAR => ing_soul_jar(c.mat_soul_idx),
+                MAT_XP_CAPSULE => ing_xp_cap(),
+                _ => ing_item(c.mat_hash),
+            }
+            let ess: IngSpec = ing_item(ess_h)
+            v.push(InfusionRecipe {
+                input: ing_item(base_h)
+                count: 8u8
+                ings: [mat, ess, mat, ess, mat, ess, mat, ess]
+                result_hash: c.seed_hash
+                result_count: 1u32
+                transfer_components: false
+                crop_idx: .Some(i)
+            })
+        }
+        i += 1u64
+    }
+}
+
+// One infusion and one reprocessor recipe per addon. Built-ins are never moved.
+priv fn clear_addon_crops(mut cat: MaCatalog, mut book: MaRecipeBook) {
+    let start = cat.crop_index.builtin_count
+    if cat.crops.len() <= start { return }
+    book.infusion.truncate(book.infusion.len() - (cat.crops.len() - start))
+    book.reprocessor.truncate(start)
+    remove_extra_crops(mut cat)
+}
+
+priv fn replace_addon_crops(mut cat: MaCatalog, mut book: MaRecipeBook, mut extra: Vec<CropSpec>) {
+    clear_addon_crops(mut cat, mut book)
+    if extra.is_empty() { return }
+    let start = cat.crops.len()
+    add_extra_crops(mut cat, mut extra)
+    append_crop_recipes(mut book.infusion, mut book.reprocessor, cat.crops.view_of(), start)
+}

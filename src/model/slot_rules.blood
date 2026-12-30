@@ -1,0 +1,53 @@
+namespace mysticalagriculture
+
+/// Soulium Spawner input slot capacity (upstream `builder.addSlotLimit(INPUT_SLOT, 512)`).
+pub const SPAWNER_INPUT_CAP: u32 = 512u32
+
+/// Returns the effective `CItemStacksHandler` capacity for a raw `slot_limit`: limits above `64`
+/// are declared for 64-stack items and scale down proportionally for smaller stacks
+/// (`getCapacity`: `(slotLimit * maxStackSize / 64)`).
+@budget(max_heap_allocs: 0)
+pub fn slot_limit_scaled(slot_limit: u32, item_max: u32) -> u32 {
+    if slot_limit > 64u32 && item_max < 64u32 { (slot_limit * item_max) / 64u32 } else { slot_limit }
+}
+
+/// Returns the slot capacity for `slot` of `n.kind` given item's natural `item_max`.
+@budget(max_heap_allocs: 0)
+pub fn node_slot_limit(kind: u8, slot: u64, item_max: u32) -> u32 {
+    let im: u32 = if item_max == 0u32 { 64u32 } else { item_max }
+    match kind {
+        BE_INFUSION_PEDESTAL => 1u32,
+        BE_INFUSION_ALTAR => 1u32,
+        BE_AWAKENING_PEDESTAL => 1u32,
+        BE_AWAKENING_ALTAR => 1u32,
+        BE_ESSENCE_VESSEL => ESSENCE_VESSEL_CAP,
+        BE_TINKERING_TABLE => 1u32,
+        // Upstream declares 512 only for slots 0/1; the target slot keeps the handler default (item max).
+        BE_ENCHANTER => if slot < 2u64 { slot_limit_scaled(ENCHANTER_SLOT_CAP, im) } else { im },
+        BE_SOUL_EXTRACTOR => if slot == 2u64 { 1u32 } else { im },
+        BE_SPAWNER => if slot == 0u64 { slot_limit_scaled(SPAWNER_INPUT_CAP, im) } else { im },
+        _ => im,
+    }
+}
+
+// Only the gear owns its installed augments. Slots one and two are editable
+// projections of that component, never independent drops.
+@derive(Copy, Eq)
+pub enum TinkerSlot {
+    Independent
+    Gear
+    AugmentMirror
+}
+
+@budget(max_heap_allocs: 0)
+priv fn tinker_slot(kind: u8, slot: u64) -> TinkerSlot {
+    if kind != BE_TINKERING_TABLE { return .Independent }
+    if slot == 0u64 { return .Gear }
+    if slot == 1u64 || slot == 2u64 { return .AugmentMirror }
+    .Independent
+}
+
+priv fn clear_augment_mirrors(mut node: MaNode) {
+    node.slots[1u64] = stack_empty()
+    node.slots[2u64] = stack_empty()
+}

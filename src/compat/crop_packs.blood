@@ -1,0 +1,87 @@
+namespace mysticalagriculture
+
+// Content IDs belong to the supplying mod. A resource pack describes behavior;
+// it cannot register new items or take over built-in crops at runtime.
+priv fn valid_key_part(part: str, path: bool) -> bool {
+    if part.is_empty() || part.len() > 128u64 { return false }
+    let bytes: [u8] = part
+    let i = 0u64
+    while i < bytes.len() {
+        let c = bytes[i]
+        if !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '_' && c != '-' && c != '.' && !(path && c == '/') { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn resource_key(text: str) -> Option<u64> {
+    let parts = text.split(":")
+    if parts.len() != 2u64 || !valid_key_part(parts[0u64], false) || !valid_key_part(parts[1u64], true) { return .None }
+    .Some(prim.id_hash_full(text))
+}
+
+priv fn read_resource_crop(file: PackEntry, raw: [u8], items: Set<u64>, blocks: Set<u64>) -> Option<CropSpec> needs { marrow.WorldRead } {
+    if file.owner == MA_NS || file.owner == "minecraft" || !pack_object(raw) { return .None }
+    let root = std.json.Cursor.new(raw)
+    let tier = try { root.field("tier")?.as_u64()? } catch { std.json.Bad { .. } => return .None }
+    if tier < 1u64 || tier > 5u64 { return .None }
+    let ingredient = try { root.field("ingredient")?.as_str()? } catch { std.json.Bad { .. } => return .None }
+    let tagged = ingredient.starts_with("#")
+    let hash = if tagged { resource_key(ingredient[1u64..ingredient.len()]) } else { resource_key(ingredient) }
+    let .Some(material) = hash else { return .None }
+    if !tagged && (!items.contains(material) || material == mc_hash("air")) { return .None }
+    let kind = if tagged { MAT_TAG } else { MAT_ITEM }
+    let crop = resource_crop(file.owner, file.path, tier.to_u8(), kind, material)
+    if !blocks.contains(crop.crop_hash) || !items.contains(crop.seed_hash) || !items.contains(crop.essence_hash) { return .None }
+    // Missing stages can strand a plant or pay repeated harvests without replanting.
+    let age = 0i32
+    while age <= 7i32 {
+        let .Some(state) = crop_state(crop, age) else { return .None }
+        if state == 0u32 || state_int_prop(state, "age") != age { return .None }
+        age += 1i32
+    }
+    .Some(move crop)
+}
+
+priv struct FarmingPack {
+    crops: Vec<CropSpec>
+    plants: Map<u64, PlantRule>
+}
+
+priv fn read_plant_rule(raw: [u8], items: Set<u64>) -> Option<PlantRule> {
+    if !pack_object(raw) { return .None }
+    let root = std.json.Cursor.new(raw)
+    let item = try { root.field("seed")?.as_str()? } catch { std.json.Bad { .. } => return .None }
+    let .Some(seed) = resource_key(item) else { return .None }
+    if seed == mc_hash("air") || !items.contains(seed) { return .None }
+    let prop = try { root.field("property")?.as_str()? } catch { std.json.Bad { .. } => return .None }
+    let age = try { root.field("max_age")?.as_u64()? } catch { std.json.Bad { .. } => return .None }
+    if !valid_key_part(prop, false) || age == 0u64 || age > 1000u64 { return .None }
+    .Some(PlantRule { seed, property: prop.clone(), max_age: age.to_i32() })
+}
+
+priv fn load_farming_pack() -> Option<FarmingPack> needs { marrow.Data, marrow.WorldRead } {
+    let .Some(crops) = pack_entries("mysticalagriculture/crops", ".json") else { return .None }
+    let .Some(plants) = pack_entries("mysticalagriculture/plants", ".json") else { return .None }
+    let pack = FarmingPack { crops: Vec.new<CropSpec>(), plants: Map.new<u64, PlantRule>() }
+    if crops.is_empty() && plants.is_empty() { return .Some(move pack) }
+    let .Some(items) = registry_members("item") else { return .None }
+    let .Some(blocks) = registry_members("block") else { return .None }
+    // Pop into the registry in ascending resource-ID order.
+    let i = crops.len()
+    while i > 0u64 {
+        i -= 1u64
+        let file: view PackEntry = crops[i]
+        let .Some(raw) = server_resource(file.id, file.layer_index) else { return .None }
+        if read_resource_crop(file, raw.view_of(), items, blocks) is .Some(crop) { pack.crops.push(move crop) }
+    }
+    while i < plants.len() {
+        let file: view PackEntry = plants[i]
+        i += 1u64
+        let hash = content.id_hash(file.owner, file.path)
+        if file.owner == MA_NS || file.owner == "minecraft" || !blocks.contains(hash) { continue }
+        let .Some(raw) = server_resource(file.id, file.layer_index) else { return .None }
+        if read_plant_rule(raw.view_of(), items) is .Some(rule) { pack.plants.insert(hash, move rule) }
+    }
+    .Some(move pack)
+}

@@ -1,0 +1,42 @@
+namespace mysticalagriculture
+
+pub fn mod_loaded(target: str) -> bool needs { marrow.Core } {
+    if target.is_empty() { return false }
+    let cnt: u32 = marrow.Core.mod_count()
+    let lim: u32 = if cnt > 1024u32 { 1024u32 } else { cnt }
+    let buf: [u8; 64] = [0u8; 64]
+    let i: u32 = 0u32
+    while i < lim {
+        let rc: i64 = marrow.Core.mod_id(i, mut buf)
+        if rc > 0i64 && rc.to_u64() == target.len() && rc.to_u64() <= 64u64 {
+            if (try std.text.from_utf8_slice(buf[0u64..rc.to_u64()])) is .Ok { value } {
+                if value == target { return true }
+            }
+        }
+        i += 1u32
+    }
+    false
+}
+
+// Direct mod outputs must be registered, not merely named by a loaded mod.
+// Item registries freeze at startup; item tag contents can change on reload.
+priv fn registry_members(kind: str) -> Option<Set<u64>> needs { marrow.Data } {
+    let ids = Set.new<u64>()
+    let key = mc_hash(kind)
+    let probe: [u8; 0] = []
+    let size = marrow.Data.registry_ids(key, mut probe)
+    if size < 0i64 { return .None }
+    let raw = Vec.filled<u8>(size.to_u64(), 0u8)
+    if marrow.Data.registry_ids(key, mut raw.view_of_mut()) != size { return .None }
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] == 10u8 {
+            if i > start { let _ = ids.insert(std.hash.xxh64(raw.view_of()[start..i], 0u64)) }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if start < raw.len() { let _ = ids.insert(std.hash.xxh64(raw.view_of()[start..raw.len()], 0u64)) }
+    .Some(move ids)
+}

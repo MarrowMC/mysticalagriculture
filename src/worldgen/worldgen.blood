@@ -1,0 +1,215 @@
+namespace mysticalagriculture
+
+// Minecraft places both Overworld ores directly. Only the custom Nether vein
+// needs a callback: its material roll uses the server's current Soulium chance.
+@derive(Copy, Eq)
+pub struct WgStateCache {
+    pub ready: bool
+    pub netherrack: u32
+    pub soulstone: u32
+    pub soulium_ore: u32
+}
+
+pub fn WgStateCache.empty() -> WgStateCache {
+    WgStateCache { ready: false, netherrack: 0u32, soulstone: 0u32, soulium_ore: 0u32 }
+}
+
+priv fn mod_blk_sid(path: str) -> u32 needs { marrow.Data } {
+    match marrow.Data.find_def_id(content.TBL_BLOCK.to_u8(), ma_hash(path)) {
+        .Some(idx) => marrow.mod_block_state(idx),
+        .None => 0u32,
+    }
+}
+
+pub fn wg_ensure_cache(mut c: WgStateCache) needs { marrow.WorldRead, marrow.Data } {
+    if c.ready { return }
+    c.netherrack = marrow.WorldRead.block_state_id("minecraft:netherrack") ?? 0u32
+    c.soulstone = mod_blk_sid("soulstone")
+    c.soulium_ore = mod_blk_sid("soulium_ore")
+    c.ready = c.netherrack != 0u32 && c.soulstone != 0u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn wg_min_i32(a: i32, b: i32) -> i32 {
+    if a < b { a } else { b }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn wg_max_i32(a: i32, b: i32) -> i32 {
+    if a > b { a } else { b }
+}
+
+// Mth widens the float angle before computing the table index. Rounding
+// the product to f32 first moves some of the 64 vein radii by one entry.
+priv const WG_TRIG_SCALE: f64 = 10430.378350470453f64
+
+@budget(max_heap_allocs: 0)
+priv fn wg_mc_sin(v: f32) -> f32 {
+    let idx = (v.to_f64() * WG_TRIG_SCALE).to_i64() & 65535i64
+    std.f64.sin(idx.to_f64() / WG_TRIG_SCALE).to_f32()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn wg_mc_cos(v: f32) -> f32 {
+    let idx = (v.to_f64() * WG_TRIG_SCALE + 16384.0f64).to_i64() & 65535i64
+    std.f64.sin(idx.to_f64() / WG_TRIG_SCALE).to_f32()
+}
+
+/// A command places one vein. Natural generation uses one callback for the
+/// entire count modifier: each vein's material rolls advance the next origin.
+pub fn wg_place_soulstone(c: WgStateCache, bps: u32, ev: marrow.FeaturePlaceEvent) -> u32 needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    if !c.ready || ev.min_y > ev.max_y { return 0u32 }
+    if (ev.flags & marrow.FEATURE_PLACE_FLAG_WORLDGEN_REGION) == 0u32 {
+        let rng = WgRandom.new(ev.seed)
+        return wg_soulstone_vein(c, bps, ev, mut rng)
+    }
+    // In all five standalone Nether biomes Soulstone is the only feature
+    // in RAW_GENERATION: setFeatureSeed adds index 0 + 10000 * step 0.
+    let seed = wg_decoration_seed(marrow.Core.rng_seed(), ev.origin_x, ev.origin_z)
+    let rng = WgRandom.new(seed)
+    let placed = 0u32
+    let i = 0u32
+    while i < 4u32 {
+        let origin = ev
+        origin.origin_x += rng.next_int(16u32).to_i32()
+        origin.origin_z += rng.next_int(16u32).to_i32()
+        origin.origin_y = rng.next_int(129u32).to_i32()
+        placed += wg_soulstone_vein(c, bps, origin, mut rng)
+        i += 1u32
+    }
+    placed
+}
+
+priv fn wg_soulstone_vein(c: WgStateCache, bps: u32, ev: marrow.FeaturePlaceEvent, mut rng: WgRandom) -> u32 needs { marrow.WorldRead, marrow.WorldWrite } {
+    let ox = ev.origin_x
+    let oy = ev.origin_y
+    let oz = ev.origin_z
+    let count = 64u64
+    let angle = rng.next_float() * 3.1415927f32
+    let sin_a = wg_mc_sin(angle) * 8.0f32
+    let cos_a = wg_mc_cos(angle) * 8.0f32
+    let d0 = (ox.to_f32() + sin_a).to_f64()
+    let d1 = (ox.to_f32() - sin_a).to_f64()
+    let d2 = (oz.to_f32() + cos_a).to_f64()
+    let d3 = (oz.to_f32() - cos_a).to_f64()
+    let d4: f64 = (oy + rng.next_int(3u32).to_i32() - 2i32).to_f64()
+    let d5: f64 = (oy + rng.next_int(3u32).to_i32() - 2i32).to_f64()
+    // ceil(size / 8) + ceil((size / 8 + 1) / 2) = 13 horizontally;
+    // the vanilla vertical bounds are centred two blocks below the origin.
+    let min_x = ox - 13i32
+    let max_x = ox + 13i32
+    let min_z = oz - 13i32
+    let max_z = oz + 13i32
+    let min_y = wg_max_i32(oy - 7i32, ev.min_y)
+    let max_y = wg_min_i32(oy + 7i32, ev.max_y)
+    if min_y > max_y { return 0u32 }
+
+    let sx: [f64; 64] = [0.0f64; 64]
+    let sy: [f64; 64] = [0.0f64; 64]
+    let sz: [f64; 64] = [0.0f64; 64]
+    let sr: [f64; 64] = [0.0f64; 64]
+    let j: u64 = 0u64
+    while j < count {
+        let fj: f64 = j.to_f64() / count.to_f64()
+        sx[j] = d0 + (d1 - d0) * fj
+        sy[j] = d4 + (d5 - d4) * fj
+        sz[j] = d2 + (d3 - d2) * fj
+        let d6 = rng.next_double() * 4.0f64
+        let wave = wg_mc_sin(3.1415927f32 * fj.to_f32()) + 1.0f32
+        sr[j] = (wave.to_f64() * d6 + 1.0f64) / 2.0f64
+        j += 1u64
+    }
+
+    // Pairwise radius-dominance prune from vanilla `doPlace`.
+    let l2: u64 = 0u64
+    while l2 + 1u64 < count {
+        if sr[l2] > 0.0f64 {
+            let j3: u64 = l2 + 1u64
+            while j3 < count {
+                if sr[j3] > 0.0f64 {
+                    let ddx: f64 = sx[l2] - sx[j3]
+                    let ddy: f64 = sy[l2] - sy[j3]
+                    let ddz: f64 = sz[l2] - sz[j3]
+                    let ddr: f64 = sr[l2] - sr[j3]
+                    if ddr * ddr > ddx * ddx + ddy * ddy + ddz * ddz {
+                        if ddr > 0.0f64 {
+                            sr[j3] = -1.0f64
+                        } else {
+                            sr[l2] = -1.0f64
+                        }
+                    }
+                }
+                j3 += 1u64
+            }
+        }
+        l2 += 1u64
+    }
+
+    // The active WorldGenLevel only exposes its writable region. A single
+    // snapshot doubles as the visited set: consume each matching cell once.
+    let height = (max_y - min_y + 1i32).to_u32()
+    let vol = 27u64 * 27u64 * height.to_u64()
+    let blocks = Vec.filled<u32>(vol, marrow.BLOCK_UNLOADED)
+    let got = marrow.WorldRead.get_blocks(ev.dim, min_x, min_y, min_z, 27u32, height, 27u32, mut blocks.view_of_mut())
+    if got.to_u64() != vol { return 0u32 }
+    let coords = Vec.with_capacity<i32>(768u64)
+    let states = Vec.with_capacity<u32>(256u64)
+    let chance = bps.to_f64() / 10000.0f64
+    let si: u64 = 0u64
+    while si < count {
+        let rad: f64 = sr[si]
+        if rad > 0.0f64 {
+            let cx0: f64 = sx[si]
+            let cy0: f64 = sy[si]
+            let cz0: f64 = sz[si]
+            let lx0 = wg_max_i32(std.f64.floor(cx0 - rad).to_i32(), min_x)
+            let lx1 = wg_min_i32(std.f64.floor(cx0 + rad).to_i32(), max_x)
+            let ly0 = wg_max_i32(std.f64.floor(cy0 - rad).to_i32(), min_y)
+            let ly1 = wg_min_i32(std.f64.floor(cy0 + rad).to_i32(), max_y)
+            let lz0 = wg_max_i32(std.f64.floor(cz0 - rad).to_i32(), min_z)
+            let lz1 = wg_min_i32(std.f64.floor(cz0 + rad).to_i32(), max_z)
+            let px: i32 = lx0
+            while px <= lx1 {
+                let dxn: f64 = (px.to_f64() + 0.5f64 - cx0) / rad
+                if dxn * dxn < 1.0f64 {
+                    let py: i32 = ly0
+                    while py <= ly1 {
+                        let dyn: f64 = (py.to_f64() + 0.5f64 - cy0) / rad
+                        if dxn * dxn + dyn * dyn < 1.0f64 {
+                            let pz: i32 = lz0
+                            while pz <= lz1 {
+                                let dzn: f64 = (pz.to_f64() + 0.5f64 - cz0) / rad
+                                if dxn * dxn + dyn * dyn + dzn * dzn < 1.0f64 {
+                                    let lx: u64 = (px - min_x).to_u64()
+                                    let ly: u64 = (py - min_y).to_u64()
+                                    let lz: u64 = (pz - min_z).to_u64()
+                                    let idx = (ly * 27u64 + lz) * 27u64 + lx
+                                    if blocks[idx] == c.netherrack {
+                                        blocks[idx] = 0u32
+                                        coords.push(px)
+                                        coords.push(py)
+                                        coords.push(pz)
+                                        let ore = c.soulium_ore != 0u32 && rng.next_double() < chance
+                                        states.push(if ore { c.soulium_ore } else { c.soulstone })
+                                    }
+                                }
+                                pz += 1i32
+                            }
+                        }
+                        py += 1i32
+                    }
+                }
+                px += 1i32
+            }
+        }
+        si += 1u64
+    }
+    if states.len() == 0u64 { return 0u32 }
+    marrow.WorldWrite.set_blocks(ev.dim, coords.view_of(), states.view_of())
+}
+
+priv fn place_soulstone_feature(mut cache: WgStateCache, cfg: MaConfig, ev: marrow.FeaturePlaceEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    if !cfg.generate_soulstone { return }
+    wg_ensure_cache(mut cache)
+    let _ = wg_place_soulstone(cache, cfg.soulium_ore_bps, ev)
+}

@@ -1,0 +1,26 @@
+namespace mysticalagriculture
+
+/// Altar recipes depend on multiple nodes. A pending component anywhere
+/// can affect them; a single machine only needs its own stacks to be ready.
+pub fn tick_loaded_nodes(mut st: MaLiveState) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let batch = ProcessingTick.new()
+    let loaded: Option<(i32, i32, i32)> = .None
+    let i = 0u64
+    while i < st.world.nodes.len() {
+        let node = st.world.nodes[i]
+        let pos = node.pos
+        let altar = node.kind == BE_INFUSION_ALTAR || node.kind == BE_AWAKENING_ALTAR
+        let ready = if altar { st.journal.unmirrored.is_empty() } else { !node_has_unmirrored_meta(st.journal, node) }
+        if ready && loaded_column(mut loaded, pos) {
+            if altar { tick_altar(mut st, i) }
+            else if be_is_powered(node.kind) { tick_machine(mut st, i, mut batch) }
+            let after = st.world.nodes[i]
+            let level = node_comparator_level(st.cat, after)
+            if level != after.last_comp {
+                marrow.WorldWrite.comparator_set(pos.dim, pos.x, pos.y, pos.z, level)
+                st.world.nodes[i].last_comp = level
+            }
+        }
+        i += 1u64
+    }
+}

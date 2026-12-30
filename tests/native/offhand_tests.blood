@@ -1,0 +1,47 @@
+namespace mysticalagriculture
+
+test "active Inferium can waters from either hand but only once per cooldown" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    // The player's default gaze runs along +Z at eye height (Y=65.62).
+    let shape = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.9375f32, 1.0f32]
+    marrow.sim_register_block_state(sim, 801u32, "minecraft:farmland[moisture=0]", true, 0u32, 0.5f32, shape)
+    marrow.sim_register_block_state(sim, 802u32, "minecraft:farmland[moisture=7]", false, 0u32, 0.5f32, shape)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        marrow.WorldWrite.set_block(0i32, 0i32, 65i32, 3i32, 801u32)
+        let can = ma_hash("inferium_watering_can")
+        let active = stack_to_handle(stack_new(can, 1u32, write_watering_can(0u32, true, true)))
+        let inactive = stack_to_handle(stack_new(can, 1u32, write_watering_can(0u32, true, false)))
+        let tool = stack_to_handle(stack_new(mc_hash("iron_hoe"), 1u32, 0u32))
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, tool)
+        assert marrow.WorldWrite.set_player_slot(1u32, SLOT_OFFHAND, inactive)
+        on_server_tick()
+        assert marrow.WorldRead.get_block(0i32, 0i32, 65i32, 3i32) == 801u32
+        assert marrow.sim_spawned_particles(sim).is_empty()
+        assert marrow.WorldRead.player_item_cooldown(1u32, can) == 0.0f32
+
+        // Two equipped cans share one cooldown and one 3x3 rain pulse.
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, active)
+        assert marrow.WorldWrite.set_player_slot(1u32, SLOT_OFFHAND, active)
+        on_server_tick()
+        assert marrow.WorldRead.get_block(0i32, 0i32, 65i32, 3i32) == 802u32
+        assert marrow.sim_spawned_particles(sim).len() == 9u64
+        assert marrow.WorldRead.player_item_cooldown(1u32, can) > 0.0f32
+
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, tool)
+        marrow.WorldWrite.set_block(0i32, 0i32, 65i32, 3i32, 801u32)
+        on_server_tick()
+        assert marrow.WorldRead.get_block(0i32, 0i32, 65i32, 3i32) == 801u32
+        assert marrow.sim_spawned_particles(sim).len() == 9u64
+
+        assert marrow.WorldWrite.player_set_item_cooldown(1u32, can, 0i32)
+        on_server_tick()
+        assert marrow.WorldRead.get_block(0i32, 0i32, 65i32, 3i32) == 802u32
+        assert marrow.sim_spawned_particles(sim).len() == 18u64
+        assert marrow.WorldRead.player_item_cooldown(1u32, can) > 0.0f32
+    }
+}

@@ -1,0 +1,100 @@
+namespace mysticalagriculture
+
+// A refund-only save must not replace the last complete world component table.
+priv fn save_after_refunds(mut st: MaLiveState, was_dirty: bool) needs { marrow.WorldRead, marrow.Save } {
+    if !st.journal.dirty { return }
+    let mode: SaveMode = if was_dirty || !save_blob_may_exist(MA_SAVE_KEY_WORLD) { .Shutdown } else { .RefundOnly }
+    save_if_dirty(mut st, mode)
+}
+
+priv fn save_world_nodes(mut st: MaLiveState, mut pass: SavePass) -> bool needs { marrow.WorldRead, marrow.Save } {
+    if pass.mode == .RefundOnly { return true }
+    let seen = Set.new<u32>()
+    let _ = world_remap_meta_ids(mut st.world, Map.new<u32, u32>(), mut seen)
+    let (metas, aliases, missing) = collect_save_metas(mut st.journal, seen, mut pass)
+    if missing && save_blob_may_exist(MA_SAVE_KEY_WORLD) { return false }
+    if !aliases.is_empty() {
+        let again = Set.new<u32>()
+        let _ = world_remap_meta_ids(mut st.world, aliases, mut again)
+        remap_menu_cursors(mut st.menus, aliases, mut again)
+    }
+    let .Some(blob) = world_encode_v2(st.world, metas.view_of()) else { return false }
+    if !marrow.Save.save_blob(MA_SAVE_KEY_WORLD, blob.view_of()) { return false }
+    pass.session.world_written = true
+    true
+}
+
+priv fn save_queued_drops(mut journal: WorldJournal, mut pass: SavePass) -> bool needs { marrow.WorldRead, marrow.Save } {
+    // Persist an empty queue once after the last delivery, or the next load
+    // would replay a drop that the player has already received.
+    if journal.pending.is_empty() && !pass.session.pending_nonempty { return true }
+    let seen = Set.new<u32>()
+    let _ = pending_drops_remap_meta_ids(mut journal.pending, Map.new<u32, u32>(), mut seen)
+    let (metas, aliases, missing) = collect_save_metas(mut journal, seen, mut pass)
+    if missing && save_blob_may_exist(MA_SAVE_KEY_PENDING_DROPS) { return false }
+    if !aliases.is_empty() {
+        let _ = pending_drops_remap_meta_ids(mut journal.pending, aliases, mut Set.new<u32>())
+    }
+    let .Some(blob) = pending_drops_encode_v2(journal.pending.view_of(), metas.view_of()) else { return false }
+    if !marrow.Save.save_blob(MA_SAVE_KEY_PENDING_DROPS, blob.view_of()) { return false }
+    pass.session.pending_written = true
+    pass.session.pending_nonempty = !journal.pending.is_empty()
+    true
+}
+
+pub fn save_if_dirty(mut st: MaLiveState, mode: SaveMode) needs { marrow.WorldRead, marrow.Save } {
+    if !st.journal.dirty { return }
+    let .Some(session) = st.journal.session else { return }
+    let pass = SavePass { mode, session, loaded: false, world: Vec.new<MaMetaEntry>(), pending: Vec.new<MaMetaEntry>() }
+    let world_ok = save_world_nodes(mut st, mut pass)
+    let drops_ok = save_queued_drops(mut st.journal, mut pass)
+    st.journal.session = .Some(pass.session)
+    prune_meta_cache(mut st)
+    if world_ok && drops_ok { st.journal.dirty = false }
+}
+
+/// Decode both blobs and remap their process-local component handles before
+/// permitting another save. A missing blob is empty; a corrupt blob locks writes.
+pub fn restore_world(mut st: MaLiveState) needs { marrow.WorldWrite, marrow.Save } {
+    begin_world_restore(mut st.journal)
+    MaWorld.clear(mut st.world)
+    let .Ok(p_opt) = load_pending_drops_blob() else { return }
+    let .Ok(w_opt) = load_world_blob() else { return }
+
+    let (drops, p_metas): (Vec<PendingDrop>, Vec<MaMetaEntry>) = match move p_opt {
+        .Some(ps) => (ps.drops, ps.metas),
+        .None => (Vec.new<PendingDrop>(), Vec.new<MaMetaEntry>()),
+    }
+    let (w, w_metas): (MaWorld, Vec<MaMetaEntry>) = match move w_opt {
+        .Some(ws) => (ws.world, ws.metas),
+        .None => (MaWorld.new(), Vec.new<MaMetaEntry>()),
+    }
+
+    let none: Map<u32, u32> = Map.new<u32, u32>()
+    let w_seen: Set<u32> = Set.new<u32>()
+    let p_seen: Set<u32> = Set.new<u32>()
+    let _: bool = world_remap_meta_ids(mut w, none, mut w_seen)
+    let _: bool = pending_drops_remap_meta_ids(mut drops, none, mut p_seen)
+
+    let cache: MaMetaCache = MaMetaCache.new()
+    let unmirrored: Set<u32> = Set.new<u32>()
+    let (w_remap, p_remap) = restore_saved_components(
+        mut cache, mut unmirrored, w_metas.view_of(), p_metas.view_of(), w_seen, p_seen,
+    )
+    if !w_remap.is_empty() {
+        let again: Set<u32> = Set.new<u32>()
+        let _: bool = world_remap_meta_ids(mut w, w_remap, mut again)
+    }
+    if !p_remap.is_empty() {
+        let again: Set<u32> = Set.new<u32>()
+        let _: bool = pending_drops_remap_meta_ids(mut drops, p_remap, mut again)
+    }
+
+    let session = fresh_save_session(!drops.is_empty())
+    st.journal.pending = move drops
+    st.world = move w
+    st.journal.cache = move cache
+    st.journal.unmirrored = move unmirrored
+    st.journal.session = .Some(session)
+    st.journal.dirty = false
+}

@@ -1,0 +1,433 @@
+namespace mysticalagriculture
+
+// Display sync tests: nearby filtering, cadence, deltas, removals, unloaded chunks,
+// MCP1 transfer, serial regression rejection, and client-only mutation.
+
+priv fn ds_clone(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(src.len())
+    let i: u64 = 0u64
+    while i < src.len() {
+        out.push(src[i])
+        i += 1u64
+    }
+    out
+}
+
+priv fn ds_last_packet(
+    sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    pid: u32,
+    channel: u64,
+) -> Vec<u8> {
+    std.sync.Shared.with_mutex<marrow.SimState, Vec<u8>>(sim, |mut host: marrow.SimState| -> Vec<u8> {
+        let i = host.sent.len()
+        while i > 0u64 {
+            i -= 1u64
+            let p: view marrow.SentPacket = host.sent[i]
+            if p.target is .Player { player_id } {
+                if player_id == pid && p.channel == channel
+                    && !p.payload.is_empty() && p.payload[0u64] == S2C_DISPLAY
+                {
+                    return ds_clone(p.payload.view_of())
+                }
+            }
+        }
+        Vec.new<u8>()
+    })
+}
+
+priv fn ds_packet_count(
+    sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    pid: u32,
+    channel: u64,
+) -> u64 {
+    std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut host: marrow.SimState| -> u64 {
+        let n: u64 = 0u64
+        let i: u64 = 0u64
+        while i < host.sent.len() {
+            let p: view marrow.SentPacket = host.sent[i]
+            if p.target is .Player { player_id } {
+                if player_id == pid && p.channel == channel
+                    && !p.payload.is_empty() && p.payload[0u64] == S2C_DISPLAY
+                {
+                    n += 1u64
+                }
+            }
+            i += 1u64
+        }
+        n
+    })
+}
+
+priv fn ds_node(nodes: [DisplayNode], kind: u8, x: i32) -> Option<DisplayNode> {
+    let i: u64 = 0u64
+    while i < nodes.len() {
+        let d: DisplayNode = nodes[i]
+        if d.kind == kind && d.pos.x == x { return .Some(d) }
+        i += 1u64
+    }
+    .None
+}
+
+test "display sync serves only nearby public visible stacks and ignores integrated snapshots" {
+    let server = marrow.sim_new()
+    defer marrow.sim_close(move server)
+    let client = marrow.sim_new()
+    defer marrow.sim_close(move client)
+    let cat: MaCatalog = MaCatalog.new()
+    let _p1 = marrow.sim_add_player(server, 1u32, 0i32, marrow.Vec3d { x: 0.5, y: 64.0, z: 0.5 })
+    let _p2 = marrow.sim_add_player(server, 2u32, 0i32, marrow.Vec3d { x: 200.5, y: 64.0, z: 200.5 })
+    let _p3 = marrow.sim_add_player(server, 3u32, -1i32, marrow.Vec3d { x: 0.5, y: 64.0, z: 0.5 })
+    marrow.sim_set_chunk_loaded(server, 0i32, 0i32, 0i32, true)
+    marrow.sim_set_chunk_loaded(server, 0i32, 6i32, 0i32, true)
+    marrow.sim_set_player_tracks_chunk(server, 1u32, 0i32, 0i32, 0i32, true)
+    marrow.sim_set_player_tracks_chunk(server, 1u32, 0i32, 6i32, 0i32, true)
+    marrow.sim_set_player_tracks_chunk(server, 2u32, 0i32, 0i32, 0i32, true)
+    marrow.sim_set_player_tracks_chunk(server, 3u32, -1i32, 0i32, 0i32, true)
+
+    let bytes: Vec<u8> = provide { marrow.SimHost(server) } {
+        let w: MaWorld = MaWorld.new()
+        let ai: u64 = world_upsert_node(mut w, pos_key(0i32, 1i32, 64i32, 0i32), BE_INFUSION_ALTAR, 3u8)
+        w.nodes[ai].slots[0u64] = stack_new(mc_hash("stone"), 1u32, 0u32)
+        w.nodes[ai].slots[1u64] = stack_new(mc_hash("diamond"), 1u32, 0u32)
+        w.nodes[ai].preview_hash = ma_hash("poison_resistance_augment")
+        let pi: u64 = world_upsert_node(mut w, pos_key(0i32, 2i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
+        w.nodes[pi].slots[0u64] = stack_new(ma_hash("inferium_essence"), 1u32, 0u32)
+        w.nodes[pi].preview_hash = 777u64
+        let vi: u64 = world_upsert_node(mut w, pos_key(0i32, 3i32, 64i32, 0i32), BE_ESSENCE_VESSEL, 2u8)
+        w.nodes[vi].slots[0u64] = stack_new(ma_hash("water_essence"), 7u32, 0u32)
+        let ei: u64 = world_upsert_node(mut w, pos_key(0i32, 4i32, 64i32, 0i32), BE_ENCHANTER, 4u8)
+        w.nodes[ei].slots[0u64] = stack_new(mc_hash("potato"), 5u32, 0u32)
+        w.nodes[ei].slots[1u64] = stack_new(mc_hash("lapis_lazuli"), 3u32, 0u32)
+        w.nodes[ei].slots[2u64] = stack_new(mc_hash("iron_sword"), 1u32, 0u32)
+        let ti: u64 = world_upsert_node(mut w, pos_key(0i32, 5i32, 64i32, 0i32), BE_TINKERING_TABLE, 5u8)
+        w.nodes[ti].slots[0u64] = stack_new(ma_hash("supremium_chestplate"), 1u32, 0u32)
+        w.nodes[ti].slots[1u64] = stack_new(ma_hash("strength_i_augment"), 1u32, 0u32)
+        let si: u64 = world_upsert_node(mut w, pos_key(0i32, 6i32, 64i32, 0i32), BE_SPAWNER, 2u8)
+        w.nodes[si].active = true
+        w.nodes[si].slots[0u64] = stack_new(ma_hash("cow_essence"), 1u32, 0u32)
+        w.nodes[si].slots[1u64] = stack_new(mc_hash("coal"), 4u32, 0u32)
+        let fi: u64 = world_upsert_node(mut w, pos_key(0i32, 7i32, 64i32, 0i32), BE_FURNACE, 2u8)
+        w.nodes[fi].slots[0u64] = stack_new(mc_hash("gold_ingot"), 2u32, 0u32)
+        let far: u64 = world_upsert_node(mut w, pos_key(0i32, 100i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
+        w.nodes[far].slots[0u64] = stack_new(mc_hash("emerald"), 1u32, 0u32)
+
+        let sync: MaDisplaySync = MaDisplaySync.new()
+        ds_tick(mut sync, w, 1u64, cat.chan_s2c)
+        assert ds_packet_count(server, 1u32, cat.chan_s2c) == 1u64
+        assert ds_packet_count(server, 2u32, cat.chan_s2c) == 0u64
+        assert ds_packet_count(server, 3u32, cat.chan_s2c) == 0u64
+        let pkt: Vec<u8> = ds_last_packet(server, 1u32, cat.chan_s2c)
+        assert pkt.len() > 0u64 && pkt.len() <= DISPLAY_PACKET_LIMIT
+        pkt
+    }
+
+    provide { marrow.SimHost(client) } {
+        assert bytes.len() <= DISPLAY_PACKET_LIMIT
+        let .Some((serial, nodes)) = decode_display_packet(bytes.view_of()) else { assert false; return }
+        assert serial == 1u32 && nodes.len() == 6u64
+        let .Some(altar) = ds_node(nodes.view_of(), BE_INFUSION_ALTAR, 1i32) else { assert false; return }
+        assert altar.slot == 1u8 && altar.stack == stack_new(mc_hash("diamond"), 1u32, 0u32)
+        assert altar.facing == 3u8
+        assert altar.preview_hash == ma_hash("poison_resistance_augment")
+        let .Some(ped) = ds_node(nodes.view_of(), BE_INFUSION_PEDESTAL, 2i32) else { assert false; return }
+        assert ped.slot == 0u8 && ped.stack == stack_new(ma_hash("inferium_essence"), 1u32, 0u32)
+        assert ped.preview_hash == 0u64
+        let .Some(vessel) = ds_node(nodes.view_of(), BE_ESSENCE_VESSEL, 3i32) else { assert false; return }
+        assert vessel.stack.count == 7u32 && vessel.stack.item_hash == ma_hash("water_essence")
+        let .Some(ench) = ds_node(nodes.view_of(), BE_ENCHANTER, 4i32) else { assert false; return }
+        assert ench.slot == 2u8 && ench.stack == stack_new(mc_hash("iron_sword"), 1u32, 0u32)
+        assert ench.facing == 4u8
+        let .Some(table) = ds_node(nodes.view_of(), BE_TINKERING_TABLE, 5i32) else { assert false; return }
+        assert table.slot == 0u8 && table.stack == stack_new(ma_hash("supremium_chestplate"), 1u32, 0u32)
+        assert table.facing == 5u8
+        let .Some(spawner) = ds_node(nodes.view_of(), BE_SPAWNER, 6i32) else { assert false; return }
+        assert spawner.active && spawner.slot == 0u8
+        assert spawner.stack == stack_new(ma_hash("cow_essence"), 1u32, 0u32)
+        assert ds_node(nodes.view_of(), BE_FURNACE, 7i32) is .None
+        assert ds_node(nodes.view_of(), BE_INFUSION_PEDESTAL, 100i32) is .None
+
+        // Client-only world: hidden slots never appear, integrated server ignores snapshots.
+        let dc: MaDisplayClient = MaDisplayClient.new()
+        assert apply_display_packet(mut dc, bytes.view_of(), false)
+        assert dc.serial == 1u32 && dc.world.nodes.len() == 6u64
+        let .Some(ai) = world_find_node(dc.world, pos_key(0i32, 1i32, 64i32, 0i32)) else { assert false; return }
+        assert dc.world.nodes[ai].slots[1u64] == stack_new(mc_hash("diamond"), 1u32, 0u32)
+        assert stack_is_empty(dc.world.nodes[ai].slots[0u64])
+        assert dc.world.nodes[ai].preview_hash == ma_hash("poison_resistance_augment")
+        let .Some(ei) = world_find_node(dc.world, pos_key(0i32, 4i32, 64i32, 0i32)) else { assert false; return }
+        assert dc.world.nodes[ei].slots[2u64] == stack_new(mc_hash("iron_sword"), 1u32, 0u32)
+        assert stack_is_empty(dc.world.nodes[ei].slots[0u64])
+        assert stack_is_empty(dc.world.nodes[ei].slots[1u64])
+        let .Some(ti) = world_find_node(dc.world, pos_key(0i32, 5i32, 64i32, 0i32)) else { assert false; return }
+        assert dc.world.nodes[ti].slots[0u64] == stack_new(ma_hash("supremium_chestplate"), 1u32, 0u32)
+        assert stack_is_empty(dc.world.nodes[ti].slots[1u64])
+        let .Some(si) = world_find_node(dc.world, pos_key(0i32, 6i32, 64i32, 0i32)) else { assert false; return }
+        assert dc.world.nodes[si].active && stack_is_empty(dc.world.nodes[si].slots[1u64])
+        assert world_find_node(dc.world, pos_key(0i32, 7i32, 64i32, 0i32)) is .None
+
+        assert !apply_display_packet(mut dc, bytes.view_of(), false)
+        let ignored: MaDisplayClient = MaDisplayClient.new()
+        assert !apply_display_packet(mut ignored, bytes.view_of(), true)
+        assert ignored.serial == 0u32 && ignored.world.nodes.is_empty()
+
+        // Malformed packets fail closed without touching the client world.
+        let short: u64 = bytes.len() - 1u64
+        assert decode_display_packet(bytes.view_of()[0u64..short]).is_none()
+        assert !apply_display_packet(mut dc, bytes.view_of()[0u64..short], false)
+        assert dc.serial == 1u32
+
+        let bad_tag: Vec<u8> = ds_clone(bytes.view_of())
+        wire.put_u32_le(mut bad_tag.view_of_mut(), 0u64, 4u32)
+        assert decode_display_packet(bad_tag.view_of()).is_none()
+
+        let bad_count: Vec<u8> = ds_clone(bytes.view_of())
+        wire.put_u16_le(mut bad_count.view_of_mut(), 5u64, 49u16)
+        assert decode_display_packet(bad_count.view_of()).is_none()
+
+        let bad_kind: Vec<u8> = ds_clone(bytes.view_of())
+        wire.put_u32_le(mut bad_kind.view_of_mut(), 23u64, 8u32)
+        assert decode_display_packet(bad_kind.view_of()).is_none()
+
+        // First node is an altar: stack count sits at offset 43 (7 header + 20 node + 8 preview + 8 hash).
+        let bad_stack: Vec<u8> = ds_clone(bytes.view_of())
+        wire.put_u32_le(mut bad_stack.view_of_mut(), 43u64, 600u32)
+        assert decode_display_packet(bad_stack.view_of()).is_none()
+
+        // Wrapped serial (4294967295 -> 1) is accepted as newer.
+        dc.serial = 4294967295u32
+        assert apply_display_packet(mut dc, bytes.view_of(), false)
+        assert dc.serial == 1u32
+    }
+}
+
+test "display sync cadence, deltas, removals, unloaded chunks and serial regressions" {
+    let server = marrow.sim_new()
+    defer marrow.sim_close(move server)
+    let cat: MaCatalog = MaCatalog.new()
+    let _p1 = marrow.sim_add_player(server, 1u32, 0i32, marrow.Vec3d { x: 0.5, y: 64.0, z: 0.5 })
+    marrow.sim_set_chunk_loaded(server, 0i32, 0i32, 0i32, true)
+    marrow.sim_set_chunk_loaded(server, 0i32, 1i32, 0i32, true)
+    marrow.sim_set_chunk_loaded(server, 0i32, 5i32, 0i32, true)
+    marrow.sim_set_player_tracks_chunk(server, 1u32, 0i32, 0i32, 0i32, true)
+    marrow.sim_set_player_tracks_chunk(server, 1u32, 0i32, 2i32, 0i32, true)
+    marrow.sim_set_player_tracks_chunk(server, 1u32, 0i32, 5i32, 0i32, true)
+
+    provide { marrow.SimHost(server) } {
+        let w: MaWorld = MaWorld.new()
+        let ni: u64 = world_upsert_node(mut w, pos_key(0i32, 1i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
+        w.nodes[ni].slots[0u64] = stack_new(mc_hash("stone"), 1u32, 0u32)
+        let sync: MaDisplaySync = MaDisplaySync.new()
+        let dc: MaDisplayClient = MaDisplayClient.new()
+
+        // Tick 1 sends snapshot serial 1.
+        ds_tick(mut sync, w, 1u64, cat.chan_s2c)
+        assert ds_packet_count(server, 1u32, cat.chan_s2c) == 1u64
+        let b1: Vec<u8> = ds_last_packet(server, 1u32, cat.chan_s2c)
+        assert apply_display_packet(mut dc, b1.view_of(), false)
+        assert dc.serial == 1u32 && dc.world.nodes.len() == 1u64
+
+        // Cadence gate: no send before the next period, and no resend when content is identical.
+        ds_tick(mut sync, w, 2u64, cat.chan_s2c)
+        ds_tick(mut sync, w, 10u64, cat.chan_s2c)
+        assert ds_packet_count(server, 1u32, cat.chan_s2c) == 1u64
+        ds_tick(mut sync, w, 11u64, cat.chan_s2c)
+        assert ds_packet_count(server, 1u32, cat.chan_s2c) == 1u64
+
+        // Content change sends serial 2 only on the next due tick.
+        w.nodes[ni].slots[0u64] = stack_new(mc_hash("raw_iron"), 2u32, 0u32)
+        ds_tick(mut sync, w, 20u64, cat.chan_s2c)
+        assert ds_packet_count(server, 1u32, cat.chan_s2c) == 1u64
+        ds_tick(mut sync, w, 21u64, cat.chan_s2c)
+        assert ds_packet_count(server, 1u32, cat.chan_s2c) == 2u64
+        let b2: Vec<u8> = ds_last_packet(server, 1u32, cat.chan_s2c)
+        assert apply_display_packet(mut dc, b2.view_of(), false)
+        assert dc.serial == 2u32
+        let .Some(ni2) = world_find_node(dc.world, pos_key(0i32, 1i32, 64i32, 0i32)) else { assert false; return }
+        assert dc.world.nodes[ni2].slots[0u64] == stack_new(mc_hash("raw_iron"), 2u32, 0u32)
+        ds_tick(mut sync, w, 31u64, cat.chan_s2c)
+        assert ds_packet_count(server, 1u32, cat.chan_s2c) == 2u64
+
+        // Removed node: empty snapshot clears the client display world.
+        let _ = world_remove_node(mut w, pos_key(0i32, 1i32, 64i32, 0i32))
+        ds_tick(mut sync, w, 41u64, cat.chan_s2c)
+        assert ds_packet_count(server, 1u32, cat.chan_s2c) == 3u64
+        let b3: Vec<u8> = ds_last_packet(server, 1u32, cat.chan_s2c)
+        assert apply_display_packet(mut dc, b3.view_of(), false)
+        assert dc.serial == 3u32 && dc.world.nodes.is_empty()
+        ds_tick(mut sync, w, 51u64, cat.chan_s2c)
+        assert ds_packet_count(server, 1u32, cat.chan_s2c) == 3u64
+
+        // Stale serial 1 packet is rejected after serial 3 (no regression).
+        assert !apply_display_packet(mut dc, b1.view_of(), false)
+        assert dc.serial == 3u32 && dc.world.nodes.is_empty()
+
+        // A loaded/tracked; B loaded but not tracked; C tracked but unloaded; D too far (>64).
+        let ai: u64 = world_upsert_node(mut w, pos_key(0i32, 1i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
+        w.nodes[ai].slots[0u64] = stack_new(mc_hash("stone"), 1u32, 0u32)
+        let bi: u64 = world_upsert_node(mut w, pos_key(0i32, 20i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
+        w.nodes[bi].slots[0u64] = stack_new(mc_hash("dirt"), 1u32, 0u32)
+        let ci: u64 = world_upsert_node(mut w, pos_key(0i32, 33i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
+        w.nodes[ci].slots[0u64] = stack_new(mc_hash("sand"), 1u32, 0u32)
+        let di: u64 = world_upsert_node(mut w, pos_key(0i32, 80i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
+        w.nodes[di].slots[0u64] = stack_new(mc_hash("gravel"), 1u32, 0u32)
+
+        ds_tick(mut sync, w, 61u64, cat.chan_s2c)
+        assert ds_packet_count(server, 1u32, cat.chan_s2c) == 4u64
+        let b4: Vec<u8> = ds_last_packet(server, 1u32, cat.chan_s2c)
+        let .Some((s4, n4)) = decode_display_packet(b4.view_of()) else { assert false; return }
+        assert s4 == 4u32 && n4.len() == 1u64
+        let .Some(n4a) = ds_node(n4.view_of(), BE_INFUSION_PEDESTAL, 1i32) else { assert false; return }
+        assert n4a.stack == stack_new(mc_hash("stone"), 1u32, 0u32)
+
+        // Enabling B's chunk load + tracking includes it in the next due snapshot.
+        marrow.sim_set_chunk_loaded(server, 0i32, 1i32, 0i32, true)
+        marrow.sim_set_player_tracks_chunk(server, 1u32, 0i32, 1i32, 0i32, true)
+        ds_tick(mut sync, w, 71u64, cat.chan_s2c)
+        assert ds_packet_count(server, 1u32, cat.chan_s2c) == 5u64
+        let b5: Vec<u8> = ds_last_packet(server, 1u32, cat.chan_s2c)
+        let .Some((s5, n5)) = decode_display_packet(b5.view_of()) else { assert false; return }
+        assert s5 == 5u32 && n5.len() == 2u64
+        let .Some(n5b) = ds_node(n5.view_of(), BE_INFUSION_PEDESTAL, 20i32) else { assert false; return }
+        assert n5b.pos == pos_key(0i32, 20i32, 64i32, 0i32) && n5b.facing == 2u8
+        assert !n5b.active && n5b.slot == 0u8 && n5b.preview_hash == 0u64
+        assert n5b.stack == stack_new(mc_hash("dirt"), 1u32, 0u32)
+        assert apply_display_packet(mut dc, b5.view_of(), false)
+        assert dc.serial == 5u32 && dc.world.nodes.len() == 2u64
+
+        // Unloading B's chunk removes it from the snapshot and from the client world.
+        marrow.sim_set_chunk_loaded(server, 0i32, 1i32, 0i32, false)
+        ds_tick(mut sync, w, 81u64, cat.chan_s2c)
+        assert ds_packet_count(server, 1u32, cat.chan_s2c) == 6u64
+        let b6: Vec<u8> = ds_last_packet(server, 1u32, cat.chan_s2c)
+        let .Some((s6, n6)) = decode_display_packet(b6.view_of()) else { assert false; return }
+        assert s6 == 6u32 && n6.len() == 1u64
+        assert apply_display_packet(mut dc, b6.view_of(), false)
+        assert dc.world.nodes.len() == 1u64
+        assert world_find_node(dc.world, pos_key(0i32, 20i32, 64i32, 0i32)) is .None
+
+        // Leaving player's cache is pruned; world load reset preserves the serial.
+        display_sync_forget(mut sync, 1u32)
+        assert sync.peers.is_empty()
+        display_sync_reset_peers(mut sync)
+        assert sync.serial == 6u32
+    }
+}
+
+test "display sync transfers watering can MCP1 and drops oversized patches" {
+    let server = marrow.sim_new()
+    defer marrow.sim_close(move server)
+    let client = marrow.sim_new()
+    defer marrow.sim_close(move client)
+    let cat: MaCatalog = MaCatalog.new()
+    let _p1 = marrow.sim_add_player(server, 1u32, 0i32, marrow.Vec3d { x: 0.5, y: 64.0, z: 0.5 })
+    marrow.sim_set_chunk_loaded(server, 0i32, 0i32, 0i32, true)
+    marrow.sim_set_player_tracks_chunk(server, 1u32, 0i32, 0i32, 0i32, true)
+
+    let bytes: Vec<u8> = provide { marrow.SimHost(server) } {
+        let can_meta: u32 = write_watering_can(0u32, true, true)
+        assert meta_id_is_valid(can_meta)
+        let heavy_payload: Vec<u8> = Vec.filled<u8>(700u64, 0x3Cu8)
+        let heavy_patch: Vec<u8> = mcp1_single("mysticalagriculture:display_heavy", heavy_payload.view_of())
+        assert is_persistable_mcp1(heavy_patch.view_of())
+        let heavy_meta: u32 = marrow.WorldWrite.component_merge(0u32, heavy_patch.view_of())
+        assert meta_id_is_valid(heavy_meta)
+        let w: MaWorld = MaWorld.new()
+        let c1: u64 = world_upsert_node(mut w, pos_key(0i32, 1i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
+        w.nodes[c1].slots[0u64] = stack_new(ma_hash("supremium_watering_can"), 1u32, can_meta)
+        let c2: u64 = world_upsert_node(mut w, pos_key(0i32, 2i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
+        w.nodes[c2].slots[0u64] = stack_new(mc_hash("diamond"), 1u32, heavy_meta)
+        let sync: MaDisplaySync = MaDisplaySync.new()
+        ds_tick(mut sync, w, 1u64, cat.chan_s2c)
+        let pkt: Vec<u8> = ds_last_packet(server, 1u32, cat.chan_s2c)
+        assert pkt.len() > 0u64 && pkt.len() <= DISPLAY_PACKET_LIMIT
+        pkt
+    }
+
+    provide { marrow.SimHost(client) } {
+        // Decoy client component first so the server's process-local meta ID cannot be reused.
+        let _decoy: u32 = write_watering_can(0u32, true, false)
+        let .Some((serial, nodes)) = decode_display_packet(bytes.view_of()) else { assert false; return }
+        assert serial == 1u32 && nodes.len() == 2u64
+        let .Some(can) = ds_node(nodes.view_of(), BE_INFUSION_PEDESTAL, 1i32) else { assert false; return }
+        assert can.stack.item_hash == ma_hash("supremium_watering_can")
+        assert can.stack.meta_id != 0u32 && can.stack.meta_id != META_ID_INVALID
+        assert read_watering_can(cat, can.stack.meta_id) == (true, true)
+        let .Some(heavy) = ds_node(nodes.view_of(), BE_INFUSION_PEDESTAL, 2i32) else { assert false; return }
+        assert heavy.stack.item_hash == mc_hash("diamond") && heavy.stack.count == 1u32
+        assert heavy.stack.meta_id == 0u32
+    }
+}
+
+priv fn ds_tick(mut sync: MaDisplaySync, w: MaWorld, tick: u64, channel: u64) needs { marrow.WorldRead, marrow.Net } {
+    let players: [u32; 1024] = [0u32; 1024]
+    let count = marrow.WorldRead.player_list(mut players).to_u64()
+    display_sync_tick(mut sync, w, tick, channel, players[0u64..count])
+}
+
+priv layer NearColumnsOnly: marrow.WorldRead needs { marrow.WorldRead } {
+    fn is_loaded(_dim: i32, cx: i32, _cz: i32) -> bool {
+        assert cx == 0i32
+        true
+    }
+    ..
+}
+
+test "display queries skip distant chunks and recheck tracking separately for each viewer" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    add_test_player(sim, 2u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_set_player_tracks_chunk(sim, 1u32, 0i32, 0i32, 0i32, true)
+    marrow.sim_set_player_tracks_chunk(sim, 2u32, 0i32, 0i32, 0i32, false)
+    let world = MaWorld.new()
+    let _ = world_upsert_node(mut world, pos_key(0i32, 128i32, 64i32, 2i32), BE_ESSENCE_VESSEL, 2u8)
+    let _ = world_upsert_node(mut world, pos_key(0i32, 3i32, 64i32, 2i32), BE_ESSENCE_VESSEL, 2u8)
+    let _ = world_upsert_node(mut world, pos_key(0i32, 4i32, 64i32, 2i32), BE_INFUSION_PEDESTAL, 2u8)
+    provide { marrow.SimHost(sim) } {
+        provide { NearColumnsOnly } {
+            let visible = Vec.new<DisplayNode>()
+            display_collect(world, 1u32, mut visible)
+            assert visible.len() == 2u64
+            assert visible[0u64].pos.x == 3i32 && visible[1u64].pos.x == 4i32
+            visible.clear()
+            display_collect(world, 2u32, mut visible)
+            assert visible.is_empty()
+        }
+    }
+}
+
+priv layer RejectDisplaySend: marrow.Net needs { marrow.Net } {
+    fn send_player(_pid: u32, _channel: u64, _bytes: [u8]) -> bool { false }
+    ..
+}
+
+test "a refused display update retries next tick without consuming the next serial" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_set_player_tracks_chunk(sim, 1u32, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        let channel = MaCatalog.new().chan_s2c
+        let world = MaWorld.new()
+        let index = world_upsert_node(mut world, pos_key(0i32, 1i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
+        world.nodes[index].slots[0u64] = stack_new(mc_hash("stone"), 1u32, 0u32)
+        let sync = MaDisplaySync.new()
+        ds_tick(mut sync, world, 1u64, channel)
+        assert sync.serial == 1u32 && ds_packet_count(sim, 1u32, channel) == 1u64
+        world.nodes[index].slots[0u64] = stack_new(mc_hash("diamond"), 1u32, 0u32)
+        provide { RejectDisplaySend } { ds_tick(mut sync, world, 11u64, channel) }
+        assert sync.serial == 1u32
+        ds_tick(mut sync, world, 12u64, channel)
+        assert ds_packet_count(sim, 1u32, channel) == 2u64
+        let bytes = ds_last_packet(sim, 1u32, channel)
+        let .Some((serial, nodes)) = decode_display_packet(bytes.view_of()) else { assert false; return }
+        assert serial == 2u32 && nodes.len() == 1u64
+        assert nodes[0u64].stack == stack_new(mc_hash("diamond"), 1u32, 0u32)
+        display_sync_tick(mut sync, world, 13u64, channel, [])
+        assert sync.peers.is_empty()
+        ds_tick(mut sync, world, 14u64, channel)
+        assert ds_packet_count(sim, 1u32, channel) == 3u64 && sync.serial == 3u32
+    }
+}

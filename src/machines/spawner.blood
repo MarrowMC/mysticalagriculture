@@ -1,0 +1,334 @@
+namespace mysticalagriculture
+
+// Soulium Spawner machine step, ported from upstream `SouliumSpawnerTileEntity`
+// (`c1597f2`): weighted mob pool, the 32-alive-entity density cap in the 6x6x6 box around the
+// block center, the 20 bounded unobstructed retries, and the progress/energy/input rules.
+// Obstruction is an entity-box test, not an air test: the chosen mob's `EntityType` bounding box
+// is tested against real block collision shapes, so small and tall mobs differ as they do in
+// vanilla `Level.isUnobstructed`. World, block and entity access stays behind
+// `marrow.WorldRead` / `marrow.WorldWrite`.
+
+/// Upstream `SPAWN_RADIUS`.
+pub const SPAWNER_SPAWN_RADIUS: i32 = 3i32
+/// Upstream `size = SPAWN_RADIUS * 2 + 1`.
+pub const SPAWNER_SPAWN_SIZE: u32 = 7u32
+/// Upstream living-entity cap (`entities >= 32` refuses the spawn).
+pub const SPAWNER_MAX_NEARBY: u32 = 32u32
+/// Upstream `attempts = 20`.
+pub const SPAWNER_MAX_ATTEMPTS: i32 = 20i32
+/// Vanilla `EntityType.Builder` default bounding-box width (pool types outside the table).
+pub const SPAWNER_MOB_DEFAULT_WIDTH: f32 = 0.6f32
+/// Vanilla `EntityType.Builder` default bounding-box height (pool types outside the table).
+pub const SPAWNER_MOB_DEFAULT_HEIGHT: f32 = 1.8f32
+/// Collision-box cap inspected for one block; shapes with more boxes count as blocking.
+priv const SPAWNER_BOX_MAX_BOXES: u64 = 64u64
+
+/// Result of one Soulium Spawner tick step.
+@derive(Copy, Eq)
+pub struct SpawnerTick {
+    /// `isRunning` after the tick.
+    pub active: bool
+    /// Whether any machine state (progress, energy, input slot, active) changed.
+    pub changed: bool
+    /// Whether a mob was spawned this tick.
+    pub spawned: bool
+}
+
+/// Cucumber's randInt(0, size²) includes both ends. Index 49 maps to (-3, +4).
+pub fn spawner_spawn_index(mut rng: prim.SplitMix64) -> u32 {
+    rng_u32(mut rng, SPAWNER_SPAWN_SIZE * SPAWNER_SPAWN_SIZE + 1u32)
+}
+
+/// Maps a spawn column index to the relative offset from the spawner.
+pub fn spawner_offset(index: u32) -> (i32, i32) {
+    let dx: i32 = (index % SPAWNER_SPAWN_SIZE).to_i32() - SPAWNER_SPAWN_RADIUS
+    let dz: i32 = (index / SPAWNER_SPAWN_SIZE).to_i32() - SPAWNER_SPAWN_RADIUS
+    (dx, dz)
+}
+
+/// Bounding box `(width, height)` in blocks of one Soulium Spawner pool mob, taken from
+/// Minecraft `26.1.2` `EntityType.Builder.sized(...)` for the pool's 30 entity types. Types
+/// outside the pool fall back to the vanilla builder default (`0.6 x 1.8`).
+pub fn spawner_mob_size(type_hash: u64) -> (f32, f32) {
+    if type_hash == mc_hash("armadillo") { return (0.7f32, 0.65f32) }
+    if type_hash == mc_hash("bee") { return (0.7f32, 0.6f32) }
+    if type_hash == mc_hash("blaze") { return (0.6f32, 1.8f32) }
+    if type_hash == mc_hash("breeze") { return (0.6f32, 1.77f32) }
+    if type_hash == mc_hash("chicken") { return (0.4f32, 0.7f32) }
+    if type_hash == mc_hash("cow") { return (0.9f32, 1.4f32) }
+    if type_hash == mc_hash("creeper") { return (0.6f32, 1.7f32) }
+    if type_hash == mc_hash("enderman") { return (0.6f32, 2.9f32) }
+    if type_hash == mc_hash("cod") { return (0.5f32, 0.3f32) }
+    if type_hash == mc_hash("salmon") { return (0.7f32, 0.4f32) }
+    if type_hash == mc_hash("tropical_fish") { return (0.5f32, 0.4f32) }
+    if type_hash == mc_hash("pufferfish") { return (0.7f32, 0.7f32) }
+    if type_hash == mc_hash("ghast") { return (4.0f32, 4.0f32) }
+    if type_hash == mc_hash("guardian") { return (0.85f32, 0.85f32) }
+    if type_hash == mc_hash("phantom") { return (0.9f32, 0.5f32) }
+    if type_hash == mc_hash("pig") { return (0.9f32, 0.9f32) }
+    if type_hash == mc_hash("rabbit") { return (0.49f32, 0.6f32) }
+    if type_hash == mc_hash("sheep") { return (0.9f32, 1.3f32) }
+    if type_hash == mc_hash("skeleton") { return (0.6f32, 1.99f32) }
+    if type_hash == mc_hash("bogged") { return (0.6f32, 1.99f32) }
+    if type_hash == mc_hash("parched") { return (0.6f32, 1.99f32) }
+    if type_hash == mc_hash("slime") { return (0.52f32, 0.52f32) }
+    if type_hash == mc_hash("spider") { return (1.4f32, 0.9f32) }
+    if type_hash == mc_hash("squid") { return (0.8f32, 0.8f32) }
+    if type_hash == mc_hash("glow_squid") { return (0.8f32, 0.8f32) }
+    if type_hash == mc_hash("turtle") { return (1.2f32, 0.4f32) }
+    if type_hash == mc_hash("wither_skeleton") { return (0.7f32, 2.4f32) }
+    if type_hash == mc_hash("zombie") { return (0.6f32, 1.95f32) }
+    if type_hash == mc_hash("zombie_villager") { return (0.6f32, 1.95f32) }
+    if type_hash == mc_hash("husk") { return (0.6f32, 1.95f32) }
+    (SPAWNER_MOB_DEFAULT_WIDTH, SPAWNER_MOB_DEFAULT_HEIGHT)
+}
+
+// getEntitiesOfClass includes subclasses, not just identical registry ids.
+// In 26.1 MagmaCube still extends Slime. On 26.4 Frostbite is a Zombie.
+priv fn spawner_same_class(base: u64, actual: u64) -> bool {
+    if base == actual { return true }
+    if base == mc_hash("zombie") {
+        return actual == mc_hash("husk") || actual == mc_hash("zombie_villager")
+            || actual == mc_hash("drowned") || actual == mc_hash("zombified_piglin") || actual == mc_hash("frostbite")
+    }
+    if base == mc_hash("slime") { return actual == mc_hash("magma_cube") }
+    if base == mc_hash("squid") { return actual == mc_hash("glow_squid") }
+    if base == mc_hash("spider") { return actual == mc_hash("cave_spider") }
+    if base == mc_hash("guardian") { return actual == mc_hash("elder_guardian") }
+    false
+}
+
+/// Count living members of the selected mob class inside the radius-three box.
+pub fn spawner_density_ok(dim: i32, pos: PosKey, type_hash: u64) -> bool needs { marrow.WorldRead } {
+    let cx: f64 = pos.x.to_f64() + 0.5f64
+    let cy: f64 = pos.y.to_f64() + 0.5f64
+    let cz: f64 = pos.z.to_f64() + 0.5f64
+    let r: f64 = SPAWNER_SPAWN_RADIUS.to_f64()
+    let min_p: marrow.Vec3d = marrow.Vec3d { x: cx - r, y: cy - r, z: cz - r }
+    let max_p: marrow.Vec3d = marrow.Vec3d { x: cx + r, y: cy + r, z: cz + r }
+    let empty_ids: [ai.EntityId; 0] = []
+    let empty_infos: [marrow.EntityInfo; 0] = []
+    let total = marrow.WorldRead.entity_query_infos(dim, min_p, max_p, 0u64, mut empty_ids, mut empty_infos)
+    if total < SPAWNER_MAX_NEARBY { return true }
+    let want = if total.to_u64() < marrow.ENTITY_QUERY_INFOS_MAX { total.to_u64() } else { marrow.ENTITY_QUERY_INFOS_MAX }
+    let ids = Vec.filled<ai.EntityId>(want, ai.ENTITY_NULL)
+    let infos = Vec.filled<marrow.EntityInfo>(want, marrow.entity_info_empty())
+    let found = marrow.WorldRead.entity_query_infos(dim, min_p, max_p, 0u64, mut ids.view_of_mut(), mut infos.view_of_mut())
+    let alive = 0u32
+    let i = 0u64
+    while i < want && i < found.to_u64() {
+        let info = infos[i]
+        if info.health > 0.0f32 && spawner_same_class(type_hash, info.type_hash) {
+            alive += 1u32
+            if alive >= SPAWNER_MAX_NEARBY { return false }
+        }
+        i += 1u64
+    }
+    // A truncated snapshot cannot establish that the room is under the cap.
+    found.to_u64() <= want
+}
+
+// Vanilla `Level.isUnobstructed(entity)` / `noCollision`: a block only blocks the part of the
+// entity box its collision shape overlaps. Air, fluids and zero-shape blocks (grass, torches)
+// stay passable; slabs, fences and stairs block only their own shape. Unknown states stay cubes.
+priv fn spawner_block_blocks(
+    dim: i32,
+    bx: i32,
+    by: i32,
+    bz: i32,
+    min_x: f64,
+    min_y: f64,
+    min_z: f64,
+    max_x: f64,
+    max_y: f64,
+    max_z: f64,
+) -> bool needs { marrow.WorldRead } {
+    let sid: u32 = marrow.WorldRead.get_block(dim, bx, by, bz)
+    if sid == 0u32 { return false }
+    let states: [u32; 1] = [sid]
+    let facts: [marrow.BlockFacts; 1] = [marrow.block_facts_empty()]
+    if marrow.WorldRead.block_facts(states, mut facts) != 1u32 { return true }
+    let f: marrow.BlockFacts = facts[0u64]
+    if (f.flags & marrow.BLOCK_AIR) != 0u32 { return false }
+    if (f.flags & marrow.BLOCK_KNOWN) == 0u32 { return true }
+    if f.box_count == 0u32 { return false }
+    if f.box_count.to_u64() > SPAWNER_BOX_MAX_BOXES { return true }
+    let out: [f32; 384] = [0.0f32; 384]
+    let need: u64 = f.box_count.to_u64() * marrow.BLOCK_BOX_FLOATS
+    let n: u32 = marrow.WorldRead.block_boxes(f.first_box, mut out[0u64..need])
+    let fx: f64 = bx.to_f64()
+    let fy: f64 = by.to_f64()
+    let fz: f64 = bz.to_f64()
+    let i: u64 = 0u64
+    while i < n.to_u64() {
+        let o: u64 = i * marrow.BLOCK_BOX_FLOATS
+        if fx + out[o].to_f64() < max_x && fx + out[o + 3u64].to_f64() > min_x
+            && fy + out[o + 1u64].to_f64() < max_y && fy + out[o + 4u64].to_f64() > min_y
+            && fz + out[o + 2u64].to_f64() < max_z && fz + out[o + 5u64].to_f64() > min_z {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Upstream teleports to the integer BlockPos, not the block centre. Check
+/// the same box that will be occupied, including raised shapes from below.
+pub fn spawner_space_free(dim: i32, x: i32, y: i32, z: i32, width: f32, height: f32) -> bool needs { marrow.WorldRead } {
+    if width <= 0.0f32 || height <= 0.0f32 || !std.f32.is_finite(width) || !std.f32.is_finite(height) {
+        return false
+    }
+    let half: f64 = width.to_f64() * 0.5f64
+    let min_x: f64 = x.to_f64() - half
+    let max_x: f64 = x.to_f64() + half
+    let min_y: f64 = y.to_f64()
+    let max_y: f64 = min_y + height.to_f64()
+    let min_z: f64 = z.to_f64() - half
+    let max_z: f64 = z.to_f64() + half
+    let eps: f64 = 0.0000001f64
+    let bx1: i32 = std.f64.floor(max_x - eps).to_i32()
+    let by1: i32 = std.f64.floor(max_y - eps).to_i32()
+    let bz1: i32 = std.f64.floor(max_z - eps).to_i32()
+    let bx: i32 = std.f64.floor(min_x).to_i32()
+    while bx <= bx1 {
+        let by: i32 = y - 1i32
+        while by <= by1 {
+            let bz: i32 = std.f64.floor(min_z).to_i32()
+            while bz <= bz1 {
+                if spawner_block_blocks(dim, bx, by, bz, min_x, min_y, min_z, max_x, max_y, max_z) {
+                    return false
+                }
+                bz += 1i32
+            }
+            by += 1i32
+        }
+        bx += 1i32
+    }
+    true
+}
+
+priv fn spawner_pick_entity(rb: MaRecipeBook, r: SpawnerRecipe, mut rng: prim.SplitMix64) -> u64 {
+    if r.total_weight == 0u32 || r.pool_len == 0u32 { return 0u64 }
+    let roll: u32 = rng_u32(mut rng, r.total_weight)
+    let acc: u32 = 0u32
+    let wi: u64 = r.pool_start.to_u64()
+    let wend: u64 = wi + r.pool_len.to_u64()
+    let j: u64 = wi
+    while j < wend && j < rb.spawn_pool.len() {
+        acc += rb.spawn_pool[j].weight
+        if roll < acc { return rb.spawn_pool[j].entity_hash }
+        j += 1u64
+    }
+    0u64
+}
+
+priv fn spawner_attempt_spawn(
+    rb: MaRecipeBook,
+    pos: PosKey,
+    r: SpawnerRecipe,
+    mut rng: prim.SplitMix64,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let chosen = spawner_pick_entity(rb, r, mut rng)
+    if chosen == 0u64 || !spawner_density_ok(pos.dim, pos, chosen) { return false }
+    // Reject solid columns before creating a mob. Slimes, fish and baby
+    // variants can be smaller than the type's default dimensions.
+    let (base_w, base_h) = spawner_mob_size(chosen)
+    let variable = chosen == mc_hash("salmon") || chosen == mc_hash("pufferfish")
+        || chosen == mc_hash("zombie") || chosen == mc_hash("zombie_villager")
+        || chosen == mc_hash("husk") || chosen == mc_hash("slime")
+    let width = if variable { 0.1f32 } else { base_w }
+    let height = if variable { 0.1f32 } else { base_h }
+    let attempts = SPAWNER_MAX_ATTEMPTS
+    let sp = marrow.Vec3d { x: 0.0, y: 0.0, z: 0.0 }
+    let eid = ai.ENTITY_NULL
+    let yaw = 0.0f32
+    let pitch = 0.0f32
+    let placed = false
+    while attempts > 0i32 && !placed {
+        attempts -= 1i32
+        let (dx, dz) = spawner_offset(spawner_spawn_index(mut rng))
+        // Java post-decrements before checking clearance and rejects zero
+        // afterward. Draw the last position but never create or debit a mob.
+        if attempts == 0i32 { break }
+        let x = pos.x + dx
+        let z = pos.z + dz
+        if dx == 0i32 && dz == 0i32 { continue }
+        if !marrow.WorldRead.is_loaded(pos.dim, x >> 4i32, z >> 4i32) { continue }
+        if !spawner_space_free(pos.dim, x, pos.y, z, width, height) { continue }
+        sp = marrow.Vec3d { x: x.to_f64(), y: pos.y.to_f64(), z: z.to_f64() }
+        if ai.EntityId.is_null(eid) {
+            // Empty SNBT runs finalizeSpawn. Only synchronous spawning makes
+            // its true bounding box available before we debit the machine.
+            eid = marrow.WorldWrite.spawn_entity_nbt_now(pos.dim, sp, chosen, "")
+            if ai.EntityId.is_null(eid) { return false }
+            let .Some(info) = marrow.WorldRead.entity_get(eid) else { break }
+            width = (info.bb_max.x - info.bb_min.x).to_f32()
+            height = (info.bb_max.y - info.bb_min.y).to_f32()
+            yaw = info.yaw
+            pitch = info.pitch
+            placed = spawner_space_free(pos.dim, x, pos.y, z, width, height)
+        } else {
+            // Reuse that mob on retry: rerolling its size would bias the pool.
+            placed = !ai.EntityId.is_null(marrow.WorldWrite.entity_teleport(eid, pos.dim, sp, yaw, pitch, 0u32))
+        }
+    }
+    if !placed {
+        if !ai.EntityId.is_null(eid) { let _ = marrow.WorldWrite.entity_despawn(eid) }
+        return false
+    }
+    let _: bool = marrow.WorldWrite.spawn_particle(
+        pos.dim,
+        mc_hash("smoke"),
+        marrow.Vec3d { x: sp.x, y: sp.y + 0.5, z: sp.z },
+        marrow.Vec3d { x: 0.3, y: 0.4, z: 0.3 },
+        0.02f32,
+        12u32,
+        0u64,
+        0u32,
+    )
+    true
+}
+
+/// Advances one Soulium Spawner tick step (after the hook's shared fuel step).
+/// `op_time` and `fuel_usage` come from `node_machine_stats`; `rng` is the shared machine
+/// PRNG, mutated in place. Returns the running flag and whether anything changed.
+pub fn spawner_tick(
+    cat: MaCatalog,
+    rb: MaRecipeBook,
+    mut n: MaNode,
+    op_time: i32,
+    fuel_usage: i32,
+    mut rng: prim.SplitMix64,
+) -> SpawnerTick needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let prev_active: bool = n.active
+    let active: bool = false
+    let changed: bool = false
+    let spawned: bool = false
+    let disabled: bool = marrow.WorldRead.redstone_get(n.pos.dim, n.pos.x, n.pos.y, n.pos.z) > 0u8
+    if !disabled && n.energy >= fuel_usage {
+        let inp: MaStack = n.slots[0u64]
+        if !stack_is_empty(inp) {
+            if match_spawner(cat, rb, inp) is .Some(r) {
+                if inp.count >= r.input_count {
+                    active = true
+                    n.energy -= fuel_usage
+                    n.progress += 1i32
+                    changed = true
+                    if n.progress >= op_time {
+                        n.progress = 0i32
+                        if spawner_attempt_spawn(rb, n.pos, r, mut rng) {
+                            n.slots[0u64] = stack_new(inp.item_hash, inp.count - r.input_count, inp.meta_id)
+                            spawned = true
+                        }
+                    }
+                }
+            }
+        } else if n.progress > 0i32 {
+            n.progress = 0i32
+            changed = true
+        }
+    }
+    n.active = active
+    if prev_active != active { changed = true }
+    SpawnerTick { active, changed, spawned }
+}

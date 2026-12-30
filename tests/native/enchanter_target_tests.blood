@@ -1,0 +1,120 @@
+namespace mysticalagriculture
+
+// Upstream `EnchanterTileEntity.createInventoryHandler` raises only slots 0/1 to 512; the target
+// slot (2) keeps the `CItemStacksHandler` default limit, so a full stack of books can be loaded.
+// `EnchanterRecipe.getRemainingItems` then consumes exactly one target per craft
+// (`copyWithCount(count - 1)`), keeping the rest and its components.
+
+priv fn bytes_contains(hay: [u8], needle: [u8]) -> bool {
+    if needle.len() > hay.len() { return false }
+    let i: u64 = 0u64
+    while i + needle.len() <= hay.len() {
+        if std.bytes.eq(hay[i..i + needle.len()], needle) { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// Asserts that the `minecraft:stored_enchantments` patch interned for `meta_id` names `ench_id`.
+priv fn assert_stored_enchantment(meta_id: u32, ench_id: str) needs { marrow.WorldRead } {
+    assert meta_id != component.META_ID_EMPTY && meta_id != META_ID_INVALID
+    let buf: [u8; 256] = [0u8; 256]
+    let len: i64 = marrow.WorldRead.component_read(meta_id, mc_hash("stored_enchantments"), mut buf)
+    assert len > 0i64 && len <= 256i64
+    assert bytes_contains(buf[0u64..len.to_u64()], std.bytes.of_str(ench_id))
+}
+
+test "enchanter target slot takes a whole book stack and never exceeds the item limit" {
+    let cat: MaCatalog = MaCatalog.new()
+    let n: MaNode = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_ENCHANTER, 2u8)
+    let pinv: [MaStack; 36] = [stack_empty(); 36]
+    let carried = stack_new(cat.h_mc_book, 64u32, 0u32)
+    let place = MenuClick { vslot: 2i32, act: ACT_PLACE_ALL, arg: 0u8 }
+    let ctx = ClickContext { carried_is_fuel: false, src_is_fuel: false, carried_max: 64u32, src_max: 64u32, creative: false }
+    // Left-clicking a full stack loads all 64 books.
+    let a: ClickOutcome = apply_node_click(cat, mut n, mut pinv, mut carried, place, ctx)
+    assert a.changed
+    assert n.slots[2u64] == stack_new(cat.h_mc_book, 64u32, 0u32)
+    assert stack_is_empty(carried)
+    // Negative: a second full stack does not fit and nothing is lost.
+    carried = stack_new(cat.h_mc_book, 64u32, 0u32)
+    let b: ClickOutcome = apply_node_click(cat, mut n, mut pinv, mut carried, place, ctx)
+    assert !b.changed && carried.count == 64u32 && n.slots[2u64].count == 64u32
+    // A partial stack fills the slot only up to the item limit and leaves the rest on the cursor.
+    n.slots[2u64] = stack_new(cat.h_mc_book, 60u32, 0u32)
+    carried = stack_new(cat.h_mc_book, 64u32, 0u32)
+    let c: ClickOutcome = apply_node_click(cat, mut n, mut pinv, mut carried, place, ctx)
+    assert c.changed && n.slots[2u64] == stack_new(cat.h_mc_book, 64u32, 0u32)
+    assert carried == stack_new(cat.h_mc_book, 60u32, 0u32)
+}
+
+test "enchanter collection consumes one book per take and keeps the rest with its components" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let cat: MaCatalog = MaCatalog.new()
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        // The book stack carries a component patch; `copyWithCount` keeps it on every remaining book.
+        let book_meta: u32 = marrow.WorldWrite.component_intern_snbt(component.META_ID_EMPTY, marrow.SNBT_ITEM_COMPONENTS, "{\"minecraft:dyed_color\":1234}")
+        assert book_meta != component.META_ID_EMPTY && book_meta != META_ID_INVALID
+        let pos = pos_key(0i32, 1i32, 64i32, 0i32)
+        let n = MaNode.new(pos, BE_ENCHANTER, 2u8)
+        // A full level-5 craft followed by a level-2 craft (64 essence + 12 eyes per level).
+        n.slots[0u64] = stack_new(ma_hash("experience_essence"), 448u32, 0u32)
+        n.slots[1u64] = stack_new(mc_hash("spider_eye"), 84u32, 0u32)
+        n.slots[2u64] = stack_new(cat.h_mc_book, 64u32, book_meta)
+        sl[0u64].world.nodes.push(n)
+        let menu = ServerMenu.new(1u32, SCREEN_ENCHANTER, pos, 1u32)
+        menu_refresh_preview(sl[0u64], mut menu, n)
+        assert menu.preview.item_hash == cat.h_mc_ench_book
+        sl[0u64].menus.push(menu)
+        let click = MaC2s.Click { screen_id: SCREEN_ENCHANTER, vslot: VSLOT_ENCH_OUT, act: ACT_PICKUP_ALL, arg: 0u8 }
+        handle_client_action(mut sl[0u64], 1u32, click)
+        let after = sl[0u64].world.nodes[0u64]
+        assert after.slots[0u64].count == 128u32 && after.slots[1u64].count == 24u32
+        // One book consumed: 63 remain with their patch, the output carries the enchantment and the
+        // machine stays ready for the next book.
+        assert after.slots[2u64] == stack_new(cat.h_mc_book, 63u32, book_meta)
+        let first = sl[0u64].menus[0u64].carried
+        assert first.item_hash == cat.h_mc_ench_book && first.count == 1u32
+        assert_stored_enchantment(first.meta_id, "minecraft:bane_of_arthropods")
+        assert sl[0u64].menus[0u64].preview.item_hash == cat.h_mc_ench_book
+        // Second take consumes one more book and the rest of the ingredients.
+        sl[0u64].menus[0u64].carried = stack_empty()
+        handle_client_action(mut sl[0u64], 1u32, click)
+        let again = sl[0u64].world.nodes[0u64]
+        assert again.slots[0u64].count == 0u32 && again.slots[1u64].count == 0u32
+        assert again.slots[2u64] == stack_new(cat.h_mc_book, 62u32, book_meta)
+        assert sl[0u64].menus[0u64].carried.item_hash == cat.h_mc_ench_book
+        assert stack_is_empty(sl[0u64].menus[0u64].preview)
+        // The stacked target survives a save round trip (decode fails closed above the slot limit).
+        let bytes = world_encode(sl[0u64].world)
+        let .Some(restored) = world_decode(bytes.view_of()) else { assert false; return }
+        let .Some(ri) = world_find_node(restored, pos) else { assert false; return }
+        assert restored.nodes[ri].slots[2u64].item_hash == cat.h_mc_book && restored.nodes[ri].slots[2u64].count == 62u32
+    }
+}
+
+test "enchanter quick move merges matching components before opening an earlier slot" {
+    let cat = MaCatalog.new()
+    let node = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_ENCHANTER, 2u8)
+    let inventory = [stack_empty(); 36]
+    let carried = stack_empty()
+    let book = cat.h_mc_book
+    node.slots[1u64] = stack_new(book, 2u32, 8u32)
+    node.slots[2u64] = stack_new(book, 61u32, 7u32)
+    inventory[0u64] = stack_new(book, 5u32, 7u32)
+    let click = MenuClick { vslot: VSLOT_PLAYER_BASE, act: ACT_QUICK_MOVE, arg: 0u8 }
+    let ctx = ClickContext { carried_is_fuel: false, src_is_fuel: false, carried_max: 64u32, src_max: 64u32, creative: false }
+    assert apply_node_click(cat, mut node, mut inventory, mut carried, click, ctx).changed
+    assert node.slots[2u64] == stack_new(book, 64u32, 7u32)
+    assert node.slots[1u64] == stack_new(book, 2u32, 8u32)
+    assert node.slots[0u64] == stack_new(book, 2u32, 7u32)
+    assert stack_is_empty(inventory[0u64]) && stack_is_empty(carried)
+}

@@ -1,0 +1,38 @@
+namespace mysticalagriculture
+
+// Three 9 × 2 × 3 slices cover the two hydration layers. Both the 54-cell
+// read and each nine-state facts query fit the SDK's stack buffers.
+priv fn water_in_strip(dim: i32, x: i32, y: i32, z: i32) -> bool needs { marrow.WorldRead } {
+    let states = [0u32; 54]
+    let complete = marrow.WorldRead.get_blocks(dim, x, y, z, 9u32, 2u32, 3u32, mut states) == 54u32
+    let facts = [marrow.block_facts_empty(); 9]
+    let row = 0u64
+    while row < 6u64 {
+        let start = row * 9u64
+        let cells = states[start..start + 9u64]
+        let count = if complete { marrow.WorldRead.block_facts(cells, mut facts).to_u64() } else { 0u64 }
+        let i = 0u64
+        while i < 9u64 {
+            if !complete || cells[i] == marrow.BLOCK_UNLOADED {
+                let sid = marrow.WorldRead.get_block(dim, x + i.to_i32(), y + (row / 3u64).to_i32(), z + (row % 3u64).to_i32())
+                if state_is_water(sid, false) { return true }
+            } else if i >= count {
+                if state_is_water(cells[i], false) { return true }
+            } else if cells[i] != 0u32 && (facts[i].flags & marrow.BLOCK_FLUID_WATER) != 0u32 {
+                return true
+            }
+            i += 1u64
+        }
+        row += 1u64
+    }
+    false
+}
+
+pub fn farmland_near_water(pos: PosKey) -> bool needs { marrow.WorldRead } {
+    let z = -4i32
+    while z <= 4i32 {
+        if water_in_strip(pos.dim, pos.x - 4i32, pos.y, pos.z + z) { return true }
+        z += 3i32
+    }
+    false
+}

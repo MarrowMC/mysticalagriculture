@@ -1,0 +1,118 @@
+namespace mysticalagriculture
+
+/// Converts a live `marrow.StackHandle` to a `MaStack`.
+@budget(max_heap_allocs: 0)
+pub fn stack_from_handle(h: marrow.StackHandle) -> MaStack {
+    if marrow.stack_handle_is_empty(h) || h.amount <= 0i64 {
+        return stack_empty()
+    }
+    let cnt: u32 = if h.amount > 1_000_000i64 { 1_000_000u32 } else { h.amount.to_u32() }
+    let mid: u32 = (h.aux_val & 0xFFFF_FFFFu64).to_u32()
+    stack_new(h.key.bits, cnt, mid)
+}
+
+/// Converts a `MaStack` to a live `marrow.StackHandle`.
+@budget(max_heap_allocs: 0)
+pub fn stack_to_handle(s: MaStack) -> marrow.StackHandle {
+    if stack_is_empty(s) {
+        return marrow.stack_handle_empty()
+    }
+    marrow.StackHandle {
+        key: resource.key_from_bits(s.item_hash)
+        amount: s.count.to_i64()
+        aux_val: s.meta_id.to_u64()
+    }
+}
+
+/// Converts a `MaStack` to a `marrow.ItemView` for `marrow.Ui` / `kit_vanilla`.
+pub fn stack_to_item_view(s: MaStack) -> marrow.ItemView {
+    if stack_is_empty(s) {
+        return marrow.item_view_empty()
+    }
+    let sh: marrow.StackHandle = stack_to_handle(s)
+    marrow.ItemView {
+        id: ""
+        nbt_hash: s.meta_id.to_u64()
+        count: s.count
+        max_damage: 0u32
+        damage: 0u32
+        cooldown01: 0.0f32
+        glint: false
+        is_fluid: false
+        key: marrow.stack_handle_icon_key(sh)
+        count_i64: s.count.to_i64()
+    }
+}
+
+/// Drops a `MaStack` (preserving `meta_id`) at the center of `pos`, returning any undropped count.
+pub fn drop_stack_at(pos: PosKey, s: MaStack) -> u32 needs { marrow.WorldWrite } {
+    if stack_is_empty(s) { return 0u32 }
+    let rem: u32 = s.count
+    let wp: marrow.Vec3d = block_center(pos)
+    let vel: marrow.Vec3d = marrow.Vec3d { x: 0.0, y: 0.1, z: 0.0 }
+    while rem > 0u32 {
+        let chunk: u32 = if rem > 64u32 { 64u32 } else { rem }
+        if !marrow.WorldWrite.drop_item_ex(pos.dim, wp, vel, stack_to_handle(stack_new(s.item_hash, chunk, s.meta_id)), 10i32) {
+            return rem
+        }
+        rem -= chunk
+    }
+    0u32
+}
+
+/// Gives `s` to `player_id`'s inventory (slots `0..36`), dropping overflow at their feet and returning any undelivered count.
+pub fn give_or_drop_player(cat: MaCatalog, player_id: u32, s: MaStack) -> u32 needs { marrow.WorldRead, marrow.WorldWrite } {
+    if stack_is_empty(s) { return 0u32 }
+    let im: u32 = item_max_stack_live(cat, s.item_hash, s.meta_id)
+    let rem: u32 = s.count
+    let i: u16 = 0u16
+    while i < 36u16 && rem > 0u32 {
+        let cur: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(player_id, i))
+        if stack_same(cur, s) && cur.count < im {
+            let take: u32 = std.num.min(rem, im - cur.count)
+            if marrow.WorldWrite.set_player_slot(player_id, i, stack_to_handle(stack_new(cur.item_hash, cur.count + take, cur.meta_id))) {
+                rem -= take
+            }
+        }
+        i += 1u16
+    }
+    let j: u16 = 0u16
+    while j < 36u16 && rem > 0u32 {
+        let cur: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(player_id, j))
+        if stack_is_empty(cur) {
+            let take: u32 = std.num.min(rem, im)
+            if marrow.WorldWrite.set_player_slot(player_id, j, stack_to_handle(stack_new(s.item_hash, take, s.meta_id))) {
+                rem -= take
+            }
+        }
+        j += 1u16
+    }
+    if rem > 0u32 {
+        let p: marrow.Vec3d = marrow.WorldRead.player_pos(player_id)
+        let dim: i32 = marrow.WorldRead.player_dim(player_id)
+        let vel: marrow.Vec3d = marrow.Vec3d { x: 0.0, y: 0.05, z: 0.0 }
+        while rem > 0u32 {
+            let chunk: u32 = if rem > 64u32 { 64u32 } else { rem }
+            if !marrow.WorldWrite.drop_item_ex(dim, p, vel, stack_to_handle(stack_new(s.item_hash, chunk, s.meta_id)), 10i32) {
+                return rem
+            }
+            rem -= chunk
+        }
+    }
+    0u32
+}
+
+priv const MAX_LIVE_STACK: u32 = 99u32
+
+/// Resolve a stack limit without treating a missing host reply as a known limit.
+pub fn known_stack_limit(cat: MaCatalog, item_hash: u64, meta_id: u32) -> Option<u32> needs { marrow.WorldRead } {
+    if item_hash == 0u64 { return .None }
+    if cat_is_unstackable(cat, item_hash) { return .Some(1u32) }
+    let .Some(d) = marrow.WorldRead.item_details_for(item_hash, meta_id) else { return .None }
+    if d.max_stack >= 1u32 && d.max_stack <= MAX_LIVE_STACK { .Some(d.max_stack) } else { .None }
+}
+
+/// Unknown items use the vanilla default without caching it.
+pub fn item_max_stack_live(cat: MaCatalog, item_hash: u64, meta_id: u32) -> u32 needs { marrow.WorldRead } {
+    known_stack_limit(cat, item_hash, meta_id) ?? 64u32
+}

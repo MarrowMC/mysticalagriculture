@@ -1,0 +1,60 @@
+namespace mysticalagriculture
+
+/// Cached GPU handles, ghost block-state IDs, and reusable per-frame scratch buffers for 3D rendering.
+pub struct MaRenderCache {
+    /// Whether uploading the Essence Vessel fill-cube mesh was attempted.
+    pub vessel_attempted: bool
+    /// Uploaded texture handle for `essence_vessel_contents.png` (`0` if none).
+    pub vessel_tex: u32
+    /// Uploaded vessel fill top/bottom-cap mesh handle (`[-0.5, 0.5]` XZ, `[0, 1]` Y; `0` if none).
+    pub vessel_mesh: u32
+    /// Uploaded vessel fill east/west-side mesh handle (`0` if none).
+    pub vessel_sides_x_mesh: u32
+    /// Uploaded vessel fill north/south-side mesh handle (`0` if none).
+    pub vessel_sides_z_mesh: u32
+    /// Cached default `BlockState` ID for `mysticalagriculture:infusion_pedestal` (`0` if unresolved).
+    pub ghost_inf_ped_sid: u32
+    /// Cached default `BlockState` ID for `mysticalagriculture:awakening_pedestal` (`0` if unresolved).
+    pub ghost_awk_ped_sid: u32
+    /// Cached default `BlockState` ID for `mysticalagriculture:essence_vessel` (`0` if unresolved).
+    pub ghost_vessel_sid: u32
+    /// Reusable per-frame `WorldItemInstance` list.
+    pub items: Vec<marrow.WorldItemInstance>
+    /// Reusable per-frame `MeshInstance` list for Essence Vessel top/bottom caps.
+    pub vessels: Vec<marrow.MeshInstance>
+    /// Reusable per-frame `MeshInstance` list for Essence Vessel east/west sides.
+    pub vessel_sides_x: Vec<marrow.MeshInstance>
+    /// Reusable per-frame `MeshInstance` list for Essence Vessel north/south sides.
+    pub vessel_sides_z: Vec<marrow.MeshInstance>
+    /// Reusable per-frame `WorldBlockInstance` list for altar ghost previews.
+    pub ghosts: Vec<marrow.WorldBlockInstance>
+    /// Reusable per-frame `WorldEntityInstance` list for Soulium Spawner cages.
+    pub entities: Vec<marrow.WorldEntityInstance>
+}
+
+/// Creates an empty `MaRenderCache`.
+pub fn MaRenderCache.new() -> MaRenderCache {
+    MaRenderCache {
+        vessel_attempted: false
+        vessel_tex: 0u32
+        vessel_mesh: 0u32
+        vessel_sides_x_mesh: 0u32
+        vessel_sides_z_mesh: 0u32
+        ghost_inf_ped_sid: 0u32
+        ghost_awk_ped_sid: 0u32
+        ghost_vessel_sid: 0u32
+        items: Vec.new<marrow.WorldItemInstance>()
+        vessels: Vec.new<marrow.MeshInstance>()
+        vessel_sides_x: Vec.new<marrow.MeshInstance>()
+        vessel_sides_z: Vec.new<marrow.MeshInstance>()
+        ghosts: Vec.new<marrow.WorldBlockInstance>()
+        entities: Vec.new<marrow.WorldEntityInstance>()
+    }
+}
+
+/// Clears cached world `BlockState` IDs across world reloads.
+pub fn MaRenderCache.reset_world_states(mut rc: MaRenderCache) {
+    rc.ghost_inf_ped_sid = 0u32
+    rc.ghost_awk_ped_sid = 0u32
+    rc.ghost_vessel_sid = 0u32
+}

@@ -1,0 +1,49 @@
+namespace mysticalagriculture
+
+// A single scan can test hundreds of blocks. Resolve the three sets once per
+// datapack revision, not once per cell, and never mix two revisions.
+priv fn block_tag_members(key: u64) -> Option<Set<u64>> needs { marrow.Data } {
+    let probe: [u64; 0] = []
+    let count = marrow.Data.resolved_tag_entries(marrow.TAG_KIND_BLOCK, key, mut probe)
+    if count < 0i64 { return .None }
+    let hashes = Vec.filled<u64>(count.to_u64(), 0u64)
+    if count > 0i64 && marrow.Data.resolved_tag_entries(marrow.TAG_KIND_BLOCK, key, mut hashes.view_of_mut()) != count { return .None }
+    let members = Set.new<u64>()
+    let i = 0u64
+    while i < hashes.len() {
+        let _ = members.insert(hashes[i])
+        i += 1u64
+    }
+    .Some(move members)
+}
+
+// Returns whether connected clients need a new vessel palette.
+priv fn refresh_datapacks(mut st: MaLiveState) -> bool needs { marrow.Data, marrow.WorldRead } {
+    let revision = marrow.Data.data_revision()
+    if st.datapack_revision == .Some(revision) { return false }
+    let .Some(effective) = block_tag_members(ma_hash("always_effective_farmland")) else { return false }
+    let .Some(sickle) = block_tag_members(ma_hash("mineable/sickle")) else { return false }
+    let .Some(crops) = block_tag_members(mc_hash("crops")) else { return false }
+    let .Some(colors) = load_vessel_colors() else { return false }
+    let .Some(extra) = load_farming_pack() else { return false }
+    if revision != marrow.Data.data_revision() { return false }
+    replace_addon_crops(mut st.cat, mut st.rb, mut extra.crops)
+    st.cat.plants = move extra.plants
+    st.datapack_revision = .Some(revision)
+    st.cat.always_effective = move effective
+    st.cat.sickle_blocks = move sickle
+    st.cat.growth_blocks = move crops
+    let changed = colors != st.cat.vessel_colors
+    st.cat.vessel_colors = colors
+    changed
+}
+
+priv fn reset_datapacks(mut st: MaLiveState) {
+    clear_addon_crops(mut st.cat, mut st.rb)
+    st.datapack_revision = .None
+    st.cat.always_effective.clear()
+    st.cat.sickle_blocks.clear()
+    st.cat.growth_blocks.clear()
+    st.cat.plants.clear()
+    st.cat.vessel_colors = DEFAULT_VESSEL_COLORS
+}

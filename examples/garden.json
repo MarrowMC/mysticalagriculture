@@ -1,0 +1,7 @@
+{
+  "mod": "garden",
+  "crops": {
+    "honey": {"tier": 2, "ingredient": "minecraft:honeycomb", "yield": 4, "model": "honey"},
+    "quartz_glass": {"tier": 3, "ingredient": "#minecraft:sand", "result": "minecraft:glass", "yield": 8}
+  }
+}

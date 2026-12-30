@@ -1,0 +1,110 @@
+namespace mysticalagriculture
+
+@budget(max_heap_allocs: 0)
+priv fn accepts_tinkering_item(cat: MaCatalog, node: MaNode, slot: u64, item: u64) -> bool {
+    if slot == 0u64 { return cat_find_tinkerable(cat, item).is_some() }
+    if slot >= 3u64 {
+        let elements = [cat.h_air_ess, cat.h_earth_ess, cat.h_water_ess, cat.h_fire_ess]
+        return slot < 7u64 && item == elements[slot - 3u64]
+    }
+    let .Some(gear) = cat_find_tinkerable(cat, node.slots[0u64].item_hash) else { return false }
+    if slot == 2u64 && gear.slots < 2u8 { return false }
+    let .Some(augment) = cat_find_augment(cat, item) else { return false }
+    let other = if slot == 1u64 { 2u64 } else { 1u64 }
+    let installed = cat_find_augment(cat, node.slots[other].item_hash) ?? AUG_SLOT_EMPTY
+    cat_can_apply_augment(cat, gear, augment, installed)
+}
+
+/// Returns `true` when a player/GUI may insert `item_hash` into `n.slots[slot]`.
+@budget(max_heap_allocs: 0)
+pub fn node_can_insert_gui(cat: MaCatalog, n: MaNode, slot: u64, item_hash: u64, is_fuel: bool) -> bool {
+    if item_hash == 0u64 || slot >= be_slot_count(n.kind) { return false }
+    match n.kind {
+        BE_INFUSION_PEDESTAL => true,
+        BE_AWAKENING_PEDESTAL => true,
+        BE_INFUSION_ALTAR => slot == 0u64 && stack_is_empty(n.slots[1u64]),
+        BE_AWAKENING_ALTAR => slot == 0u64 && stack_is_empty(n.slots[1u64]),
+        BE_ESSENCE_VESSEL => cat_is_vessel_item(cat, item_hash),
+        BE_TINKERING_TABLE => accepts_tinkering_item(cat, n, slot, item_hash),
+        BE_ENCHANTER => slot < 3u64,
+        BE_FURNACE => slot == 0u64 || (slot == 1u64 && is_fuel),
+        BE_REPROCESSOR => slot == 0u64 || (slot == 1u64 && is_fuel),
+        BE_SOUL_EXTRACTOR => {
+            if slot == 0u64 { true }
+            else if slot == 1u64 { is_fuel }
+            else { item_hash == cat.h_soul_jar }
+        },
+        BE_HARVESTER => slot == 0u64 && is_fuel,
+        BE_SPAWNER => slot == 0u64 || is_fuel,
+        BE_ORE_INFUSER => slot < 2u64 || (slot == 2u64 && is_fuel),
+        _ => false,
+    }
+}
+
+/// Returns `true` when `slot` is an output-only slot (cannot insert, can extract from `DOWN`/sides).
+@budget(max_heap_allocs: 0)
+pub fn node_is_output_slot(kind: u8, slot: u64) -> bool {
+    match kind {
+        BE_INFUSION_ALTAR => slot == 1u64,
+        BE_AWAKENING_ALTAR => slot == 1u64,
+        BE_FURNACE => slot == 2u64,
+        BE_REPROCESSOR => slot == 2u64,
+        BE_SOUL_EXTRACTOR => slot == 2u64,
+        BE_HARVESTER => slot >= 1u64 && slot <= 15u64,
+        BE_ORE_INFUSER => slot == 3u64,
+        _ => false,
+    }
+}
+
+/// Computes vanilla-style redstone comparator signal (`0..=15`) for `n`.
+@budget(max_heap_allocs: 0)
+pub fn node_comparator_level(cat: MaCatalog, n: MaNode) -> u8 {
+    let sc: u64 = be_slot_count(n.kind)
+    if sc == 0u64 { return 0u8 }
+    let non_empty: u32 = 0u32
+    let sum_permille: u64 = 0u64
+    let i: u64 = 0u64
+    while i < sc {
+        let s: MaStack = n.slots[i]
+        if !stack_is_empty(s) {
+            let lim: u32 = node_slot_limit(n.kind, i, cat_max_stack_default(cat, s.item_hash))
+            let denom: u64 = if lim == 0u32 { 1u64 } else { lim.to_u64() }
+            let frac: u64 = (s.count.to_u64() * 1000u64) / denom
+            sum_permille += if frac > 1000u64 { 1000u64 } else { frac }
+            non_empty += 1u32
+        }
+        i += 1u64
+    }
+    if non_empty == 0u32 { return 0u8 }
+    let avg: u64 = sum_permille / sc
+    let lvl: u64 = (avg * 14u64) / 1000u64 + 1u64
+    if lvl > 15u64 { 15u8 } else { lvl.to_u8() }
+}
+
+/// Insert into an already eligible range of equal-capacity slots. Merge
+/// matching components in order before filling holes; return the surplus.
+@budget(max_heap_allocs: 0)
+pub fn insert_stacks(mut slots: [MaStack], stack: MaStack, im: u32) -> MaStack {
+    if stack_is_empty(stack) { return stack_empty() }
+    let rem: u32 = stack.count
+    let i: u64 = 0u64
+    while i < slots.len() && rem > 0u32 {
+        let cur: MaStack = slots[i]
+        if stack_same(cur, stack) && cur.count < im {
+            let take: u32 = std.num.min(rem, im - cur.count)
+            slots[i] = stack_new(cur.item_hash, cur.count + take, cur.meta_id)
+            rem -= take
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < slots.len() && rem > 0u32 {
+        if stack_is_empty(slots[j]) {
+            let take: u32 = std.num.min(rem, im)
+            slots[j] = stack_new(stack.item_hash, take, stack.meta_id)
+            rem -= take
+        }
+        j += 1u64
+    }
+    stack_new(stack.item_hash, rem, stack.meta_id)
+}

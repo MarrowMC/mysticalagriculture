@@ -1,0 +1,227 @@
+namespace mysticalagriculture
+
+// Static recipe tables migrated from Mystical Agriculture 26.1.2-9.0.12
+// Smelting and fuel are live host lookups, not copies of vanilla tables.
+
+/// Empty ingredient slot.
+pub const ING_EMPTY: u8 = 0u8
+/// Exact item ID hash match.
+pub const ING_ITEM: u8 = 1u8
+/// Item registry tag match.
+pub const ING_TAG: u8 = 2u8
+/// Full Soul Jar matching `aux` (`soul_idx`).
+pub const ING_SOUL_JAR: u8 = 3u8
+/// Full Experience Capsule (`1200` XP).
+pub const ING_XP_CAP: u8 = 4u8
+
+/// Compact recipe ingredient predicate.
+@derive(Copy, Eq)
+pub struct IngSpec {
+    /// Discriminant (`ING_*`).
+    pub kind: u8
+    /// Soul type index for `ING_SOUL_JAR`, else `0`.
+    pub aux: u8
+    /// Primary item or tag hash.
+    pub hash: u64
+}
+
+/// Returns an empty `IngSpec`.
+@budget(max_heap_allocs: 0)
+pub fn ing_empty() -> IngSpec {
+    IngSpec { kind: ING_EMPTY, aux: 0u8, hash: 0u64 }
+}
+pub fn ing_item(h: u64) -> IngSpec {
+    IngSpec { kind: ING_ITEM, aux: 0u8, hash: h }
+}
+pub fn ing_tag(h: u64) -> IngSpec {
+    IngSpec { kind: ING_TAG, aux: 0u8, hash: h }
+}
+/// Builds a full-soul-jar ingredient predicate.
+@budget(max_heap_allocs: 0)
+pub fn ing_soul_jar(soul_idx: u8) -> IngSpec {
+    IngSpec { kind: ING_SOUL_JAR, aux: soul_idx, hash: 0u64 }
+}
+/// Builds a full-experience-capsule ingredient predicate.
+@budget(max_heap_allocs: 0)
+pub fn ing_xp_cap() -> IngSpec {
+    IngSpec { kind: ING_XP_CAP, aux: 0u8, hash: 0u64 }
+}
+
+/// One Infusion Altar recipe (center input + up to 8 unordered pedestal inputs).
+pub struct InfusionRecipe {
+    /// Center altar input.
+    pub input: IngSpec
+    /// Number of pedestal ingredients (`1..=8`).
+    pub count: u8
+    /// Pedestal ingredients (first `count` used).
+    pub ings: [IngSpec; 8]
+    /// Output item hash.
+    pub result_hash: u64
+    /// Output count.
+    pub result_count: u32
+    /// Whether to preserve the center input's components (`meta_id`).
+    pub transfer_components: bool
+    /// Only seed recipes carry a catalog index. Never serialized.
+    pub crop_idx: Option<u64>
+}
+
+/// One Awakening Altar recipe (center + 4 pedestals + 4 essence vessels).
+pub struct AwakeningRecipe {
+    /// Center altar input.
+    pub input: IngSpec
+    /// 4 cardinal pedestal ingredients.
+    pub ings: [IngSpec; 4]
+    /// 4 essence vessel item hashes.
+    pub ess_hash: [u64; 4]
+    /// 4 essence vessel required counts.
+    pub ess_count: [u32; 4]
+    /// Output item hash.
+    pub result_hash: u64
+    /// Output count.
+    pub result_count: u32
+    /// Whether to preserve center input components (`meta_id`).
+    pub transfer_components: bool
+}
+
+/// One Enchanter recipe (2 sized ingredients -> enchantment).
+pub struct EnchanterRecipe {
+    /// Canonical enchantment ID string (e.g. `"minecraft:sharpness"`).
+    pub ench_id: str
+    /// Canonical enchantment ID hash.
+    pub ench_hash: u64
+    /// First ingredient.
+    pub ing0: IngSpec
+    /// First ingredient count per level.
+    pub cnt0: u32
+    /// Second ingredient (may be `ING_EMPTY`).
+    pub ing1: IngSpec
+    /// Second ingredient count per level.
+    pub cnt1: u32
+    /// Maximum enchantment level in 26.4.1.
+    pub max_level: u8
+}
+
+/// One Seed Reprocessor recipe (1 seed -> N essence).
+@derive(Copy, Eq)
+pub struct ReprocessorRecipe {
+    /// Input seed item hash.
+    pub input_hash: u64
+    /// Output essence item hash.
+    pub result_hash: u64
+    /// Output count (typically 2).
+    pub result_count: u32
+}
+
+/// One Soul Extractor recipe (1 item -> fractional souls of a mob soul type).
+@derive(Copy, Eq)
+pub struct SoulExtractionRecipe {
+    /// Input ingredient.
+    pub input: IngSpec
+    /// Target `SoulTypeSpec` index (`0..23`).
+    pub soul_idx: u8
+    /// Souls added in milli-souls (e.g. `500` for `0.5`).
+    pub souls_milli: u32
+}
+
+/// Weighted entity spawn entry for a Soulium Spawner recipe.
+@derive(Copy, Eq)
+pub struct SpawnWeight {
+    /// Canonical entity type hash.
+    pub entity_hash: u64
+    /// Positive relative weight.
+    pub weight: u32
+}
+
+/// One Soulium Spawner recipe (N essence -> weighted mob spawn).
+@derive(Copy, Eq)
+pub struct SpawnerRecipe {
+    /// Input ingredient (usually mob essence).
+    pub input: IngSpec
+    /// Required input count per spawn.
+    pub input_count: u32
+    /// Start index into `MaRecipeBook.spawn_pool`.
+    pub pool_start: u32
+    /// Number of weighted entries.
+    pub pool_len: u32
+    /// Sum of weights.
+    pub total_weight: u32
+}
+
+/// One Ore Infuser recipe (2 sized ingredients -> ore block).
+@derive(Copy, Eq)
+pub struct OreInfusionRecipe {
+    pub base: u64
+    pub essence: u64
+    pub cost: u32
+    /// Exactly one item or tag. Tag outputs resolve against the mounted pack.
+    pub result: IngSpec
+}
+
+
+/// One shaped custom crafting recipe (crystal combine or component/damage transfer).
+pub struct ShapedCustomRecipe {
+    /// Canonical recipe ID hash matching `marrow:custom_crafting` `id`.
+    pub id_hash: u64
+    /// Pattern width (`1..=3`).
+    pub width: u8
+    /// Pattern height (`1..=3`).
+    pub height: u8
+    /// `0` = infusion crystal, `1` = transfer damage/components, `2` = transfer components only.
+    pub mode: u8
+    /// Source slot index (in trimmed `width * height` order) for component transfer, or `255` to auto-find.
+    pub transfer_slot: u8
+    /// Row-major ingredients (first `width * height` used).
+    pub ings: [IngSpec; 9]
+    /// Output item hash.
+    pub result_hash: u64
+    /// Output count.
+    pub result_count: u32
+}
+
+/// One shapeless `farmland_till` recipe (hoe + dirt + optional essence).
+@derive(Copy, Eq)
+pub struct FarmlandTillSpec {
+    /// Canonical recipe ID hash.
+    pub id_hash: u64
+    /// Optional essence item hash (`0` for plain `minecraft:farmland`).
+    pub essence_hash: u64
+    /// Output farmland item hash.
+    pub result_hash: u64
+}
+
+// Optional essence conversions share one custom crafting dispatch. Store the
+// trimmed upstream patterns as rows: E = essence, M/F = additional ingredient.
+pub struct EssenceConversion {
+    pub pattern: str
+    pub width: u8
+    pub essence: u64
+    pub extra: IngSpec
+    pub result: IngSpec
+    pub count: u32
+}
+
+/// Complete compiled recipe book stored on the heap inside `MaLiveState`.
+pub struct MaRecipeBook {
+    /// Static altar recipes followed by seed recipes in crop registry order.
+    pub infusion: Vec<InfusionRecipe>
+    /// Awakening Altar recipes (19).
+    pub awakening: Vec<AwakeningRecipe>
+    /// Enchanter recipes (43).
+    pub enchanter: Vec<EnchanterRecipe>
+    /// One Seed Reprocessor recipe per registered crop.
+    pub reprocessor: Vec<ReprocessorRecipe>
+    /// Soul Extractor recipes (39).
+    pub soul_extraction: Vec<SoulExtractionRecipe>
+    /// Weighted entity pool for `spawner`.
+    pub spawn_pool: Vec<SpawnWeight>
+    /// Soulium Spawner recipes (22).
+    pub spawner: Vec<SpawnerRecipe>
+    /// Ore Infuser recipes (18 vanilla + 3 fixed-id modded; 18 tag results).
+    pub ore_infusion: Vec<OreInfusionRecipe>
+    /// Shaped custom crafting recipes (8 crystal + 86 transfer = 94).
+    pub shaped_custom: Vec<ShapedCustomRecipe>
+    /// Optional mod and common-tag conversions loaded for the current world.
+    pub conversions: Vec<EssenceConversion>
+    /// Shapeless farmland-till recipes (7).
+    pub farmland_till: Vec<FarmlandTillSpec>
+}

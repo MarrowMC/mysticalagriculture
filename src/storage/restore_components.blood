@@ -1,0 +1,99 @@
+namespace mysticalagriculture
+
+// Saved IDs are local to their blob. Only verified byte-identical patches
+// can share a host lookup across the world and pending drops.
+priv fn index_blob_patches(mut patches: PatchTable, metas: [MaMetaEntry], seen: Set<u32>, mut reserved: Set<u32>) -> Vec<u64> {
+    let indexes = Vec.filled<u64>(metas.len(), std.u64.MAX)
+    let present = Set.new<u32>()
+    let i = 0u64
+    while i < metas.len() {
+        let id = metas[i].meta_id
+        let raw = metas[i].bytes.view_of()
+        if meta_id_is_valid(id) && seen.contains(id) && is_persistable_mcp1(raw) {
+            let _ = present.insert(id)
+            indexes[i] = intern_patch(mut patches, id, raw)
+        }
+        i += 1u64
+    }
+    // Unmapped IDs must never be allocated to a different patch on fallback.
+    let ids = seen.items_view()
+    i = 0u64
+    while i < ids.len() {
+        if meta_id_is_blood(ids[i]) && !present.contains(ids[i]) { let _ = reserved.insert(ids[i]) }
+        i += 1u64
+    }
+    indexes
+}
+
+priv fn blob_remap(metas: [MaMetaEntry], indexes: [u64], resolved: [u32]) -> Map<u32, u32> {
+    let remap = Map.new<u32, u32>()
+    let i = 0u64
+    while i < metas.len() {
+        if indexes[i] < resolved.len() {
+            let current = resolved[indexes[i]]
+            let saved = metas[i].meta_id
+            if meta_id_is_valid(current) && current != saved { remap.insert(saved, current) }
+        }
+        i += 1u64
+    }
+    remap
+}
+
+// Re-interns saved `MCP1` patches for `world` and `pending_drops` into the new session.
+// Pass 1 calls `WorldWrite.component_merge(0, raw)` for every unique referenced patch and reserves
+// every returned ID (including any Blood-range IDs). Pass 2 assigns deterministic Blood-range IDs
+// via `component_intern` only for patches where `component_merge` returned no usable ID (such as
+// `marrow fuzz` without a host-query upcall), queueing failed interns in `unmirrored` for retry.
+// Returns independent `(world_remap, drop_remap)` maps so out-of-sync blobs cannot collide on IDs.
+priv fn restore_saved_components(
+    mut cache: MaMetaCache,
+    mut unmirrored: Set<u32>,
+    world_metas: [MaMetaEntry],
+    drop_metas: [MaMetaEntry],
+    w_seen: Set<u32>,
+    p_seen: Set<u32>,
+) -> (Map<u32, u32>, Map<u32, u32>) needs { marrow.WorldWrite } {
+    let patches = patch_table(0u64)
+    let reserved = Set.new<u32>()
+    let world_indexes = index_blob_patches(mut patches, world_metas, w_seen, mut reserved)
+    let drop_indexes = index_blob_patches(mut patches, drop_metas, p_seen, mut reserved)
+    if patches.entries.is_empty() { return (Map.new<u32, u32>(), Map.new<u32, u32>()) }
+
+    // Pass 1: ask the host for its canonical ID for every unique patch.
+    let resolved: Vec<u32> = Vec.filled<u32>(patches.entries.len(), META_ID_INVALID)
+    let i: u64 = 0u64
+    while i < patches.entries.len() {
+        let hid: u32 = marrow.WorldWrite.component_merge(component.META_ID_EMPTY, patches.entries[i].bytes.view_of())
+        if meta_id_is_valid(hid) {
+            resolved[i] = hid
+            let _: bool = reserved.insert(hid)
+        }
+        i += 1u64
+    }
+
+    // Pass 2: cache host-merged patches; assign Blood-range fallback IDs for the rest.
+    i = 0u64
+    while i < patches.entries.len() {
+        let raw: [u8] = patches.entries[i].bytes.view_of()
+        if resolved[i] != META_ID_INVALID {
+            let _: bool = MaMetaCache.put(mut cache, resolved[i], raw)
+        } else {
+            let bid: u32 = alloc_blood_meta_id(patches.hashes[i], reserved)
+            if bid != META_ID_INVALID {
+                let _: bool = reserved.insert(bid)
+                resolved[i] = bid
+                let cached: bool = MaMetaCache.put(mut cache, bid, raw)
+                let interned: bool = raw.len() <= marrow.CMD_COMPONENT_INTERN_MAX_BYTES
+                    && marrow.WorldWrite.component_intern(bid, raw)
+                if !interned && cached {
+                    let _: bool = unmirrored.insert(bid)
+                }
+            }
+        }
+        i += 1u64
+    }
+
+    let world = blob_remap(world_metas, world_indexes.view_of(), resolved.view_of())
+    let drops = blob_remap(drop_metas, drop_indexes.view_of(), resolved.view_of())
+    (move world, move drops)
+}

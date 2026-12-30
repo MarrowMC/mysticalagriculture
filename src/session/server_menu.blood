@@ -1,0 +1,108 @@
+namespace mysticalagriculture
+
+pub const SLOT_GUARD_TICKS: u64 = 6u64
+
+/// Pending `set_player_slot` guard to ignore stale host-mirror echoes.
+@derive(Copy, Eq)
+pub struct SlotGuard {
+    /// Expected stack written to the host.
+    pub expected: MaStack
+    /// Server tick until which stale mirror values are ignored.
+    pub until_tick: u64
+}
+
+// Until the native screen appears the server accepts a short mirror delay.
+// Once bound, replacement or disappearance must release this session's cursor.
+@derive(Copy, Eq)
+priv enum HostBinding {
+    Waiting { since: u64 }
+    Bound { generation: u32 }
+}
+
+@derive(Copy)
+pub struct ServerMenu {
+    pub pid: u32
+    pub screen: u16
+    pub pos: PosKey
+    pub serial: u32
+    pub carried: MaStack
+    pub preview: MaStack
+    pub pinv: [MaStack; 36]
+    pub pinv_guard: [SlotGuard; 36]
+    pub sent: MenuView
+    binding: HostBinding
+}
+
+pub fn ServerMenu.new(pid: u32, screen: u16, pos: PosKey, serial: u32) -> ServerMenu {
+    let guard = SlotGuard { expected: stack_empty(), until_tick: 0u64 }
+    ServerMenu {
+        pid, screen, pos, serial, carried: stack_empty(), preview: stack_empty(),
+        pinv: [stack_empty(); 36], pinv_guard: [guard; 36], sent: MenuView.empty(),
+        binding: .Waiting { since: 0u64 },
+    }
+}
+
+pub fn menu_index(menus: [ServerMenu], pid: u32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < menus.len() {
+        if menus[i].pid == pid { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn menu_serial_matches(menus: [ServerMenu], pid: u32, serial: u32) -> bool {
+    let .Some(i) = menu_index(menus, pid) else { return false }
+    menus[i].serial == serial
+}
+
+pub fn menu_sync_inventory(mut menu: ServerMenu, tick: u64, force: bool) needs { marrow.WorldRead } {
+    let i: u64 = 0u64
+    while i < 36u64 {
+        let live: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(menu.pid, i.to_u16()))
+        if force || tick >= menu.pinv_guard[i].until_tick || live == menu.pinv_guard[i].expected {
+            menu.pinv[i] = live
+            menu.pinv_guard[i].until_tick = 0u64
+        }
+        i += 1u64
+    }
+}
+
+priv fn write_menu_slot(mut menu: ServerMenu, slot: u64, stack: MaStack, tick: u64) -> bool needs { marrow.WorldWrite } {
+    if !marrow.WorldWrite.set_player_slot(menu.pid, slot.to_u16(), stack_to_handle(stack)) { return false }
+    menu.pinv_guard[slot] = SlotGuard { expected: stack, until_tick: tick + SLOT_GUARD_TICKS }
+    true
+}
+
+pub fn menu_flush_inventory(mut menu: ServerMenu, tick: u64, before: [MaStack; 36]) -> bool needs { marrow.WorldWrite } {
+    let i = 0u64
+    while i < before.len() {
+        let next = menu.pinv[i]
+        if next != before[i] && !write_menu_slot(mut menu, i, next, tick) {
+            // Every changed slot below i was written. Restore in reverse order;
+            // a successful rollback also needs protection from stale mirror echoes.
+            while i > 0u64 {
+                i -= 1u64
+                if menu.pinv[i] != before[i] { let _ = write_menu_slot(mut menu, i, before[i], tick) }
+            }
+            menu.pinv = before
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn host_session_alive(mut menu: ServerMenu, tick: u64) -> bool needs { marrow.WorldRead } {
+    let .Some(host) = marrow.WorldRead.player_open_menu(menu.pid) else {
+        return match menu.binding {
+            .Waiting { since } => tick - since <= 40u64,
+            .Bound { .. } => false,
+        }
+    }
+    let matches = !host.is_vanilla_container && host.screen_id == menu.screen
+        && (!host.has_pos || pos_key(host.dim, host.x, host.y, host.z) == menu.pos)
+    if menu.binding is .Bound { generation } { return matches && generation == host.session_gen }
+    if matches && host.session_gen != 0u32 { menu.binding = .Bound { generation: host.session_gen } }
+    true
+}

@@ -1,0 +1,28 @@
+namespace mysticalagriculture
+
+/// Deferred world item drop persisted across save/reload when `WorldWrite.drop_item_ex` fails.
+@derive(Copy, Eq)
+pub struct PendingDrop {
+    /// Target block position for the retry drop.
+    pub pos: PosKey
+    /// Remaining undropped stack (`count >= 1`, `meta_id != META_ID_INVALID`).
+    pub stack: MaStack
+}
+
+/// Appends or merges an undropped stack into the bounded `PendingDrop` FIFO queue.
+pub fn pending_drops_push(mut q: Vec<PendingDrop>, pos: PosKey, s: MaStack) {
+    if stack_is_empty(s) || s.meta_id == META_ID_INVALID { return }
+    let rem: u32 = s.count
+    let i: u64 = 0u64
+    while i < q.len() && rem > 0u32 {
+        if q[i].pos == pos && stack_same(q[i].stack, s) && q[i].stack.count < 1_000_000u32 {
+            let take: u32 = std.num.min(rem, 1_000_000u32 - q[i].stack.count)
+            q[i].stack = stack_new(s.item_hash, q[i].stack.count + take, s.meta_id)
+            rem -= take
+        }
+        i += 1u64
+    }
+    if rem > 0u32 && q.len() < MAX_PENDING_DROPS.to_u64() {
+        q.push(PendingDrop { pos, stack: stack_new(s.item_hash, rem, s.meta_id) })
+    }
+}

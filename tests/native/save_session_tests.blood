@@ -1,0 +1,75 @@
+namespace mysticalagriculture
+
+test "a failed world write does not skip pending drops and both blobs recover on retry" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let pos = pos_key(0i32, 4i32, 65i32, 3i32)
+    let stack = stack_new(mc_hash("diamond"), 7u32, 0u32)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        place_test_block(sim, pos.x, pos.y, pos.z, ma_hash("infusion_pedestal"))
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            pending_drops_push(mut sl[0u64].journal.pending, pos, stack)
+        }
+        marrow.sim_set_faults(sim, marrow.SimFaultConfig.fail_next(marrow.SIM_FAULT_SAVE_BLOB, 1u16))
+        on_world_save()
+        assert read_test_save_blob(sim, MA_SAVE_KEY_WORLD).is_none()
+        let .Some(raw) = read_test_save_blob(sim, MA_SAVE_KEY_PENDING_DROPS) else { assert false; return }
+        let .Some(saved) = pending_drops_decode_with_meta(raw.view_of()) else { assert false; return }
+        assert saved.drops.len() == 1u64 && saved.drops[0u64].stack == stack
+        on_world_save()
+        let .Some(bytes) = read_test_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
+        let .Some(world) = world_decode_with_meta(bytes.view_of()) else { assert false; return }
+        assert world.world.nodes.len() == 1u64 && world.world.nodes[0u64].pos == pos
+        on_server_tick()
+        on_world_save()
+        let .Some(empty) = read_test_save_blob(sim, MA_SAVE_KEY_PENDING_DROPS) else { assert false; return }
+        let .Some(after) = pending_drops_decode_with_meta(empty.view_of()) else { assert false; return }
+        assert after.drops.is_empty()
+        on_world_load()
+        on_server_tick()
+        assert marrow.sim_dropped_items_ex(sim).len() == 1u64
+    }
+}
+
+test "a live patch outranks a lower cached ID and remaps both pedestal and viewer cursor" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let patch = t_make_tool_patch(72i32, "minecraft:unbreaking", 2i32)
+    let tool = mc_hash("diamond_pickaxe")
+    let pos = pos_key(0i32, 1i32, 63i32, 2i32)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        place_test_block(sim, pos.x, pos.y, pos.z, ma_hash("infusion_pedestal"))
+        let live = 0x8000_FFF1u32
+        assert marrow.WorldWrite.component_intern(live, patch.view_of())
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            assert MaMetaCache.put(mut sl[0u64].journal.cache, 51u32, patch.view_of())
+            sl[0u64].world.nodes[0u64].slots[0u64] = stack_new(tool, 1u32, 51u32)
+            let second = world_upsert_node(mut sl[0u64].world, pos_key(0i32, 2i32, 63i32, 2i32), BE_INFUSION_PEDESTAL, 2u8)
+            sl[0u64].world.nodes[second].slots[0u64] = stack_new(tool, 1u32, live)
+            let viewer = ServerMenu.new(1u32, SCREEN_FURNACE, pos, 3u32)
+            viewer.carried = stack_new(tool, 1u32, 51u32)
+            sl[0u64].menus.push(viewer)
+        }
+        on_world_save()
+        let .Some(bytes) = read_test_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
+        let .Some(saved) = world_decode_with_meta(bytes.view_of()) else { assert false; return }
+        assert saved.metas.len() == 1u64 && saved.metas[0u64].meta_id == live
+        assert std.bytes.eq(saved.metas[0u64].bytes.view_of(), patch.view_of())
+        assert saved.world.nodes[0u64].slots[0u64].meta_id == live
+        assert saved.world.nodes[1u64].slots[0u64].meta_id == live
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        assert sl[0u64].menus[0u64].carried == stack_new(tool, 1u32, live)
+    }
+}

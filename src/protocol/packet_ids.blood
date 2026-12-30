@@ -1,0 +1,30 @@
+namespace mysticalagriculture
+
+// Packet IDs are stable within each direction. Add new IDs; never renumber.
+/// C2S packet tag: container slot click (9 bytes before the session suffix).
+pub const C2S_CLICK: u8 = 1u8
+/// C2S packet tag: close active screen (1 byte).
+pub const C2S_CLOSE: u8 = 2u8
+/// C2S packet tag: adjust held AOE augment offset (`dh, dv` in `-1..=1`, 3 bytes).
+pub const C2S_AOE_OFFSET: u8 = 3u8
+/// C2S packet tag: save config from config screen (25 bytes, requires perm >= 2).
+pub const C2S_SAVE_CONFIG: u8 = 4u8
+
+/// S2C packet tag: config sync (25 bytes).
+pub const S2C_CONFIG: u8 = 1u8
+/// S2C packet tag: open config screen (1 byte).
+pub const S2C_OPEN_CONFIG: u8 = 2u8
+/// S2C packet tag: play XP capsule pickup sound (1 byte).
+pub const S2C_XP_PICKUP: u8 = 3u8
+pub const S2C_MENU: u8 = 4u8
+/// Reserved S2C packet tag for display snapshots (tag 4 is `S2C_MENU`).
+pub const S2C_DISPLAY: u8 = 5u8
+priv const S2C_VESSEL_COLORS: u8 = 6u8
+
+/// Server snapshots share a receive buffer. A display can elide large patches;
+/// menu snapshots retain them up to the same transport ceiling.
+pub const SNAPSHOT_LIMIT: u64 = 32000u64
+pub const DISPLAY_PACKET_LIMIT: u64 = SNAPSHOT_LIMIT
+pub const MENU_PACKET_LIMIT: u64 = SNAPSHOT_LIMIT
+/// Maximum canonical `MCP1` patch bytes sent for one visible stack.
+pub const DISPLAY_STACK_META_LIMIT: u64 = 512u64

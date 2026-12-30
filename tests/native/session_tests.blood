@@ -1,0 +1,279 @@
+namespace mysticalagriculture
+
+test "local close cannot close a replacement menu of the same kind" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        place_test_block(sim, 1i32, 64i32, 0i32, ma_hash("furnace"))
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        sl[0u64].has_local_server = true
+        sl[0u64].viewer.pid = 1u32
+        let pos = pos_key(0i32, 1i32, 64i32, 0i32)
+        open_player_menu(mut sl[0u64], 1u32, SCREEN_FURNACE, pos)
+        sync_menus(mut sl[0u64])
+        request_menu_close(mut sl[0u64])
+        request_menu_close(mut sl[0u64])
+        assert sl[0u64].transport.local.len() == 1u64
+        open_player_menu(mut sl[0u64], 1u32, SCREEN_FURNACE, pos)
+        sync_menus(mut sl[0u64])
+        drain_local_actions(mut sl[0u64])
+        assert sl[0u64].menus.len() == 1u64
+        assert client_menu_interactive(sl[0u64].viewer.menu)
+        request_menu_close(mut sl[0u64])
+        drain_local_actions(mut sl[0u64])
+        assert sl[0u64].menus.is_empty()
+        assert !client_menu_interactive(sl[0u64].viewer.menu)
+    }
+}
+
+test "a failed second slot write rolls back the first before an enchanter transfer can retry" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    let pos = pos_key(0i32, 0i32, 64i32, 0i32)
+    let item = ma_hash("experience_essence")
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let node = MaNode.new(pos, BE_ENCHANTER, 2u8)
+        node.slots[0u64] = stack_new(item, 97u32, 0u32)
+        sl[0u64].world.nodes.push(node)
+        let menu = ServerMenu.new(1u32, SCREEN_ENCHANTER, pos, 1u32)
+        let click = MenuClick { vslot: 0i32, act: ACT_QUICK_MOVE, arg: 0u8 }
+        marrow.sim_set_faults(sim, marrow.SimFaultConfig.fail_after(marrow.SIM_FAULT_SET_PLAYER_SLOT, 1u16, 1u16))
+        transact_click(mut sl[0u64], mut menu, 0u64, click, false)
+        assert sl[0u64].world.nodes[0u64] == node
+        assert stack_is_empty(menu.pinv[9u64]) && stack_is_empty(menu.pinv[10u64])
+        assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 9u16))
+        assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 10u16))
+        transact_click(mut sl[0u64], mut menu, 0u64, click, false)
+        assert stack_is_empty(sl[0u64].world.nodes[0u64].slots[0u64])
+        assert stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 9u16)) == stack_new(item, 64u32, 0u32)
+        assert stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 10u16)) == stack_new(item, 33u32, 0u32)
+    }
+}
+
+priv layer RejectDefaults: marrow.WorldWrite needs { marrow.WorldWrite } {
+    fn item_set_default_components_snbt(_hash: u64, _snbt: str) -> bool { false }
+    ..
+}
+
+priv layer RejectCreativeTab: marrow.Ui needs { marrow.Ui } {
+    fn creative_tab_set_stacks(_tab: u64, _item: u64, _meta: u32, _flags: u32, _entries: [marrow.CreativeTabStack]) -> bool { false }
+    ..
+}
+
+test "creative tab and default components retry independently after ten and twenty ticks" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        provide { RejectDefaults } {
+            on_world_load()
+            on_server_tick()
+        }
+        provide { RejectCreativeTab } { on_client_tick() }
+        let i = 1u64
+        while i < 10u64 { on_client_tick(); i += 1u64 }
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            assert s.client_media.creative_tabs.is_empty()
+        })
+        on_client_tick()
+        i = 1u64
+        while i < 20u64 { on_server_tick(); i += 1u64 }
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            assert s.client_media.creative_tabs.len() == 1u64
+            assert s.client_media.creative_tabs[0u64].stacks.len() == 20u64
+            assert s.entity_combat.item_default_snbt.is_empty()
+        })
+        on_server_tick()
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            assert !s.entity_combat.item_default_snbt.is_empty()
+            assert s.entity_combat.item_default_snbt[0u64].item_hash == ma_hash("inferium_spear")
+        })
+    }
+}
+
+test "malformed client packets count toward the shared per-tick limit, not the per-callback limit" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_player_perm_level(sim, 1u32, 2u8)
+    let channel = MaCatalog.new().chan_c2s
+    let cfg = MaConfig.default()
+    cfg.seed_crafting_recipes = !cfg.seed_crafting_recipes
+    let packet = [0u8; 25]
+    assert encode_c2s(.SaveConfig { cfg }, mut packet) == 25u64
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let n = 0u32
+        while n < 32u32 {
+            marrow.sim_push_packet(sim, channel, 1u32, [C2S_CLICK])
+            n += 1u32
+        }
+        marrow.sim_push_packet(sim, channel, 1u32, packet)
+        on_net_c2s()
+        on_net_c2s()
+        assert config_load() == MaConfig.default()
+        on_server_tick()
+        on_net_c2s()
+        assert config_load() == cfg
+    }
+}
+
+test "loopback ignores remote menu and palette snapshots but still applies config" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let channel = MaCatalog.new().chan_s2c
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        let menu = MenuView.empty()
+        menu.serial = 17u32
+        menu.screen = SCREEN_FURNACE
+        menu.node = MaNode.new(pos_key(0i32, 1i32, 64i32, 1i32), BE_FURNACE, 2u8)
+        let bytes = encode_menu(menu)
+        assert decode_menu(bytes.view_of()).is_some()
+        marrow.sim_push_packet(sim, channel, 0u32, bytes.view_of())
+        let colors = [0u8; 13]
+        colors[0u64] = S2C_VESSEL_COLORS
+        marrow.sim_push_packet(sim, channel, 0u32, colors)
+        let cfg = MaConfig.default()
+        cfg.secondary_seed_drops = !cfg.secondary_seed_drops
+        let packet = [0u8; 25]
+        packet[0u64] = S2C_CONFIG
+        assert config_encode(cfg, mut packet[1u64..25u64])
+        marrow.sim_push_packet(sim, channel, 0u32, packet)
+        on_net_s2c()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        assert !client_menu_interactive(sl[0u64].viewer.menu)
+        assert sl[0u64].cat.vessel_colors == DEFAULT_VESSEL_COLORS
+        assert sl[0u64].settings.active == cfg
+    }
+}
+
+test "world load resets transient views but retains input edges and reusable render resources" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            sl[0u64].has_local_server = true
+            sl[0u64].viewer.pid = 7u32
+            sl[0u64].client_tick = 100u64
+            sl[0u64].menu_serial = 45u32
+            sl[0u64].keys.esc = true
+            sl[0u64].rc.vessel_mesh = 91u32
+            sl[0u64].rc.ghost_vessel_sid = 903u32
+            sl[0u64].viewer.display.serial = 12u32
+            sl[0u64].viewer.config.open = true
+            defer_config_screen(mut sl[0u64].viewer)
+            sl[0u64].abilities.push(ability_state_new(7u32))
+            let viewer = MenuView.empty()
+            viewer.serial = 45u32
+            viewer.screen = SCREEN_FURNACE
+            show_menu(mut sl[0u64].viewer.menu, viewer)
+            send_client_action(mut sl[0u64], .Close)
+            assert sl[0u64].transport.local.len() == 1u64
+        }
+        on_world_load()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        assert !sl[0u64].has_local_server && sl[0u64].viewer.pid == 0u32
+        assert sl[0u64].client_tick == 100u64 && sl[0u64].menu_serial == 45u32
+        assert sl[0u64].keys.esc && sl[0u64].rc.vessel_mesh == 91u32
+        assert sl[0u64].rc.ghost_vessel_sid == 0u32 && sl[0u64].viewer.display.serial == 0u32
+        assert !sl[0u64].viewer.config.open && sl[0u64].viewer.open_config_in == 0u8
+        assert !client_menu_interactive(sl[0u64].viewer.menu) && sl[0u64].transport.local.is_empty()
+        assert sl[0u64].abilities.is_empty()
+    }
+}
+
+test "disconnect forgets only that player's effects and display history" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            sl[0u64].viewer.pid = 8u32
+            sl[0u64].viewer.display.serial = 10u32
+            let pid = 7u32
+            while pid <= 8u32 {
+                sl[0u64].abilities.push(ability_state_new(pid))
+                sl[0u64].display_sync.peers.push(DisplayPeer { pid, next_tick: 50u64, last_sent: .Some(11u64) })
+                pid += 1u32
+            }
+        }
+        let ev = marrow.event_context_empty()
+        ev.player_id = 7u32
+        marrow.sim_set_event_context(sim, ev)
+        on_player_leave()
+        on_player_leave()
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            assert sl[0u64].abilities.len() == 1u64 && sl[0u64].abilities[0u64].player_id == 8u32
+            assert sl[0u64].display_sync.peers.len() == 1u64 && sl[0u64].display_sync.peers[0u64].pid == 8u32
+            assert sl[0u64].viewer.display.serial == 10u32
+        }
+        ev.player_id = 8u32
+        marrow.sim_set_event_context(sim, ev)
+        on_player_leave()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        assert sl[0u64].abilities.is_empty() && sl[0u64].display_sync.peers.is_empty()
+        assert sl[0u64].viewer.display.serial == 0u32
+    }
+}
+
+test "the render hook switches between a remote display and the authoritative world without mixing frames" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            let pos = pos_key(0i32, 1i32, 64i32, 1i32)
+            let server = world_upsert_node(mut sl[0u64].world, pos, BE_INFUSION_PEDESTAL, 2u8)
+            let remote = world_upsert_node(mut sl[0u64].viewer.display.world, pos, BE_INFUSION_PEDESTAL, 2u8)
+            sl[0u64].world.nodes[server].slots[0u64] = stack_new(mc_hash("diamond"), 1u32, 0u32)
+            sl[0u64].viewer.display.world.nodes[remote].slots[0u64] = stack_new(mc_hash("emerald"), 1u32, 0u32)
+        }
+        rt_set_camera(sim, 1.5, 64.0, 1.5)
+        on_world_render_instanced()
+        let first = rt_item_draws(sim)
+        assert first.len() == 1u64 && first[0u64].item_hash == mc_hash("emerald")
+        marrow.sim_advance_frame(sim)
+        on_server_tick()
+        on_world_render_instanced()
+        let second = rt_item_draws(sim)
+        assert second.len() == 1u64 && second[0u64].item_hash == mc_hash("diamond")
+    }
+}

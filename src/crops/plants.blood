@@ -1,0 +1,35 @@
+namespace mysticalagriculture
+
+priv fn harvest_plant(cat: MaCatalog, hash: u64, sid: u32) -> Option<marrow.BlockPlantInfo> needs { marrow.WorldRead } {
+    let .Some(rule) = cat.plants.get_view(hash) else { return marrow.WorldRead.block_plant_info(sid) }
+    let age = state_int_prop(sid, rule.property)
+    if age < 0i32 || age > rule.max_age { return .None }
+    let mature = age == rule.max_age
+    let reset = if mature { marrow.WorldRead.block_state_with(sid, rule.property, "0") ?? 0u32 } else { 0u32 }
+    .Some(marrow.BlockPlantInfo {
+        kind: marrow.PLANT_CROP, is_mature: mature, bonemealable: false,
+        age: age.to_u16(), max_age: rule.max_age.to_u16(), replant_state_id: reset,
+        block_hash: hash, block_item_hash: 0u64, clone_item_hash: rule.seed,
+    })
+}
+
+priv fn fertilize_plant(rule: PlantRule, sid: u32, pos: PosKey, instant: bool, mut rng: prim.SplitMix64) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let age = state_int_prop(sid, rule.property)
+    if age < 0i32 || age >= rule.max_age { return false }
+    let next = if instant { rule.max_age } else { std.num.min(rule.max_age, age + rng_range(mut rng, 2i32, 5i32)) }
+    let .Some(target) = marrow.WorldRead.block_state_with(sid, rule.property, "${next}") else { return false }
+    marrow.WorldWrite.set_block_flags(pos.dim, pos.x, pos.y, pos.z, target, marrow.SET_BLOCK_UPDATE_CLIENTS)
+}
+
+// True means the pulse found a target, not that the growth roll succeeded.
+// The accelerator must stop at the first plant even when that plant is mature.
+priv fn pulse_plant(cat: MaCatalog, cfg: MaConfig, mut rng: prim.SplitMix64, pos: PosKey, sid: u32, hash: u64, force_host: bool) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    if cat_find_crop_by_block(cat, hash) is .Some(crop) {
+        let _ = try_random_tick_ma_crop(cat, cfg, mut rng, crop, pos, sid)
+    } else if force_host || cat.plants.get_view(hash).is_some() || state_is_bonemealable(sid) {
+        let _ = marrow.WorldWrite.random_tick_block(pos.dim, pos.x, pos.y, pos.z)
+    } else {
+        return false
+    }
+    true
+}

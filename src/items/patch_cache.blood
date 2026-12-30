@@ -1,0 +1,89 @@
+namespace mysticalagriculture
+
+/// Maximum entries retained in the per-world `MaMetaCache` (`MAX_SAVE_META_ENTRIES + MAX_PENDING_DROPS`).
+pub const MAX_META_CACHE_ENTRIES: u64 = 17408u64
+/// Maximum total raw `MCP1` bytes retained in the per-world `MaMetaCache` (16 MiB).
+pub const MAX_META_CACHE_BYTES: u64 = 16_777_216u64
+
+/// Bounded per-world cache of canonical `MCP1` patches keyed by current-session `meta_id`.
+/// Uses O(1) `Map` lookup, insertion, and removal with no refcount release loops.
+pub struct MaMetaCache {
+    /// Cached canonical `MCP1` patch bytes keyed by `meta_id`.
+    pub entries: Map<u32, Vec<u8>>
+    /// Total cached `MCP1` payload bytes across `entries`.
+    pub live_bytes: u64
+}
+
+/// Creates an empty `MaMetaCache`.
+pub fn MaMetaCache.new() -> MaMetaCache {
+    MaMetaCache { entries: Map.new<u32, Vec<u8>>(), live_bytes: 0u64 }
+}
+
+/// Clears all cached `MCP1` patches and resets `live_bytes`.
+pub fn MaMetaCache.clear(mut c: MaMetaCache) {
+    c.entries = Map.new<u32, Vec<u8>>()
+    c.live_bytes = 0u64
+}
+
+/// Returns `true` when `meta_id` is currently cached.
+@budget(max_heap_allocs: 0)
+pub fn MaMetaCache.contains(c: MaMetaCache, meta_id: u32) -> bool {
+    meta_id_is_valid(meta_id) && c.entries.contains(meta_id)
+}
+
+/// Removes `meta_id` from the cache in O(1), returning `true` if it was present.
+pub fn MaMetaCache.remove(mut c: MaMetaCache, meta_id: u32) -> bool {
+    if !meta_id_is_valid(meta_id) { return false }
+    match c.entries.remove(meta_id) {
+        .Some(old) => {
+            let olen: u64 = old.len()
+            c.live_bytes = if c.live_bytes >= olen { c.live_bytes - olen } else { 0u64 }
+            true
+        },
+        .None => false,
+    }
+}
+
+/// Inserts or replaces the canonical `MCP1` patch for `meta_id`, enforcing entry and byte bounds.
+pub fn MaMetaCache.put(mut c: MaMetaCache, meta_id: u32, raw: [u8]) -> bool {
+    if !meta_id_is_valid(meta_id) || !is_persistable_mcp1(raw) { return false }
+    let n: u64 = raw.len()
+    let (existed, old_len, same_bytes): (bool, u64, bool) = match c.entries.get_view(meta_id) {
+        .Some(prev) => (true, prev.len(), std.bytes.eq(prev.view_of(), raw)),
+        .None => (false, 0u64, false),
+    }
+    if same_bytes { return true }
+    if !existed && c.entries.len() >= MAX_META_CACHE_ENTRIES { return false }
+    let base: u64 = if c.live_bytes >= old_len { c.live_bytes - old_len } else { 0u64 }
+    if n > MAX_META_CACHE_BYTES || base > MAX_META_CACHE_BYTES - n { return false }
+    c.entries.insert(meta_id, clone_bytes_vec(raw))
+    c.live_bytes = base + n
+    true
+}
+
+/// Returns an owned copy of the cached `MCP1` bytes for `meta_id`, or `.None`.
+pub fn MaMetaCache.clone_bytes(c: MaMetaCache, meta_id: u32) -> Option<Vec<u8>> {
+    if !meta_id_is_valid(meta_id) { return .None }
+    match c.entries.get_view(meta_id) {
+        .Some(v) => .Some(clone_bytes_vec(v.view_of())),
+        .None => .None,
+    }
+}
+
+/// Removes every cached entry whose `meta_id` is absent from `keep` (O(1) per removed entry).
+pub fn MaMetaCache.prune_to(mut c: MaMetaCache, keep: Set<u32>) {
+    if c.entries.is_empty() { return }
+    let stale: Vec<u32> = Vec.new<u32>()
+    let keys: [u32] = c.entries.keys_view()
+    let i: u64 = 0u64
+    while i < keys.len() {
+        let k: u32 = keys[i]
+        if !keep.contains(k) { stale.push(k) }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < stale.len() {
+        let _: bool = MaMetaCache.remove(mut c, stale[j])
+        j += 1u64
+    }
+}

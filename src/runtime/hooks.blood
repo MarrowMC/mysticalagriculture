@@ -1,0 +1,127 @@
+namespace mysticalagriculture
+
+priv fn reset_world_binding(mut st: MaLiveState) {
+    reset_session_views(mut st)
+    reset_datapacks(mut st)
+}
+
+/// Mod initialization hook (`HOOK_INIT`).
+pub fn on_init() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = claim_live_state() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    sl[0u64].settings.active = config_load()
+    sl[0u64].rng = prim.SplitMix64.new(marrow.Core.rng_seed() ^ marrow.Core.monotonic_ns() ^ 0x4D41_3339u64)
+    reset_world_binding(mut sl[0u64])
+}
+
+/// Mod shutdown hook (`HOOK_SHUTDOWN`).
+pub fn on_shutdown() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let .Ready { lease } = marrow.state_try_claim<MaStateAnchor>() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    // Cursor refunds may dirty an otherwise clean world during teardown.
+    let was_dirty = sl[0u64].journal.dirty
+    close_all_menus(mut sl[0u64])
+    save_after_refunds(mut sl[0u64], was_dirty)
+    reset_world_binding(mut sl[0u64])
+}
+
+/// World load hook (`HOOK_WORLD_LOAD`): loads `MAS1`/`MAPD` (v1/v2) blobs, re-interns saved `MCP1`
+/// components, remaps stored `meta_id`s, refreshes crop gating and default components, and clears UI.
+pub fn on_world_load() needs { marrow.Core, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let .Some(lease) = claim_live_state() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    reset_world_binding(mut sl[0u64])
+    sl[0u64].abilities.clear()
+    sl[0u64].automation_ready = Map.new<u64, u64>()
+    sl[0u64].wg = WgStateCache.empty()
+    MaRenderCache.reset_world_states(mut sl[0u64].rc)
+    // WorldLoad runs on remote clients too. Initial colors must be ready for
+    // early joins, but only ServerTick may read the resolved block tags.
+    if load_vessel_colors() is .Some(colors) { sl[0u64].cat.vessel_colors = colors }
+    sl[0u64].settings = runtime_settings(config_load())
+    refresh_crop_availability(mut sl[0u64].cat)
+    sl[0u64].rb.conversions = load_conversions(sl[0u64].cat)
+    initialize_default_components(mut sl[0u64].settings)
+
+    restore_world(mut sl[0u64])
+    if sl[0u64].journal.session.is_some() { register_world_ports(sl[0u64].world) }
+}
+
+/// World save hook (`HOOK_WORLD_SAVE`).
+pub fn on_world_save() needs { marrow.Core, marrow.WorldRead, marrow.Save } {
+    let .Some(lease) = claim_live_state() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    save_if_dirty(mut sl[0u64], .WorldSave)
+}
+
+/// Player join hook (`HOOK_PLAYER_JOIN`): syncs config and the current vessel palette.
+pub fn on_player_join() needs { marrow.Core, marrow.Net } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    if ev.player_id == 0u32 { return }
+    let .Some(lease) = claim_live_state() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    invalidate_creative_tab(mut sl[0u64].settings)
+    let _ = send_config(sl[0u64], ev.player_id)
+    send_vessel_colors(sl[0u64], ev.player_id)
+}
+
+/// Player leave hook (`HOOK_PLAYER_LEAVE`): refunds open-screen cursor and drops ability cache.
+pub fn on_player_leave() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    let .Some(lease) = claim_live_state() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    if ev.player_id == 0u32 || ev.player_id == sl[0u64].viewer.pid {
+        sl[0u64].viewer.menu = .Closed
+        sl[0u64].viewer.display = MaDisplayClient.new()
+        if !sl[0u64].has_local_server { sl[0u64].cat.vessel_colors = DEFAULT_VESSEL_COLORS }
+        sl[0u64].transport.local.clear()
+    }
+    display_sync_forget(mut sl[0u64].display_sync, ev.player_id)
+    if ev.player_id == 0u32 { close_all_menus(mut sl[0u64]) }
+    else { close_player_menu(mut sl[0u64], ev.player_id) }
+    forget_player_abilities(mut sl[0u64].abilities, ev.player_id)
+}
+
+/// Fixed-rate server tick (`HOOK_SERVER_TICK`).
+pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Net, marrow.Save } {
+    let .Some(lease) = claim_live_state() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    sl[0u64].has_local_server = true
+    sl[0u64].server_tick += 1u64
+    sl[0u64].transport.received_this_tick = 0u32
+
+    let palette_changed = refresh_datapacks(mut sl[0u64])
+
+    // Retry deferred default item components and persisted pending item drops.
+    retry_default_components(mut sl[0u64].settings, sl[0u64].server_tick)
+    retry_component_mirror(mut sl[0u64])
+    flush_pending_drops(mut sl[0u64].journal)
+
+    drain_local_actions(mut sl[0u64])
+
+    tick_loaded_nodes(mut sl[0u64])
+    tick_accelerators(mut sl[0u64])
+
+    // One roster snapshot for settings, augments, set bonuses and active cans.
+    let pids: [u32; 1024] = [0u32; 1024]
+    let count: u64 = marrow.WorldRead.player_list(mut pids).to_u64()
+    let pi: u64 = 0u64
+    while pi < count {
+        if pids[pi] != 0u32 {
+            if sl[0u64].settings.broadcast { let _ = send_config(sl[0u64], pids[pi]) }
+            if palette_changed { send_vessel_colors(sl[0u64], pids[pi]) }
+            tick_player_augments(mut sl[0u64], pids[pi])
+        }
+        pi += 1u64
+    }
+    sync_menus(mut sl[0u64])
+    sync_player_displays(mut sl[0u64], pids[0u64..count])
+    sl[0u64].settings.broadcast = false
+}

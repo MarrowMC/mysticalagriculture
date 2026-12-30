@@ -1,0 +1,229 @@
+namespace mysticalagriculture
+
+// Focused tests for `augment_effects.blood` against pinned MysticalAgriculture
+// 26.1.2-9.0.12 (c1597f2) augments: AOEAugment offset geometry (c34cbae8),
+// Tilling/Pathing crouch gate, AttackAOE sweep values/gates, Absorption cooldown
+// persistence codec, and the Awakened Supremium growth cube.
+
+test "aoe_facing_and_direction_helpers_match_direction_from_yrot" {
+    // Direction.fromYRot: floor(yaw / 90 + 0.5) & 3 -> SOUTH, WEST, NORTH, EAST.
+    assert facing_from_yaw(0.0f32) == DIR_SOUTH
+    assert facing_from_yaw(44.9f32) == DIR_SOUTH
+    assert facing_from_yaw(45.0f32) == DIR_WEST
+    assert facing_from_yaw(90.0f32) == DIR_WEST
+    assert facing_from_yaw(180.0f32) == DIR_NORTH
+    assert facing_from_yaw(270.0f32) == DIR_EAST
+    assert facing_from_yaw(-90.0f32) == DIR_EAST
+    assert facing_from_yaw(-45.0f32) == DIR_SOUTH
+    // Java `floor(-135 / 90 + 0.5) & 3 = -1 & 3 = 3` -> EAST.
+    assert facing_from_yaw(-135.0f32) == DIR_EAST
+
+    // Direction.getClockWise / getCounterClockWise horizontal cycles.
+    assert dir_clockwise(DIR_NORTH) == DIR_EAST
+    assert dir_clockwise(DIR_EAST) == DIR_SOUTH
+    assert dir_clockwise(DIR_SOUTH) == DIR_WEST
+    assert dir_clockwise(DIR_WEST) == DIR_NORTH
+    assert dir_counter_clockwise(DIR_NORTH) == DIR_WEST
+    assert dir_counter_clockwise(DIR_WEST) == DIR_SOUTH
+    assert dir_counter_clockwise(DIR_SOUTH) == DIR_EAST
+    assert dir_counter_clockwise(DIR_EAST) == DIR_NORTH
+
+    // Vertical directions have no clockwise rotation upstream throws on.
+    assert dir_clockwise(DIR_UP) == 255u8 && dir_clockwise(DIR_DOWN) == 255u8
+    assert dir_counter_clockwise(DIR_UP) == 255u8 && dir_counter_clockwise(DIR_DOWN) == 255u8
+}
+
+test "aoe_cells_are_player_facing_relative_like_upstream_ao_eaugment" {
+    // UP face: square in X/Z; center = clockwise(facing)*off_h + facing*off_v.
+    assert aoe_cell(DIR_UP, DIR_EAST, 1i32, 0i32, 0i32, 0i32, 0i32) == (0i32, 0i32, 0i32)
+    assert aoe_cell(DIR_UP, DIR_EAST, 1i32, 1i32, -1i32, 0i32, 0i32) == (1i32, 0i32, -1i32)
+    assert aoe_cell(DIR_UP, DIR_EAST, 1i32, -1i32, 1i32, 0i32, 0i32) == (-1i32, 0i32, 1i32)
+    // Facing EAST, off (1,1): clockwise(EAST)=SOUTH (+Z), EAST (+X) -> center (1,0,1).
+    assert aoe_cell(DIR_UP, DIR_EAST, 1i32, 0i32, 0i32, 1i32, 1i32) == (1i32, 0i32, 1i32)
+    assert aoe_cell(DIR_UP, DIR_EAST, 1i32, -1i32, -1i32, 1i32, 1i32) == (0i32, 0i32, 0i32)
+    assert aoe_cell(DIR_UP, DIR_EAST, 1i32, 1i32, 1i32, 1i32, 1i32) == (2i32, 0i32, 2i32)
+    // Facing NORTH, off_h=1: clockwise(NORTH)=EAST -> +X. Facing NORTH, off_v=1 -> -Z.
+    assert aoe_cell(DIR_UP, DIR_NORTH, 2i32, 0i32, 0i32, 1i32, 0i32) == (1i32, 0i32, 0i32)
+    assert aoe_cell(DIR_UP, DIR_NORTH, 2i32, 0i32, 0i32, 0i32, 1i32) == (0i32, 0i32, -1i32)
+    // DOWN uses the same horizontal plane logic.
+    assert aoe_cell(DIR_DOWN, DIR_NORTH, 1i32, 0i32, 0i32, 0i32, 1i32) == (0i32, 0i32, -1i32)
+    // Offsets clamp to -rad..=rad: facing EAST, h=+1 -> clockwise(EAST)=SOUTH (+Z),
+    // v=-1 -> facing EAST (-X).
+    assert aoe_cell(DIR_UP, DIR_EAST, 1i32, 0i32, 0i32, 9i32, -9i32) == (-1i32, 0i32, 1i32)
+    // Facing SOUTH: h=-2 -> clockwise(SOUTH)=WEST (-X) scaled -2 = +2X; v=+2 -> +2Z.
+    assert aoe_center_offset(DIR_UP, DIR_SOUTH, 2i32, -7i32, 7i32) == (2i32, 0i32, 2i32)
+
+    // Side faces: center = counterClockWise(side)*off_h + UP*off_v.
+    // EAST face: counterClockWise(EAST)=NORTH -> z-1; plane is Z/Y at x = pos.x.
+    let (cx, cy, cz) = aoe_center_offset(DIR_EAST, DIR_SOUTH, 1i32, 1i32, 0i32)
+    assert cx == 0i32 && cy == 0i32 && cz == -1i32
+    assert aoe_cell(DIR_EAST, DIR_SOUTH, 1i32, 1i32, -1i32, 1i32, 0i32) == (0i32, -1i32, 0i32)
+    assert aoe_cell(DIR_EAST, DIR_SOUTH, 1i32, -1i32, 1i32, 1i32, 0i32) == (0i32, 1i32, -2i32)
+    // NORTH face: counterClockWise(NORTH)=WEST -> x-1; plane is X/Y at z = pos.z.
+    assert aoe_cell(DIR_NORTH, DIR_SOUTH, 2i32, 0i32, 0i32, 1i32, 0i32) == (-1i32, 0i32, 0i32)
+    assert aoe_cell(DIR_NORTH, DIR_SOUTH, 2i32, 2i32, -2i32, 1i32, 0i32) == (1i32, -2i32, 0i32)
+    // Vertical offset on side faces shifts Y along UP.
+    assert aoe_cell(DIR_WEST, DIR_EAST, 1i32, 0i32, 1i32, 0i32, 1i32) == (0i32, 2i32, 0i32)
+
+    // Tilling/Pathing always pass Direction.UP: horizontal plane at clicked Y.
+    assert tilling_cell(DIR_EAST, 1i32, 1i32, 0i32, 0i32, 0i32) == (1i32, 0i32)
+    assert tilling_cell(DIR_EAST, 1i32, 0i32, 1i32, 1i32, 1i32) == (1i32, 2i32)
+    assert tilling_cell(DIR_SOUTH, 1i32, 0i32, 0i32, 0i32, 0i32) == (0i32, 0i32)
+}
+
+test "tilling_and_pathing_aoe_require_crouch_and_matching_kind" {
+    let cat: MaCatalog = MaCatalog.new()
+    let .Some(till4) = cat_find_augment(cat, ma_hash("tilling_aoe_iv_augment")) else { assert false; return }
+    let .Some(path4) = cat_find_augment(cat, ma_hash("pathing_aoe_iv_augment")) else { assert false; return }
+    let .Some(mine4) = cat_find_augment(cat, ma_hash("mining_aoe_iv_augment")) else { assert false; return }
+    assert cat.augments[till4.to_u64()].amp == 4u8
+    assert cat.augments[path4.to_u64()].amp == 4u8
+    assert cat.augments[mine4.to_u64()].amp == 4u8
+
+    let hoe_ad: AugmentData = AugmentData { slot0: till4, slot1: AUG_SLOT_EMPTY, off_h: 0i8, off_v: 0i8 }
+    // Standing: no AOE (upstream primary block only). Crouching: AOE radius active.
+    assert tilling_pathing_radius(cat, hoe_ad, true, false) == 0i32
+    assert tilling_pathing_radius(cat, hoe_ad, true, true) == 4i32
+    // Tilling augment never drives a shovel, and vice versa.
+    assert tilling_pathing_radius(cat, hoe_ad, false, true) == 0i32
+    let shovel_ad: AugmentData = AugmentData { slot0: path4, slot1: AUG_SLOT_EMPTY, off_h: 0i8, off_v: 0i8 }
+    assert tilling_pathing_radius(cat, shovel_ad, false, true) == 4i32
+    assert tilling_pathing_radius(cat, shovel_ad, true, true) == 0i32
+    // Mining augment is not a tilling/pathing augment.
+    let mine_ad: AugmentData = AugmentData { slot0: mine4, slot1: AUG_SLOT_EMPTY, off_h: 0i8, off_v: 0i8 }
+    assert tilling_pathing_radius(cat, mine_ad, true, true) == 0i32
+
+    // Slot-1 fallback and empty/out-of-range slots.
+    let slot1_ad: AugmentData = AugmentData { slot0: AUG_SLOT_EMPTY, slot1: till4, off_h: 0i8, off_v: 0i8 }
+    assert augment_amp(cat, slot1_ad, AUG_TILLING_AOE) == 4i32
+    assert augment_amp(cat, slot1_ad, AUG_PATHING_AOE) == 0i32
+    assert augment_amp(cat, slot1_ad, AUG_MINING_AOE) == 0i32
+    let empty_ad: AugmentData = augment_data_empty()
+    assert augment_amp(cat, empty_ad, AUG_TILLING_AOE) == 0i32
+    assert augment_amp(cat, empty_ad, AUG_MINING_AOE) == 0i32
+}
+
+test "attack_aoe_damage_box_gate_and_knockback_match_upstream" {
+    let cat: MaCatalog = MaCatalog.new()
+    let .Some(atk3) = cat_find_augment(cat, ma_hash("attack_aoe_iii_augment")) else { assert false; return }
+    assert cat.augments[atk3.to_u64()].amp == 3u8
+    let atk_ad: AugmentData = AugmentData { slot0: atk3, slot1: AUG_SLOT_EMPTY, off_h: 0i8, off_v: 0i8 }
+    let amp: u8 = augment_amp(cat, atk_ad, AUG_ATTACK_AOE).to_u8()
+    assert amp == 3u8
+    // 5.0F + 5.0F * amplifier for amps 1..=3 (Attack AOE I..III).
+    assert attack_aoe_damage(1u8) == 10.0f32
+    assert attack_aoe_damage(2u8) == 15.0f32
+    assert attack_aoe_damage(3u8) == 20.0f32
+    // Box inflation: 1.5 * amp horizontal, 0.25 * amp vertical.
+    assert attack_aoe_box_h(1u8) == 1.5f64 && attack_aoe_box_v(1u8) == 0.25f64
+    assert attack_aoe_box_h(2u8) == 3.0f64 && attack_aoe_box_v(2u8) == 0.5f64
+    assert attack_aoe_box_h(3u8) == 4.5f64 && attack_aoe_box_v(3u8) == 0.75f64
+
+    // Gate: item cooldown read only, and primary target allied skip.
+    assert attack_aoe_gate(0.0f32, false)
+    assert !attack_aoe_gate(0.5f32, false)
+    assert !attack_aoe_gate(0.0f32, true)
+    assert !attack_aoe_gate(-0.5f32, true)
+    // AttackAOE has no matching tilling/pathing/mining kind.
+    assert augment_amp(cat, atk_ad, AUG_TILLING_AOE) == 0i32
+    assert augment_amp(cat, atk_ad, AUG_MINING_AOE) == 0i32
+
+    // Knockback direction from player yaw: (sin(yaw), -cos(yaw)).
+    let (x0, z0) = attack_aoe_knockback_from_yaw(0.0f32)
+    assert std.f64.abs(x0) < 0.000001f64 && std.f64.abs(z0 + 1.0f64) < 0.000001f64
+    let (x1, z1) = attack_aoe_knockback_from_yaw(90.0f32)
+    assert std.f64.abs(x1 - 1.0f64) < 0.000001f64 && std.f64.abs(z1) < 0.000001f64
+}
+
+test "absorption_cooldown_uses_game_time_and_persists_across_reconnect" {
+    // Upstream: apply when last + 9600 < gameTime (strict); duration/cooldown 9600.
+    assert ABSORB_COOLDOWN_TICKS == 9600i64
+    assert ABSORB_EFFECT_DURATION == 9600i32
+    // Java getLongOr(..., 0) default: absent data is 0, so a fresh world waits until gameTime 9601.
+    assert absorb_decode_last(absorb_encode_last(0i64)) == 0i64
+    let empty_raw: [u8; 0] = []
+    assert absorb_decode_last(empty_raw) == 0i64
+    assert !absorption_ready(0i64, 0i64)
+    assert !absorption_ready(0i64, 9600i64)
+    assert absorption_ready(0i64, 9601i64)
+
+    // After an application at gameTime 100 the next tick is blocked until 9701.
+    assert !absorption_ready(100i64, 9599i64)
+    assert !absorption_ready(100i64, 9700i64)
+    assert absorption_ready(100i64, 9701i64)
+
+    // Persisted last-application times encode/decode as 8 little-endian bytes.
+    let raw_a: [u8; 8] = absorb_encode_last(100i64)
+    assert raw_a[0u64] == 100u8 && raw_a[1u64] == 0u8
+    assert absorb_decode_last(raw_a) == 100i64
+    let small: [u8; 8] = absorb_encode_last(12345i64)
+    assert small[0u64] == 0x39u8 && small[1u64] == 0x30u8
+    assert absorb_decode_last(small) == 12345i64
+    assert absorb_decode_last(absorb_encode_last(1_000_000_000i64)) == 1_000_000_000i64
+
+    // Reconnect with persisted data: the reloaded tick still blocks at the same gameTime;
+    // another player whose record was never written stays at 0 and is eligible in an old world
+    // (records are per-player entity data, so each player's value is independent).
+    let persisted_a: i64 = absorb_decode_last(raw_a)
+    assert !absorption_ready(persisted_a, 9700i64)
+    assert absorption_ready(persisted_a, 9701i64)
+    let raw_b: [u8; 8] = absorb_encode_last(1000i64)
+    assert absorb_decode_last(raw_b) == 1000i64 && absorb_decode_last(raw_b) != persisted_a
+    assert absorption_ready(0i64, 9700i64)
+    // Java getLongOr(..., 0): in a young world (gameTime <= 9600) even an unset player waits.
+    assert !absorption_ready(0i64, 1001i64)
+    assert !absorption_ready(0i64, 9600i64)
+    assert absorption_ready(0i64, 9601i64)
+
+    // Malformed or negative stored values fall back to the Java default 0.
+    assert absorb_decode_last(absorb_encode_last(-5i64)) == 0i64
+    let high: [u8; 8] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0x80u8]
+    assert absorb_decode_last(high) == 0i64
+    let short: [u8; 4] = [1u8, 0u8, 0u8, 0u8]
+    assert absorb_decode_last(short) == 0i64
+}
+
+test "awakened_growth_cube_center_and_gate_match_essence_chestplate" {
+    // Upstream: player.getOnPos() (floor(y - 0.2)) with cube half-extent 5 in all axes.
+    assert GROWTH_CUBE_RANGE == 5i32
+    assert growth_cube_center(0.5f64, 64.0f64, 0.5f64) == (0i32, 63i32, 0i32)
+    assert growth_cube_center(-0.1f64, 64.2f64, 3.9f64) == (-1i32, 64i32, 3i32)
+    assert growth_cube_center(10.0f64, 0.0f64, -10.0f64) == (10i32, -1i32, -10i32)
+    assert growth_cube_center(5.999f64, 70.199f64, -5.001f64) == (5i32, 69i32, -6i32)
+    // Upstream skips while Math.random() < 0.5: rng_u32(_, 100) < 50 skips.
+    assert !growth_cube_cell_enabled(0u32)
+    assert !growth_cube_cell_enabled(49u32)
+    assert growth_cube_cell_enabled(50u32)
+    assert growth_cube_cell_enabled(99u32)
+}
+
+test "awakened growth emits one happy particle per selected crop and respects tag removals" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 793u32, "minecraft:wheat[age=7]", false, 0u32, 0.0f32, [])
+    marrow.sim_register_block_state(sim, 794u32, "mysticalagriculture:diamond_crop[age=7]", false, 0u32, 0.0f32, [])
+    marrow.sim_add_named_tag(sim, marrow.TAG_KIND_BLOCK, "minecraft:crops", [mc_hash("wheat"), ma_hash("diamond_crop")])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_BLOCK, "minecraft:crops", [mc_hash("wheat")])
+    marrow.sim_set_data_revision(sim, 1u64)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        marrow.WorldWrite.fill_box(0i32, 3i32, 59i32, 3i32, 13i32, 69i32, 13i32, 794u32)
+        marrow.WorldWrite.set_block(0i32, 3i32, 59i32, 3i32, 793u32)
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let rng = prim.SplitMix64.new(1u64)
+        let check = rng
+        assert rng_u32(mut check, 100u32) >= 50u32
+        growth_cube_tick(sl[0u64].cat, sl[0u64].settings.active, mut rng, 0i32, 8i32, 64i32, 8i32)
+    }
+    let particles = marrow.sim_spawned_particles(sim)
+    assert particles.len() == 1u64
+    assert particles[0u64].particle_hash == mc_hash("happy_villager")
+    assert particles[0u64].count == 1u32 && particles[0u64].speed == 0.1f32
+    let pos = particles[0u64].pos
+    assert pos.x >= 3.0 && pos.x < 4.0 && pos.y == 59.0 && pos.z >= 3.0 && pos.z < 4.0
+}

@@ -1,0 +1,84 @@
+namespace mysticalagriculture
+
+/// Sets a vanilla crop state's `age` to `max_age` by state name (`ns:path[age=N]`), returning its state ID.
+pub fn state_crop_max_age(sid: u32, max_age: u16) -> Option<u32> needs { marrow.WorldRead } {
+    if sid == 0u32 { return .None }
+    let buf: [u8; 160] = [0u8; 160]
+    let rc: i64 = marrow.WorldRead.block_state_name(sid, mut buf)
+    if rc <= 0i64 { return .None }
+    let n: u64 = if rc.to_u64() > 160u64 { 160u64 } else { rc.to_u64() }
+    let end: u64 = 0u64
+    while end < n && buf[end] != 91u8 {
+        end += 1u64
+    }
+    if (try std.text.from_utf8_slice(buf[0u64..end])) is .Ok { value } {
+        return marrow.WorldRead.block_state_id("${value}[age=${max_age}]")
+    }
+    .None
+}
+
+/// Applies `FertilizedEssence` (`instant = false`, `+2..5` stages) or `MysticalFertilizer` (`instant = true`, max age).
+pub fn apply_ma_fertilizer(
+    cat: MaCatalog,
+    cfg: MaConfig,
+    mut rng: prim.SplitMix64,
+    pos: PosKey,
+    instant: bool,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z)
+    if sid == 0u32 { return false }
+    let bh: u64 = state_block_hash(sid)
+    if cat_find_crop_by_block(cat, bh) is .Some(ci) {
+        let age: i32 = state_int_prop(sid, "age")
+        if age < 0i32 || age >= 7i32 { return false }
+        if !crop_can_grow(cat, cfg, ci, pos) { return false }
+        let next_age: i32 = if instant { 7i32 } else { std.num.min(7i32, age + rng_range(mut rng, 2i32, 5i32)) }
+        if !set_crop_age(cat, ci, pos, next_age) { return false }
+    } else if cat.plants.get_view(bh) is .Some(rule) {
+        if !fertilize_plant(rule, sid, pos, instant, mut rng) { return false }
+    } else if !fertilize_host_plant(sid, pos, instant) {
+        return false
+    }
+    let _ = marrow.WorldWrite.level_event(pos.dim, 1505u32, pos.x, pos.y, pos.z, 0u32)
+    true
+}
+
+priv fn fertilize_host_plant(sid: u32, pos: PosKey, instant: bool) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let flags = marrow.BONEMEAL_ALLOW_MARROW
+    if instant {
+        // The host takes the tree path only for SaplingBlock. Other targets
+        // still need their normal isBonemealSuccess roll.
+        flags = flags | marrow.BONEMEAL_GROW_TREE
+        if marrow.WorldRead.block_plant_info(sid) is .Some(plant) {
+            if plant.kind == marrow.PLANT_CROP {
+                if plant.is_mature || plant.max_age == 0u16 { return false }
+                // Mystical Fertilizer matures crops directly when the state is available.
+                if state_crop_max_age(sid, plant.max_age) is .Some(mature) {
+                    if marrow.WorldWrite.set_block_flags(pos.dim, pos.x, pos.y, pos.z, mature, marrow.SET_BLOCK_UPDATE_CLIENTS) { return true }
+                }
+                flags = marrow.BONEMEAL_ALLOW_MARROW | marrow.BONEMEAL_FORCE_SUCCESS
+            }
+        }
+    }
+    marrow.WorldWrite.apply_bonemeal_ex(pos.dim, pos.x, pos.y, pos.z, flags)
+}
+
+/// Extended `.Dispense` hook: dispenses `FertilizedEssence` and `MysticalFertilizer` onto crops.
+pub fn on_dispense(ev: marrow.DispenseEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    if ev.is_dropper || ev.count == 0u32 { return }
+    let .Some(lease) = claim_live_state() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    if ev.item_hash != sl[0u64].cat.h_fert_essence && ev.item_hash != sl[0u64].cat.h_myst_fert { return }
+    let (dx, dy, dz) = face_offset(ev.facing)
+    let tp: PosKey = pos_key(ev.dim, ev.x + dx, ev.y + dy, ev.z + dz)
+    let instant: bool = ev.item_hash == sl[0u64].cat.h_myst_fert
+    let rng_d: prim.SplitMix64 = sl[0u64].rng
+    let grew_d: bool = apply_ma_fertilizer(sl[0u64].cat, sl[0u64].settings.active, mut rng_d, tp, instant)
+    sl[0u64].rng = rng_d
+    if grew_d {
+        let _: bool = marrow.WorldWrite.dispense_set_result(ev.item_hash, ev.meta_id, ev.count - 1u32)
+    } else {
+        let _: bool = marrow.WorldWrite.dispense_set_result(ev.item_hash, ev.meta_id, ev.count)
+    }
+}

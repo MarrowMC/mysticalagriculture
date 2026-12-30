@@ -1,0 +1,237 @@
+namespace mysticalagriculture
+
+/// Infusion Altar 8 pedestal relative `(dx, dz)` offsets.
+pub const INFUSION_OFFSETS: [(i32, i32); 8] = [
+    (3i32, 0i32), (0i32, 3i32), (-3i32, 0i32), (0i32, -3i32),
+    (2i32, 2i32), (2i32, -2i32), (-2i32, 2i32), (-2i32, -2i32),
+]
+
+/// Awakening Altar 4 cardinal pedestal relative `(dx, dz)` offsets.
+pub const AWAKENING_PED_OFFSETS: [(i32, i32); 4] = [
+    (-3i32, 0i32), (3i32, 0i32), (0i32, -3i32), (0i32, 3i32),
+]
+
+/// Awakening Altar 4 diagonal Essence Vessel relative `(dx, dz)` offsets.
+pub const AWAKENING_VESSEL_OFFSETS: [(i32, i32); 4] = [
+    (2i32, 2i32), (-2i32, -2i32), (2i32, -2i32), (-2i32, 2i32),
+]
+
+// An altar craft is a single transaction: first resolve every participant and
+// recipe, then compute all slot remainders before changing the world.
+priv struct AltarCraft {
+    output: MaStack
+    nodes: [i64; 8]
+    vessel_cost: [u32; 4]
+}
+
+/// True when the chunk containing `pos` is loaded. Upstream altars stop recipe
+/// resolution when any required participant position is unloaded
+/// (`InfusionAltarTileEntity.java:198-201`, `AwakeningAltarTileEntity.java:222`).
+priv fn altar_loaded(pos: PosKey) -> bool needs { marrow.WorldRead } {
+    marrow.WorldRead.is_loaded(pos.dim, pos.x >> 4i32, pos.z >> 4i32)
+}
+
+/// Every required participant position and the altar itself must be in a loaded
+/// chunk before any slot is read or rewritten.
+priv fn altar_participants_loaded(n: MaNode) -> bool needs { marrow.WorldRead } {
+    // tick_altar has just checked the center. The mirror is stable during the walk.
+    let loaded: Option<(i32, i32, i32)> = .Some((n.pos.dim, n.pos.x >> 4i32, n.pos.z >> 4i32))
+    let i: u64 = 0u64
+    if n.kind == BE_INFUSION_ALTAR {
+        while i < 8u64 {
+            let (dx, dz) = INFUSION_OFFSETS[i]
+            if !loaded_column(mut loaded, pos_key(n.pos.dim, n.pos.x + dx, n.pos.y, n.pos.z + dz)) { return false }
+            i += 1u64
+        }
+    } else {
+        while i < 4u64 {
+            let (dx, dz) = AWAKENING_PED_OFFSETS[i]
+            if !loaded_column(mut loaded, pos_key(n.pos.dim, n.pos.x + dx, n.pos.y, n.pos.z + dz)) { return false }
+            let (vx, vz) = AWAKENING_VESSEL_OFFSETS[i]
+            if !loaded_column(mut loaded, pos_key(n.pos.dim, n.pos.x + vx, n.pos.y, n.pos.z + vz)) { return false }
+            i += 1u64
+        }
+    }
+    true
+}
+
+priv fn participant(world: MaWorld, center: PosKey, offset: (i32, i32), kind: u8) -> (i64, MaStack) {
+    let (dx, dz) = offset
+    let pos = pos_key(center.dim, center.x + dx, center.y, center.z + dz)
+    if world_find_node(world, pos) is .Some(i) {
+        if world.nodes[i].kind == kind { return (i.to_i64(), world.nodes[i].slots[0u64]) }
+    }
+    (-1i64, stack_empty())
+}
+
+priv fn altar_craft(st: MaLiveState, n: MaNode) -> Option<AltarCraft> needs { marrow.WorldRead, marrow.Data } {
+    let center = n.slots[0u64]
+    if stack_is_empty(center) || !stack_is_empty(n.slots[1u64]) { return .None }
+    if !altar_participants_loaded(n) { return .None }
+    let nodes: [i64; 8] = [-1i64; 8]
+    let vessel_cost: [u32; 4] = [0u32; 4]
+    let i: u64 = 0u64
+    if n.kind == BE_INFUSION_ALTAR {
+        let stacks: [MaStack; 8] = [stack_empty(); 8]
+        while i < 8u64 {
+            let (idx, stack) = participant(st.world, n.pos, INFUSION_OFFSETS[i], BE_INFUSION_PEDESTAL)
+            nodes[i] = idx
+            stacks[i] = stack
+            i += 1u64
+        }
+        let .Some(ri) = match_infusion(st.cat, st.rb, center, stacks) else { return .None }
+        let r: view InfusionRecipe = st.rb.infusion[ri]
+        let meta = if r.transfer_components { center.meta_id } else { 0u32 }
+        return .Some(AltarCraft { output: stack_new(r.result_hash, r.result_count, meta), nodes, vessel_cost })
+    }
+    let peds: [MaStack; 4] = [stack_empty(); 4]
+    let vessels: [MaStack; 4] = [stack_empty(); 4]
+    let ped_count = 0u64
+    let vessel_count = 0u64
+    // Java interleaves the two ghost layouts, then groups actual blocks in encounter order.
+    while i < 8u64 {
+        let pair = i / 2u64
+        let (dx, dz) = if i % 2u64 == 0u64 { AWAKENING_PED_OFFSETS[pair] } else { AWAKENING_VESSEL_OFFSETS[pair] }
+        let pos = pos_key(n.pos.dim, n.pos.x + dx, n.pos.y, n.pos.z + dz)
+        let .Some(idx) = world_find_node(st.world, pos) else { return .None }
+        let kind = st.world.nodes[idx].kind
+        if kind == BE_AWAKENING_PEDESTAL && ped_count < 4u64 {
+            nodes[ped_count] = idx.to_i64()
+            peds[ped_count] = st.world.nodes[idx].slots[0u64]
+            ped_count += 1u64
+        } else if kind == BE_ESSENCE_VESSEL && vessel_count < 4u64 {
+            nodes[4u64 + vessel_count] = idx.to_i64()
+            vessels[vessel_count] = st.world.nodes[idx].slots[0u64]
+            vessel_count += 1u64
+        } else {
+            return .None
+        }
+        i += 1u64
+    }
+    let .Some((ri, mapping)) = match_awakening(st.cat, st.rb, center, peds, vessels) else { return .None }
+    let r = st.rb.awakening[ri]
+    i = 0u64
+    while i < 4u64 {
+        vessel_cost[mapping[i].to_u64()] = r.ess_count[i]
+        i += 1u64
+    }
+    let meta = if r.transfer_components { center.meta_id } else { 0u32 }
+    .Some(AltarCraft { output: stack_new(r.result_hash, r.result_count, meta), nodes, vessel_cost })
+}
+
+priv fn crafting_remainder(s: MaStack) -> Option<MaStack> needs { marrow.WorldRead } {
+    if stack_is_empty(s) { return .Some(stack_empty()) }
+    let repair: [u64; 0] = []
+    let .Some(props) = marrow.WorldRead.item_craft_props(s.item_hash, s.meta_id, mut repair) else { return .Some(stack_empty()) }
+    if props.craft_remainder_count == 0u16 { return .Some(stack_empty()) }
+    if props.craft_remainder_hash == 0u64 || props.craft_remainder_meta_id == META_ID_INVALID { return .None }
+    .Some(stack_new(props.craft_remainder_hash, props.craft_remainder_count.to_u32(), props.craft_remainder_meta_id))
+}
+
+priv fn finish_altar(mut st: MaLiveState, mut n: MaNode, craft: AltarCraft) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    if !altar_loaded(n.pos) { return }
+    let j: u64 = 0u64
+    while j < 8u64 {
+        if craft.nodes[j] >= 0i64 {
+            let pp = st.world.nodes[craft.nodes[j].to_u64()].pos
+            if !altar_loaded(pp) { return }
+        }
+        j += 1u64
+    }
+    let .Some(center) = crafting_remainder(n.slots[0u64]) else { return }
+    let next: [MaStack; 8] = [stack_empty(); 8]
+    let i: u64 = 0u64
+    while i < 8u64 {
+        if craft.nodes[i] >= 0i64 {
+            let cur = st.world.nodes[craft.nodes[i].to_u64()].slots[0u64]
+            if n.kind == BE_AWAKENING_ALTAR && i >= 4u64 {
+                let cost = craft.vessel_cost[i - 4u64]
+                if cur.count < cost { return }
+                next[i] = stack_new(cur.item_hash, cur.count - cost, cur.meta_id)
+            } else {
+                let .Some(rem) = crafting_remainder(cur) else { return }
+                next[i] = rem
+            }
+        }
+        i += 1u64
+    }
+    let smoke = mc_hash("smoke")
+    i = 0u64
+    while i < 8u64 {
+        if craft.nodes[i] >= 0i64 {
+            let idx = craft.nodes[i].to_u64()
+            let pp = st.world.nodes[idx].pos
+            st.world.nodes[idx].slots[0u64] = next[i]
+            hk_cache_meta(mut st, next[i].meta_id)
+            let _: bool = marrow.WorldWrite.spawn_particle(pp.dim, smoke, marrow.Vec3d { x: pp.x.to_f64() + 0.5, y: pp.y.to_f64() + 1.2, z: pp.z.to_f64() + 0.5 }, marrow.Vec3d { x: 0.15, y: 0.15, z: 0.15 }, 0.02f32, 12u32, 0u64, 0u32)
+        }
+        i += 1u64
+    }
+    n.slots[0u64] = center
+    n.slots[1u64] = craft.output
+    hk_cache_meta(mut st, center.meta_id)
+    n.progress = 0i32
+    n.active = false
+    n.preview_hash = 0u64
+    mark_world_changed(mut st.journal)
+    let pos = n.pos
+    let _: bool = marrow.WorldWrite.spawn_particle(pos.dim, mc_hash("happy_villager"), marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 1.1, z: pos.z.to_f64() + 0.5 }, marrow.Vec3d { x: 0.25, y: 0.2, z: 0.25 }, 0.05f32, 10u32, 0u64, 0u32)
+}
+
+/// Both altars share activation, preview, progress, effects and completion rules.
+pub fn tick_altar(mut st: MaLiveState, ni: u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let n = st.world.nodes[ni]
+    if !altar_loaded(n.pos) { return }
+    let .Some(craft) = altar_craft(st, n) else {
+        st.world.nodes[ni].active = false
+        st.world.nodes[ni].progress = 0i32
+        st.world.nodes[ni].preview_hash = 0u64
+        return
+    }
+    n.preview_hash = craft.output.item_hash
+    if !n.active { n.active = marrow.WorldRead.redstone_get(n.pos.dim, n.pos.x, n.pos.y, n.pos.z) > 0u8 }
+    if !n.active {
+        n.progress = 0i32
+    } else {
+        n.progress += 1i32
+        if n.progress >= ALTAR_CRAFT_TICKS {
+            n.progress = ALTAR_CRAFT_TICKS - 1i32
+            finish_altar(mut st, mut n, craft)
+        } else if n.progress % 2i32 == 0i32 {
+            let i: u64 = 0u64
+            while i < 8u64 {
+                if craft.nodes[i] >= 0i64 {
+                    let src = st.world.nodes[craft.nodes[i].to_u64()]
+                    spawn_altar_item_stream(n.pos.dim, src.pos, n.pos, src.slots[0u64].item_hash, n.progress)
+                }
+                i += 1u64
+            }
+        }
+    }
+    st.world.nodes[ni] = n
+}
+
+priv fn spawn_altar_item_stream(dim: i32, from: PosKey, to: PosKey, item_hash: u64, progress: i32) needs { marrow.WorldWrite } {
+    if item_hash == 0u64 { return }
+    let fx: f64 = from.x.to_f64() + 0.5
+    let fy: f64 = from.y.to_f64() + 1.25
+    let fz: f64 = from.z.to_f64() + 0.5
+    let dx: f64 = to.x.to_f64() + 0.5 - fx
+    let dz: f64 = to.z.to_f64() + 0.5 - fz
+    let t: f64 = ((progress % 20i32).to_f64()) / 20.0
+    let px: f64 = fx + dx * t
+    let pz: f64 = fz + dz * t
+    let py: f64 = fy + std.f64.sin(t * 3.14159265) * 0.45
+    let _: bool = marrow.WorldWrite.spawn_particle(
+        dim, mc_hash("item"),
+        marrow.Vec3d { x: px, y: py, z: pz },
+        marrow.Vec3d { x: 0.06, y: 0.06, z: 0.06 },
+        0.02f32, 3u32, item_hash, marrow.PARTICLE_FLAG_ITEM,
+    )
+    let _: bool = marrow.WorldWrite.spawn_particle(
+        dim, mc_hash("enchant"),
+        marrow.Vec3d { x: px, y: py + 0.1, z: pz },
+        marrow.Vec3d { x: 0.08, y: 0.08, z: 0.08 },
+        0.05f32, 2u32, 0u64, 0u32,
+    )
+}

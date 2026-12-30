@@ -1,0 +1,46 @@
+namespace mysticalagriculture
+
+// None means published; a pending retry is scheduled on its own side's clock.
+pub struct RuntimeSettings {
+    pub active: MaConfig
+    pub components_due: Option<u64>
+    pub creative_tab_due: Option<u64>
+    pub broadcast: bool
+}
+
+priv fn runtime_settings(active: MaConfig) -> RuntimeSettings {
+    RuntimeSettings { active, components_due: .Some(0u64), creative_tab_due: .Some(0u64), broadcast: false }
+}
+
+pub fn invalidate_creative_tab(mut settings: RuntimeSettings) {
+    settings.creative_tab_due = .Some(0u64)
+}
+
+// Client snapshots must not write the local config file, request a broadcast
+// or mutate the server-side prototype retry deadline.
+priv fn receive_config(mut settings: RuntimeSettings, cfg: MaConfig) {
+    settings.active = cfg
+    invalidate_creative_tab(mut settings)
+}
+
+priv fn apply_runtime_config(mut settings: RuntimeSettings, cfg: MaConfig) {
+    settings = runtime_settings(cfg)
+    settings.broadcast = true
+}
+
+priv fn persist_config(mut settings: RuntimeSettings, cfg: MaConfig) needs { marrow.Save } {
+    config_save(cfg)
+    apply_runtime_config(mut settings, cfg)
+}
+
+// The world-load attempt can precede host readiness. Retry on the first
+// server tick, then at the normal one-second interval until it succeeds.
+priv fn initialize_default_components(mut settings: RuntimeSettings) needs { marrow.WorldWrite } {
+    settings.components_due = if apply_default_components(settings.active) { .None } else { .Some(0u64) }
+}
+
+pub fn retry_default_components(mut settings: RuntimeSettings, tick: u64) needs { marrow.WorldWrite } {
+    let .Some(due) = settings.components_due else { return }
+    if tick < due { return }
+    settings.components_due = if apply_default_components(settings.active) { .None } else { .Some(tick + 20u64) }
+}
