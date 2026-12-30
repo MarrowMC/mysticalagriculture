@@ -5,7 +5,6 @@ Package {
     deps: [
         Dep { name: "prim", caps: [] },
         Dep { name: "wire", caps: [] },
-        Dep { name: "pack", caps: [] },
         Dep { name: "image", caps: [] },
         Dep { name: "text", caps: [] },
         Dep { name: "theme", caps: [] },
