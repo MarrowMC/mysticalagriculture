@@ -19,6 +19,8 @@ An **unofficial, clean-room Marrow port** of [Mystical Agriculture](https://gith
 
 ## Add resource crops or connect a farming mod
 
+Already have two mods supplying the same ingot? [Choose which one essence produces](docs/CROP_ADDONS.md#choose-a-tagged-output) without changing shared tags or creating duplicate seeds. [Preview a pack or generate data-only rules](docs/CROP_ADDONS.md#preview-or-script-a-pack) for existing plants.
+
 Generate a separate Marrow source mod from [two example crops](examples/garden.json) with Python 3.9+:
 
 ```sh
@@ -50,7 +52,7 @@ marrow fuse --compile . -o mysticalagriculture.clot --mc 26.4.1 --sdk <marrow-sd
 marrow fuzz --clot mysticalagriculture.clot --dll <marrow.dll> --seed 0x6D6172726F77 --runs 200 --steps 100 --fault-rate 0.05 --timeout-sec 300 --out-dir <fuzz-dir> --json
 ```
 
-**[26.1 standalone gameplay parity](PARITY.md#261-standalone-gameplay-parity) accepted** on the Marrow preview. Verification with Marrow [f9fd9eceb](https://github.com/MarrowMC/marrow/commit/f9fd9ecebbf1cda15d84dbb2fde575c7d401565a) on Linux ARM64: 244 native tests (including 17 historical regression cases), 103,000 fuzz steps and 1,681 live single-player checks across five scenarios, including a relaunch. Two clients on a dedicated server verified shared furnace access and cursor refunds on reconnect. See [the verification notes](PARITY.md#verification-and-open-comparisons) for scope and remaining differences.
+**[26.1 standalone gameplay parity](PARITY.md#261-standalone-gameplay-parity) accepted** for the tested scope. With Marrow `v0.3.26` built from its tag on Linux ARM64: 250 native tests, 103,000 fuzz steps and 1,690 standalone live checks across five scenarios. Separate pack tests exercised two competing tin providers, provider removal and two clients on a dedicated server. See [the verification notes](PARITY.md#verification-and-open-comparisons) for fixture and version details.
 
 ## License & Credits
 

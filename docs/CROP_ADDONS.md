@@ -2,9 +2,56 @@
 
 Choose the integration that matches what your mod already owns:
 
+- **Two mods supply the same material.** Keep the shared tag and [choose the output](#choose-a-tagged-output). No new crop or rebuild is needed.
 - **I have a resource, but no plant.** Generate a companion source mod below.
 - **I already register a seed, crop and essence.** Ship one [resource crop rule](#resource-crop-rule) with your mod.
 - **My plant drops its own produce.** Use the [farming adapter](#farming-adapter). No essence or seed recipe is required.
+
+## Choose a tagged output
+
+If two Blood mods put tin in `#c:ingots/tin`, both ingots already work in the same tier-3 tin seed recipe. To choose which ingot comes back from **eight tin essence**, put this file in an enabled server datapack and run `/reload`. No Python or Blood code is needed.
+
+`data/kitchen/mysticalagriculture/outputs/metals.json`
+
+```json
+{
+  "version": 1,
+  "prefer": {"c:ingots/tin": "alloys:tin_ingot"}
+}
+```
+
+Replace the example item with a real member of your tag. Keys are tag IDs **without** `#`; values are concrete item IDs. One file can cover several tags. The example returns four ingots; it changes neither the yield nor the accepted seed ingredients. This only affects MA's tag-output essence conversions, not the Ore Infuser, other mods, fixed outputs or generated vanilla recipes.
+
+- No preference or missing provider: use the first server-resolved member. An empty tag produces nothing. The server checks membership at crafting time, even during a reload.
+- For the same resource ID the highest pack layer replaces the whole file. Across different files the first valid file in resource-ID order claims each tag, even if its preferred provider is absent. To change a choice, replace that file rather than adding a competing one.
+- Invalid JSON, duplicate keys, unknown fields, unsupported versions or malformed IDs reject that output file. Unknown conversion tags and absent members warn per entry. A failed resource transfer retries without publishing partial changes.
+
+## Preview or script a pack
+
+The [kitchen example](../examples/kitchen.json) combines an existing shrub adapter and an output rule. The IDs are illustrative. Use the namespace of the mod that owns the blocks; use a separate input per namespace. For preferences alone, choose your pack namespace and omit both `plants` and `crops`.
+
+```sh
+python3 host/crop_addon.py --data-only --preview examples/kitchen.json
+python3 host/crop_addon.py --data-only examples/kitchen.json ../kitchen-rules
+```
+
+Copy the generated `data/` into an existing server datapack. This is not a standalone pack: it adds no manifest, items, assets, loot or conversion recipes. In this mode each `crops` entry names an existing registration and accepts only `tier` and `ingredient`. Each `plants` entry names a block and uses the [adapter fields](#farming-adapter).
+
+Use `--preview` instead of a destination to get JSON without writing files. It shows the seed IDs, tier, ingredient, conversion where generated, preferences and whether new registrations require rebuilding. It catches identical tier/ingredient pairs **within the input**. Only the running server knows installed IDs, active recipes and live tag membership. Check its log after reload for counts and up to 12 warnings per revision. Overlap checks compare identical items or identical tags, not the intersections of different tags.
+
+Scripts can pipe the same input to `-`. For example, preview a companion for two resources supplied by a fictional mod:
+
+```sh
+python3 - <<'PY' | python3 host/crop_addon.py --preview -
+import json
+print(json.dumps({"mod": "jewelgarden", "crops": {
+    gem: {"tier": 3, "ingredient": f"gemworks:{gem}"}
+    for gem in ("amber", "moonstone")
+}}))
+PY
+```
+
+Replace `--preview -` with `- ../jewelgarden` to generate it. Scripts run offline; the server reads only data.
 
 ## Generate a companion
 
@@ -30,7 +77,7 @@ The output directory must be new. Place it alongside the Mystical Agriculture so
 marrow fuse --compile ../mods -o crops.clot --mc 26.4.1 --sdk "$MARROW_SDK" --db ../crop-fuse-db --release
 ```
 
-Use matching builds on server and clients. This branch targets Marrow `^0.3.26`; see the [preview caveat](../PARITY.md#verification-and-open-comparisons). The generated mod depends on Mystical Agriculture. Include all direct item providers in the pack; the generator does not install dependencies or invent a missing result item.
+Use matching builds on server and clients. This branch targets Marrow `^0.3.26`. The generated mod depends on Mystical Agriculture. Include all direct item providers in the pack; the generator does not install dependencies or invent a missing result item.
 
 - `mod` and crop names use lowercase letters, digits and underscores, starting with a letter. Choose a unique mod ID, not the ID of an already installed provider.
 - `tier` is 1–5. `ingredient` is a registered item or `#namespace:tag`. A tagged ingredient requires a concrete `result`; for an exact item the result defaults to that item.

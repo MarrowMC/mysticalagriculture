@@ -17,24 +17,71 @@ priv fn block_tag_members(key: u64) -> Option<Set<u64>> needs { marrow.Data } {
     .Some(move members)
 }
 
+// Equal material keys on the same prosperity recipe are guaranteed overlaps.
+// Do not expand unrelated tags or claim two different tags are disjoint.
+priv fn report_seed_conflicts(cat: MaCatalog, mut report: PackReport) {
+    let start = cat.crop_index.builtin_count
+    if start == cat.crops.len() { return }
+    let first = Map.new<str, u64>()
+    let i = 0u64
+    while i < cat.crops.len() {
+        let crop: view CropSpec = cat.crops[i]
+        if crop.enabled && !crop.is_mob && crop.id != "inferium" {
+            let key = "${crop.tier_val}:${crop.mat_kind}:${crop.mat_hash}"
+            if first.lookup(key) is .Some(winner) {
+                if i >= start {
+                    let prior: view CropSpec = cat.crops[winner]
+                    pack_warning(mut report, crop.key, "same seed recipe as ${prior.key} (wins); change tier or ingredient")
+                }
+            } else {
+                first.insert(move key, i)
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn log_pack_report(st: MaLiveState, revision: u64, preferences: u64, report: PackReport) needs { marrow.Core } {
+    let added = st.cat.crops.len() - st.cat.crop_index.builtin_count
+    let plants = st.cat.plants.len()
+    if added + plants + preferences + report.total > 0u64 {
+        marrow.Core.log(.Info, "Pack revision ${revision}: ${added} addon crops, ${plants} plants, ${preferences} output preferences, ${report.total} warnings (showing up to 12)")
+        let i = 0u64
+        while i < report.warnings.len() {
+            marrow.Core.log(.Warn, report.warnings[i])
+            i += 1u64
+        }
+    }
+}
+
 // Returns whether connected clients need a new vessel palette.
-priv fn refresh_datapacks(mut st: MaLiveState) -> bool needs { marrow.Data, marrow.WorldRead } {
+priv fn refresh_datapacks(mut st: MaLiveState) -> bool needs { marrow.Core, marrow.Data, marrow.WorldRead } {
     let revision = marrow.Data.data_revision()
     if st.datapack_revision == .Some(revision) { return false }
     let .Some(effective) = block_tag_members(ma_hash("always_effective_farmland")) else { return false }
     let .Some(sickle) = block_tag_members(ma_hash("mineable/sickle")) else { return false }
     let .Some(crops) = block_tag_members(mc_hash("crops")) else { return false }
     let .Some(colors) = load_vessel_colors() else { return false }
-    let .Some(extra) = load_farming_pack() else { return false }
+    let report = PackReport { warnings: Vec.new<str>(), total: 0u64 }
+    let .Some(extra) = load_farming_pack(mut report) else { return false }
+    let .Some(outputs) = load_output_rules(st.rb.conversions.view_of(), mut report) else { return false }
     if revision != marrow.Data.data_revision() { return false }
     replace_addon_crops(mut st.cat, mut st.rb, mut extra.crops)
     st.cat.plants = move extra.plants
+    let i = 0u64
+    while i < st.rb.conversions.len() {
+        let row = st.rb.conversions[i].result
+        if row.kind == ING_TAG { st.rb.conversions[i].preferred = outputs.lookup(row.hash) ?? 0u64 }
+        i += 1u64
+    }
     st.datapack_revision = .Some(revision)
     st.cat.always_effective = move effective
     st.cat.sickle_blocks = move sickle
     st.cat.growth_blocks = move crops
     let changed = colors != st.cat.vessel_colors
     st.cat.vessel_colors = colors
+    report_seed_conflicts(st.cat, mut report)
+    log_pack_report(st, revision, outputs.len(), report)
     changed
 }
 
@@ -45,5 +92,6 @@ priv fn reset_datapacks(mut st: MaLiveState) {
     st.cat.sickle_blocks.clear()
     st.cat.growth_blocks.clear()
     st.cat.plants.clear()
+    st.rb.conversions.clear()
     st.cat.vessel_colors = DEFAULT_VESSEL_COLORS
 }

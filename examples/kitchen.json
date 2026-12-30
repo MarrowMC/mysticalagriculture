@@ -1,0 +1,7 @@
+{
+  "mod": "orchard",
+  "plants": {
+    "shrub": {"seed": "orchard:kernel", "property": "stage", "max_age": 3}
+  },
+  "prefer": {"c:ingots/tin": "alloys:tin_ingot"}
+}

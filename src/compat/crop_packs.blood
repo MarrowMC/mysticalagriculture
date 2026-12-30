@@ -2,24 +2,6 @@ namespace mysticalagriculture
 
 // Content IDs belong to the supplying mod. A resource pack describes behavior;
 // it cannot register new items or take over built-in crops at runtime.
-priv fn valid_key_part(part: str, path: bool) -> bool {
-    if part.is_empty() || part.len() > 128u64 { return false }
-    let bytes: [u8] = part
-    let i = 0u64
-    while i < bytes.len() {
-        let c = bytes[i]
-        if !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '_' && c != '-' && c != '.' && !(path && c == '/') { return false }
-        i += 1u64
-    }
-    true
-}
-
-priv fn resource_key(text: str) -> Option<u64> {
-    let parts = text.split(":")
-    if parts.len() != 2u64 || !valid_key_part(parts[0u64], false) || !valid_key_part(parts[1u64], true) { return .None }
-    .Some(prim.id_hash_full(text))
-}
-
 priv fn read_resource_crop(file: PackEntry, raw: [u8], items: Set<u64>, blocks: Set<u64>) -> Option<CropSpec> needs { marrow.WorldRead } {
     if file.owner == MA_NS || file.owner == "minecraft" || !pack_object(raw) { return .None }
     let root = std.json.Cursor.new(raw)
@@ -60,7 +42,7 @@ priv fn read_plant_rule(raw: [u8], items: Set<u64>) -> Option<PlantRule> {
     .Some(PlantRule { seed, property: prop.clone(), max_age: age.to_i32() })
 }
 
-priv fn load_farming_pack() -> Option<FarmingPack> needs { marrow.Data, marrow.WorldRead } {
+priv fn load_farming_pack(mut report: PackReport) -> Option<FarmingPack> needs { marrow.Data, marrow.WorldRead } {
     let .Some(crops) = pack_entries("mysticalagriculture/crops", ".json") else { return .None }
     let .Some(plants) = pack_entries("mysticalagriculture/plants", ".json") else { return .None }
     let pack = FarmingPack { crops: Vec.new<CropSpec>(), plants: Map.new<u64, PlantRule>() }
@@ -73,15 +55,26 @@ priv fn load_farming_pack() -> Option<FarmingPack> needs { marrow.Data, marrow.W
         i -= 1u64
         let file: view PackEntry = crops[i]
         let .Some(raw) = server_resource(file.id, file.layer_index) else { return .None }
-        if read_resource_crop(file, raw.view_of(), items, blocks) is .Some(crop) { pack.crops.push(move crop) }
+        if read_resource_crop(file, raw.view_of(), items, blocks) is .Some(crop) {
+            pack.crops.push(move crop)
+        } else {
+            pack_warning(mut report, file.id, "skipped crop; check tier 1-5, ingredient, seed, essence and age states 0-7")
+        }
     }
     while i < plants.len() {
         let file: view PackEntry = plants[i]
         i += 1u64
         let hash = content.id_hash(file.owner, file.path)
-        if file.owner == MA_NS || file.owner == "minecraft" || !blocks.contains(hash) { continue }
+        if file.owner == MA_NS || file.owner == "minecraft" || !blocks.contains(hash) {
+            pack_warning(mut report, file.id, "skipped plant; expected a registered block outside reserved namespaces")
+            continue
+        }
         let .Some(raw) = server_resource(file.id, file.layer_index) else { return .None }
-        if read_plant_rule(raw.view_of(), items) is .Some(rule) { pack.plants.insert(hash, move rule) }
+        if read_plant_rule(raw.view_of(), items) is .Some(rule) {
+            pack.plants.insert(hash, move rule)
+        } else {
+            pack_warning(mut report, file.id, "skipped plant; check seed ID, property and max_age 1-1000")
+        }
     }
     .Some(move pack)
 }
