@@ -1,6 +1,6 @@
 namespace mysticalagriculture
 
-// Generated-from-upstream static tables for Mystical Agriculture 26.1.2-9.0.12
+// Static Mystical Agriculture tables
 // (55 augments, 23 mob soul types, and entity-to-soul mappings).
 // Clean-room Blood data definitions; no runtime file I/O.
 

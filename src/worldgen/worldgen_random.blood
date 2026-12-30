@@ -1,6 +1,6 @@
 namespace mysticalagriculture
 
-// Minecraft 26.1 WorldgenRandom wraps Xoroshiro128++ as a BitRandomSource.
+// Minecraft WorldgenRandom wraps Xoroshiro128++ as a BitRandomSource.
 // Each next(bits) consumes a fresh word, including both halves of a double.
 @derive(Copy)
 pub struct WgRandom {

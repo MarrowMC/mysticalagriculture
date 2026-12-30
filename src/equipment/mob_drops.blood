@@ -1,13 +1,13 @@
 namespace mysticalagriculture
 
-/// Exact vanilla entity-type classification from the Minecraft 26.4.1 client jar
+/// Exact vanilla entity-type classification from the Minecraft client jar
 /// (`EntityTypes` fields -> class hierarchy -> `PathfinderMob`). Returns `.Some(true)`
 /// for the 87 vanilla PathfinderMob entity types and `.Some(false)` for the other
 /// 76 vanilla entity types (LivingEntity non-mobs and non-living entities alike).
 /// `.None` means the id is not a vanilla entity type, i.e. a modded entity.
 ///
-/// Reference delta (26.1.2 jar): `slime`, `magma_cube` are not PathfinderMob there;
-/// 26.4.1 routes both through `AbstractCubeMob extends AgeableMob extends PathfinderMob`
+/// The upstream gameplay baseline predates the cube hierarchy change.
+/// The target client routes both slime types through `AbstractCubeMob extends AgeableMob extends PathfinderMob`
 /// and adds `frostbite` (PathfinderMob), `sulfur_cube` (PathfinderMob),
 /// `cushion`, `ice_ball`, `poplar_boat`, `poplar_chest_boat` (non-PathfinderMob).
 pub fn vanilla_entity_pathfinder(entity: u64) -> Option<bool> {
@@ -57,11 +57,11 @@ pub fn vanilla_entity_pathfinder(entity: u64) -> Option<bool> {
 }
 
 /// LivingDeath exposes an entity type, not the Java PathfinderMob superclass.
-/// Vanilla ids use the exact 26.4.1 PathfinderMob membership above; unknown
+/// Vanilla ids use the PathfinderMob membership above; unknown
 /// (modded) entity types are treated as pathfinders so modded mob drops still work.
 pub fn inferium_drop_candidate(cat: MaCatalog, entity: u64) -> bool {
     if entity == 0u64 || entity == cat.h_ent_player { return false }
-    // Preserve 26.1 drop eligibility across the cube hierarchy change.
+    // Preserve upstream drop eligibility across the cube hierarchy change.
     if entity == mc_hash("slime") || entity == mc_hash("magma_cube") { return false }
     match vanilla_entity_pathfinder(entity) {
         .Some(is_pf) => is_pf,

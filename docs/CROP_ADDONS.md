@@ -9,7 +9,7 @@ Choose the integration that matches what your mod already owns:
 
 ## Choose a tagged output
 
-If two Blood mods put tin in `#c:ingots/tin`, both ingots already work in the same tier-3 tin seed recipe. To choose which ingot comes back from **eight tin essence**, put this file in an enabled server datapack and run `/reload`. No Python or Blood code is needed.
+If two Blood mods put tin in `#c:ingots/tin`, both ingots already work in the same tier-3 tin seed recipe. To choose which ingot comes back from **eight tin essence**, put this file in an enabled server datapack and run `/reload`. No companion mod is needed.
 
 `data/kitchen/mysticalagriculture/outputs/metals.json`
 
@@ -31,31 +31,26 @@ Replace the example item with a real member of your tag. Keys are tag IDs **with
 The [kitchen example](../examples/kitchen.json) combines an existing shrub adapter and an output rule. The IDs are illustrative. Use the namespace of the mod that owns the blocks; use a separate input per namespace. For preferences alone, choose your pack namespace and omit both `plants` and `crops`.
 
 ```sh
-python3 host/crop_addon.py --data-only --preview examples/kitchen.json
-python3 host/crop_addon.py --data-only examples/kitchen.json ../kitchen-rules
+cd host
+blood run -- --data-only --preview ../examples/kitchen.json
+blood run -- --data-only ../examples/kitchen.json ../../kitchen-rules
 ```
 
 Copy the generated `data/` into an existing server datapack. This is not a standalone pack: it adds no manifest, items, assets, loot or conversion recipes. In this mode each `crops` entry names an existing registration and accepts only `tier` and `ingredient`. Each `plants` entry names a block and uses the [adapter fields](#farming-adapter).
 
 Use `--preview` instead of a destination to get JSON without writing files. It shows the seed IDs, tier, ingredient, conversion where generated, preferences and whether new registrations require rebuilding. It catches identical tier/ingredient pairs **within the input**. Only the running server knows installed IDs, active recipes and live tag membership. Check its log after reload for counts and up to 12 warnings per revision. Overlap checks compare identical items or identical tags, not the intersections of different tags.
 
-Scripts can pipe the same input to `-`. For example, preview a companion for two resources supplied by a fictional mod:
+Scripts can pipe JSON to the same Blood tool. Run from `host/` so it can find the parent manifest and models:
 
 ```sh
-python3 - <<'PY' | python3 host/crop_addon.py --preview -
-import json
-print(json.dumps({"mod": "jewelgarden", "crops": {
-    gem: {"tier": 3, "ingredient": f"gemworks:{gem}"}
-    for gem in ("amber", "moonstone")
-}}))
-PY
+blood run -- --preview - < ../examples/garden.json
 ```
 
-Replace `--preview -` with `- ../jewelgarden` to generate it. Scripts run offline; the server reads only data.
+Replace `--preview -` with `- ../../garden` to generate it. Only the offline tool reads stdin; datapacks never execute code.
 
 ## Generate a companion
 
-Python 3.9+ is needed only to generate files, not to run the game. From this repository, save a JSON file like [garden.json](../examples/garden.json):
+From the repository root, save this as `crystals.json` or use [garden.json](../examples/garden.json). The Blood tool inherits the parent manifest’s compatibility settings.
 
 ```json
 {
@@ -68,16 +63,16 @@ Python 3.9+ is needed only to generate files, not to run the game. From this rep
 ```
 
 ```sh
-python3 host/crop_addon.py crystals.json ../crystalgarden
+(cd host && blood run -- ../crystals.json ../../crystalgarden)
 ```
 
-The output directory must be new. Place it alongside the Mystical Agriculture source mod and any mods supplying the resources in a clean mods directory, not inside this repository. With `MARROW_SDK` pointing to the matching SDK checkout:
+The output directory must be new. Place it alongside the Mystical Agriculture source mod and any mods supplying the resources in a clean mods directory, not inside this repository. With `MARROW_SDK` pointing to the matching SDK checkout and `MC` set to the target in the manifest:
 
 ```sh
-marrow fuse --compile ../mods -o crops.clot --mc 26.4.1 --sdk "$MARROW_SDK" --db ../crop-fuse-db --release
+marrow fuse --compile ../mods -o crops.clot --mc "$MC" --sdk "$MARROW_SDK" --db ../crop-fuse-db --release
 ```
 
-Use matching builds on server and clients. This branch targets Marrow `^0.3.26`. The generated mod depends on Mystical Agriculture. Include all direct item providers in the pack; the generator does not install dependencies or invent a missing result item.
+Use matching builds on server and clients. The generated mod depends on Mystical Agriculture. Include all direct item providers in the pack; the generator does not install dependencies or invent a missing result item.
 
 - `mod` and crop names use lowercase letters, digits and underscores, starting with a letter. Choose a unique mod ID, not the ID of an already installed provider.
 - `tier` is 1–5. `ingredient` is a registered item or `#namespace:tag`. A tagged ingredient requires a concrete `result`; for an exact item the result defaults to that item.
@@ -114,4 +109,4 @@ Use this for single-block plants with an integer growth property, ripe at `max_a
 
 These are **server** resources. `/reload` replaces behavior for existing IDs; it cannot create registry entries. Add or remove actual items and blocks only by rebuilding the pack and restarting. Removing a rule does not delete inventory items. Higher-priority files replace lower ones; malformed or missing registrations are skipped, not merged. Interrupted reads retry on a later server tick without publishing half a revision. An empty resolved material tag never matches a baked fallback.
 
-Use `python3 -B -m unittest discover -s host` for the generator. [Native integration tests](../tests/native/integration_tests.blood) exercise registry reloads, a nonstandard plant, large crop catalogs and tag matching. The Garden scenario exercises an actual generated addon; it does not certify unrelated farming mods.
+Run `blood test` from `host/` for the generator and layout guards. [Native integration tests](../tests/native/integration_tests.blood) exercise registry reloads, a nonstandard plant, large crop catalogs and tag matching. The Garden scenario exercises an actual generated addon; it does not certify unrelated farming mods.

@@ -119,7 +119,7 @@ pub fn node_insert_energy(cat: MaCatalog, mut n: MaNode, amount: i64, simulate: 
     take
 }
 
-/// Queries live `26.4.1` `DataComponents.COOKING_FUEL`, returning `(burn_ticks, remainder_hash, remainder_meta_id)`.
+/// Queries live `DataComponents.COOKING_FUEL`, returning `(burn_ticks, remainder_hash, remainder_meta_id)`.
 pub fn lookup_fuel(dim: i32, item_hash: u64, meta_id: u32) -> (i32, u64, u32) needs { marrow.WorldRead } {
     if item_hash == 0u64 { return (0i32, 0u64, 0u32) }
     match marrow.WorldRead.item_fuel_info(dim, item_hash, meta_id) {

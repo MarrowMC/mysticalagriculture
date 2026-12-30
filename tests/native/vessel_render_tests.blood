@@ -70,6 +70,31 @@ priv layer StForbidReadAssets: marrow.Assets needs { marrow.Assets } {
     ..
 }
 
+priv const VESSEL_PNG_INIT_BYTES: u64 = 512u64
+
+priv layer StShortVesselRead: marrow.Assets needs { marrow.Assets } {
+    fn read_asset(h: u64, mut out: [u8]) -> i64 {
+        assert h == std.hash.xxh64(ESSENCE_VESSEL_CONTENTS_PATH, 0u64)
+        assert out.len() == VESSEL_PNG_INIT_BYTES
+        12i64
+    }
+    ..
+}
+
+@budget(max_heap_allocs: 0)
+priv fn assert_short_vessel_read() needs { marrow.Assets } {
+    assert load_vessel_contents_png().is_none()
+}
+
+test "render_vessel_small_invalid_asset_needs_no_heap_buffer" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    assert ST_VESSEL_CONTENTS_PNG.len() <= VESSEL_PNG_INIT_BYTES
+    provide { marrow.SimHost(sim) } {
+        provide { StShortVesselRead } { assert_short_vessel_read() }
+    }
+}
+
 @budget(max_heap_allocs: 0)
 priv fn assert_warm_render_without_allocations(
     mut rc: MaRenderCache,
@@ -298,6 +323,7 @@ priv fn assert_vessel_rejected(cat: MaCatalog, rb: MaRecipeBook, w: MaWorld, pay
         }
     }
     assert rc.vessel_attempted
+    assert rc.vessels.is_empty() && rc.vessel_clips.is_empty()
     assert rc.vessel_tex == 0u32
     assert rc.vessel_mesh == 0u32
     let empty_ok: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(

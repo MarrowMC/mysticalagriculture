@@ -1,0 +1,370 @@
+// Layout guard for sources that share one namespace: the compiler sees no imports between them,
+// so this scans declarations and bare references instead, keeping every file and folder dependency
+// one-way and production code out of files Marrow leaves out of a release.
+namespace packtools
+
+/// The session state referenced all over the mod; a scan that never sees it is blind.
+priv const LIVE_STATE: str = "MaLiveState"
+
+/// One direct reference: `source` names `name`, which `target` declares.
+@derive(Eq, Hash, Show)
+priv struct Link {
+    source: str
+    target: str
+    name: str
+}
+
+/// A `.blood` file, its `path` relative to the source root.
+priv struct Source {
+    path: str
+    text: str
+}
+
+/// What a scan read: the file paths in path order and the links between them.
+priv struct Scan {
+    files: Vec<str>
+    links: Vec<Link>
+}
+
+/// The production sources: `../src` beside this package, or `src` from the repository root.
+priv fn source_root() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("../src")? { "../src" } else { "src" }
+}
+
+/// Reads every `.blood` file under `root`.
+priv fn read_tree(root: str) -> Vec<Source> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let base = root.replace("\\", "/")
+    let sources = []
+    for entry in std.fs_ops.walk_dir(root)? {
+        if entry.is_dir || !entry.path.ends_with(".blood") { continue }
+        let rel = std.path.relative(base, entry.path.replace("\\", "/")).replace("\\", "/")
+        sources.push(Source { path: rel, text: std.sys.Fs.read_text(entry.path)? })
+    }
+    sources
+}
+
+/// Links every reference to the file declaring it; a function counts only when called.
+priv fn scan(move sources: Vec<Source>) -> Scan {
+    sources.sort_by { a, b => a.path.cmp(b.path) }
+    let owners = Map.new<str, Owner>()
+    let codes: Vec<str> = []
+    for source in sources {
+        let code = code_only(source.text)
+        declare(code, source.path, mut owners)
+        codes.push(code)
+    }
+    let links = Set.new<Link>()
+    for i in 0..sources.len() {
+        for r in references(codes[i]) {
+            if owners.get_view(r.name) is .Some(owner) {
+                if owner.path != sources[i].path && (!owner.is_fn || r.call) {
+                    links.insert(Link { source: sources[i].path.clone(), target: owner.path.clone(), name: r.name.clone() })
+                }
+            }
+        }
+    }
+    Scan { files: [s.path for s in move sources], links: links.items() }
+}
+
+/// Files Marrow leaves out of a release, where production code would never ship.
+priv fn release_problems(files: Vec<str>) -> Vec<str> {
+    if files.is_empty() { return ["No production sources found"] }
+    ["Marrow excludes $path during fusion" for path in files if is_excluded(std.path.file_name(path) ?? path)]
+}
+
+/// Whether the scan proved it can see the mod's central references at all.
+priv fn scan_problems(links: Vec<Link>) -> Vec<str> {
+    let seen = links.find { link => link.name == LIVE_STATE }
+    if seen is .Some(_) { return [] }
+    ["No $LIVE_STATE references detected; check the layout scanner"]
+}
+
+/// The first dependency cycle among files (`domains` false) or top-level folders, as one sentence.
+priv fn cycle_problems(links: Vec<Link>, domains: bool) -> Vec<str> {
+    let edges = Map.new<str, Vec<Link>>()
+    for link in links {
+        let a = node(link.source, domains)
+        let b = node(link.target, domains)
+        if a != b { edges.push_entry(a.clone(), Link { source: a, target: b, name: link.name.clone() }) }
+    }
+    let cycle = find_cycle(edges)
+    if cycle.is_empty() { return [] }
+    let level = if domains { "domain" } else { "source" }
+    let steps = ["${step.source} uses ${step.name} from ${step.target}" for step in cycle]
+    ["$level cycle: ${std.text.join(steps, "; ")}"]
+}
+
+/// Every layout problem in a source tree.
+priv fn problems(move sources: Vec<Source>) -> Vec<str> {
+    let scan = scan(sources)
+    let problems = release_problems(scan.files)
+    problems.append_move(scan_problems(scan.links))
+    problems.append_move(cycle_problems(scan.links, false))
+    problems.append_move(cycle_problems(scan.links, true))
+    problems
+}
+
+test "production sources ship, stay linked and stay acyclic" {
+    provide { std.sys.SystemFs } {
+        let problems = problems(read_tree(source_root()?)?)
+        std.test.assert_eq_str("production layout", std.text.join(problems, "; "), "")
+    }
+}
+
+test "scanner links calls and named items across files, not methods, members or literals" {
+    let scan = scan([
+        Source { path: "model.blood", text: r#"pub struct MaLiveState { hp: u32 }
+pub const LIVE_ID: u32 = 7
+pub fn live() -> u64 { 1 }
+priv fn MaLiveState.load() -> u64 { 2 }
+"# },
+        Source { path: "view.blood", text: r#"pub fn show(s: MaLiveState) -> u64 {
+    // live() MaLiveState in a comment
+    let label = "live() MaLiveState ${LIVE_ID}"
+    s.load() + live() + LIVE_ID + live + MaLiveState.hp
+}"# },
+    ])
+    assert scan.files == ["model.blood", "view.blood"]
+    assert scan.links == [
+        Link { source: "view.blood", target: "model.blood", name: "MaLiveState" },
+        Link { source: "view.blood", target: "model.blood", name: "LIVE_ID" },
+        Link { source: "view.blood", target: "model.blood", name: "live" },
+    ]
+}
+
+test "guard reports a cycle between files and their folders" {
+    let problems = problems([
+        Source { path: "model.blood", text: "pub struct MaLiveState { hp: u32 }" },
+        Source { path: "a/one.blood", text: "pub fn first(s: MaLiveState) -> u64 { second(s) }" },
+        Source { path: "b/two.blood", text: "pub fn second(s: MaLiveState) -> u64 { first(s) }" },
+    ])
+    assert problems == [
+        "source cycle: a/one.blood uses second from b/two.blood; b/two.blood uses first from a/one.blood",
+        "domain cycle: a uses second from b; b uses first from a",
+    ]
+}
+
+test "guard reports a folder cycle that the files hide" {
+    let problems = problems([
+        Source { path: "session/state.blood", text: "pub struct MaLiveState { hp: u32 }" },
+        Source { path: "session/save.blood", text: "pub fn save() { menu() }" },
+        Source { path: "client/menu.blood", text: "pub fn menu(s: MaLiveState) {}" },
+        Source { path: "client/render.blood", text: "pub fn render() { save() }" },
+    ])
+    assert problems == ["domain cycle: client uses MaLiveState from session; session uses menu from client"]
+}
+
+test "guard reports files a release would exclude" {
+    assert release_problems([]) == ["No production sources found"]
+    assert release_problems(["session/tests.blood", "session/render_spec.blood", "session/render_test.blood", "session/render.blood"]) == [
+        "Marrow excludes session/tests.blood during fusion",
+        "Marrow excludes session/render_spec.blood during fusion",
+        "Marrow excludes session/render_test.blood during fusion",
+    ]
+    assert problems([Source { path: "session/render_tests.blood", text: "pub struct MaLiveState\npub fn render() {}" }]) == [
+        "Marrow excludes session/render_tests.blood during fusion",
+        "No MaLiveState references detected; check the layout scanner",
+    ]
+}
+
+test "guard reads a tree from disk" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("packtools-layout")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.make_dir_all(tmp.join("model")?)?
+        std.sys.Fs.make_dir_all(tmp.join("session")?)?
+        std.sys.Fs.make_dir_all(tmp.join("client")?)?
+        std.sys.write_text(tmp.join("model/ids.blood")?, "pub struct MaLiveState { hp: u32 }")?
+        std.sys.write_text(tmp.join("session/state.blood")?, "pub fn save(s: MaLiveState) { draw() }")?
+        std.sys.write_text(tmp.join("client/render.blood")?, "pub fn draw() { save() }")?
+        assert problems(read_tree(tmp.path())?) == [
+            "source cycle: client/render.blood uses save from session/state.blood; session/state.blood uses draw from client/render.blood",
+            "domain cycle: client uses save from session; session uses draw from client",
+        ]
+    }
+}
+
+/// Where a name is declared; a function only counts as a dependency when called.
+priv struct Owner {
+    path: str
+    is_fn: bool
+}
+
+/// The first cycle found, each link using the next one's source and the last the first's.
+priv fn find_cycle(edges: Map<str, Vec<Link>>) -> Vec<Link> {
+    let roots = edges.keys()
+    roots.sort()
+    let done = Set.new<str>()
+    for root in roots {
+        if edges.get_view(root) is .Some(uses) {
+            for first in uses {
+                let cycle = walk(first.clone(), edges, [], mut done)
+                if !cycle.is_empty() { return cycle }
+            }
+        }
+    }
+    []
+}
+
+/// Depth-first along `link`: a target already on `path` closes a cycle, a finished one is skipped.
+priv fn walk(move link: Link, edges: Map<str, Vec<Link>>, path: Vec<Link>, mut done: Set<str>) -> Vec<Link> {
+    if done.contains_str(link.target) { return [] }
+    for i in 0..path.len() {
+        if path[i].source == link.target {
+            let cycle = path.slice(i, path.len())
+            cycle.push(link)
+            return cycle
+        }
+    }
+    let deeper = path.clone()
+    deeper.push(link.clone())
+    if edges.get_view(link.target) is .Some(uses) {
+        for next in uses {
+            let cycle = walk(next.clone(), edges, deeper, mut done)
+            if !cycle.is_empty() { return cycle }
+        }
+    }
+    done.insert(link.target.clone())
+    []
+}
+
+/// The cycle node for a path: the file itself, or its top-level folder.
+priv fn node(path: str, domains: bool) -> str {
+    if !domains { return path.clone() }
+    path[0..path.find("/") ?? path.len()].clone()
+}
+
+/// Test files, which Marrow leaves out of a release.
+priv fn is_excluded(name: str) -> bool {
+    name == "tests.blood" || name.ends_with("_test.blood") || name.ends_with("_tests.blood") || name.ends_with("_spec.blood")
+}
+
+/// Drops `//` comments and replaces each string literal with its `${..}` interpolations, so
+/// references in interpolated text still count while literal item IDs do not.
+priv fn code_only(text: str) -> str {
+    let code = ""
+    let start = 0
+    let i = 0
+    while i < text.len() {
+        if i + 1 < text.len() && text.byte(i) == '/' && text.byte(i + 1) == '/' {
+            code.push(text[start..i])
+            while i < text.len() && text.byte(i) != '\n' { i += 1 }
+            start = i
+        } else if text.byte(i) == '"' {
+            code.push(text[start..i])
+            let close = quote_end(text, i)
+            code.push(interpolations(text[i + 1..close]))
+            i = close + 1
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    code.push(text[start..text.len()])
+    code
+}
+
+/// Index of the quote closing the literal that opens at `open`, skipping escapes.
+priv fn quote_end(text: str, open: u64) -> u64 {
+    let i = open + 1
+    while i < text.len() && text.byte(i) != '"' {
+        i += if text.byte(i) == '\\' { 2 } else { 1 }
+    }
+    i
+}
+
+/// The `${..}` contents of a string literal, separated by spaces.
+priv fn interpolations(text: str) -> str {
+    let parts = ""
+    let i: u64 = 0
+    while i + 1 < text.len() {
+        if text.byte(i) == '$' && text.byte(i + 1) == '{' {
+            let close = text.find_from("}", i) ?? text.len()
+            if close == text.len() { break }
+            let inner = text[i + 2..close]
+            if !inner.is_empty() {
+                if !parts.is_empty() { parts.push(" ") }
+                parts.push(inner)
+            }
+            i = close + 1
+        } else {
+            i += 1
+        }
+    }
+    parts
+}
+
+/// Records every `pub`/`priv fn|struct|enum|const|layer NAME` starting a line of `code`.
+priv fn declare(code: str, path: str, mut owners: Map<str, Owner>) {
+    let start = 0
+    while start < code.len() {
+        let end = code.find_from("\n", start) ?? code.len()
+        declare_line(code[start..end], path, mut owners)
+        start = end + 1
+    }
+}
+
+/// `T.method` declarations do not own a name usable from another file.
+priv fn declare_line(line: str, path: str, mut owners: Map<str, Owner>) {
+    let vis_end = word_end(line, 0)
+    let kind_at = spaces_end(line, vis_end)
+    let kind_end = word_end(line, kind_at)
+    let name_at = spaces_end(line, kind_end)
+    let name_end = word_end(line, name_at)
+    let vis = line[0..vis_end]
+    let kind = line[kind_at..kind_end]
+    if (vis == "pub" || vis == "priv") && is_item(kind) && name_at < name_end && (name_end == line.len() || line.byte(name_end) != '.') {
+        owners.insert_str_view(line[name_at..name_end], Owner { path: path.clone(), is_fn: kind == "fn" })
+    }
+}
+
+priv fn is_item(kind: str) -> bool {
+    kind == "fn" || kind == "struct" || kind == "enum" || kind == "const" || kind == "layer"
+}
+
+/// A bare identifier and whether a `(` follows it.
+priv struct Ref {
+    name: str
+    call: bool
+}
+
+/// Every identifier not preceded by an identifier character or `.`, so members and methods drop out.
+priv fn references(code: str) -> Vec<Ref> {
+    let refs = []
+    let i = 0
+    while i < code.len() {
+        let before = if i == 0 { ' ' } else { code.byte(i - 1) }
+        if is_word(code.byte(i)) && !is_word(before) && before != '.' {
+            let end = word_end(code, i)
+            let next = spaces_end(code, end)
+            refs.push(Ref { name: code[i..end].clone(), call: next < code.len() && code.byte(next) == '(' })
+            i = end
+        } else {
+            i += 1
+        }
+    }
+    refs
+}
+
+/// Index just past the identifier starting at `at`.
+priv fn word_end(s: str, at: u64) -> u64 {
+    let end = at
+    while end < s.len() && is_word(s.byte(end)) { end += 1 }
+    end
+}
+
+/// Index of the first non-blank character from `at`.
+priv fn spaces_end(s: str, at: u64) -> u64 {
+    let end = at
+    while end < s.len() && is_space(s.byte(end)) { end += 1 }
+    end
+}
+
+/// Identifier characters; every non-ASCII byte belongs to a word, so translated text never splits.
+priv fn is_word(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80
+}
+
+priv fn is_space(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}

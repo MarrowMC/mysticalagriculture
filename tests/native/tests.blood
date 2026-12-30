@@ -1,14 +1,20 @@
 namespace mysticalagriculture
 
+priv fn build_content_defs() -> Vec<u8> {
+    let b = content.ContentPackBuilder.new()
+    register_content(mut b)
+    b.finish()
+}
+
 test "mcnt_view_exact_table_counts" {
     let raw: Vec<u8> = build_content_defs()
     let .Ok(v) = content.ContentPackView.open(raw.view_of()) else {
         assert false
         return
     }
-    assert v.count(content.TBL_BLOCK) == MA_BLOCK_COUNT
-    assert v.count(content.TBL_ITEM) == MA_ITEM_COUNT
-    assert v.count(content.TBL_ENCHANTMENT) == MA_ENCHANT_COUNT
+    assert v.count(content.TBL_BLOCK) == 210u32
+    assert v.count(content.TBL_ITEM) == 593u32
+    assert v.count(content.TBL_ENCHANTMENT) == 2u32
     assert v.count(content.TBL_CREATIVE_TAB) == 1u32
     assert content.find_index(raw.view_of(), content.TBL_BLOCK, ma_hash("infusion_altar")).is_some()
     assert content.find_index(raw.view_of(), content.TBL_BLOCK, ma_hash("iron_crop")).is_some()
@@ -131,11 +137,10 @@ test "gear recipe IDs and transfer rules follow the original registry order" {
     assert can.ings[0u64] == ing_item(ma_hash("awakened_supremium_ingot"))
 }
 
-test "MCNT archive includes framing beyond the content payload" {
-    let raw: Vec<u8> = build_content_defs()
-    assert raw.len() > 1000u64
-    let clot: Vec<u8> = build_mysticalagriculture_mcnt_clot()
-    assert clot.len() > raw.len()
+test "content registration is deterministic across fresh builders" {
+    let a = build_content_defs()
+    let b = build_content_defs()
+    assert a.view_of() == b.view_of()
 }
 
 test "stack limits cover every tool family without changing machine comparator levels" {

@@ -1,6 +1,6 @@
 namespace mysticalagriculture
 
-// Static recipe tables migrated from Mystical Agriculture 26.1.2-9.0.12
+// Static recipe tables migrated from Mystical Agriculture
 // Smelting and fuel are live host lookups, not copies of vanilla tables.
 
 /// Empty ingredient slot.
@@ -97,7 +97,7 @@ pub struct EnchanterRecipe {
     pub ing1: IngSpec
     /// Second ingredient count per level.
     pub cnt1: u32
-    /// Maximum enchantment level in 26.4.1.
+    /// Maximum vanilla enchantment level.
     pub max_level: u8
 }
 

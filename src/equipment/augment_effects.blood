@@ -1,7 +1,6 @@
 namespace mysticalagriculture
 
-// Augment gameplay helpers isolated from `hooks.blood` for parity with pinned
-// MysticalAgriculture 26.1.2-9.0.12 (c1597f2):
+// Upstream augment rules:
 // - `api.tinkering.AOEAugment` facing-relative AOE center/cells (incl. c34cbae8 offset controls)
 // - `augment.TillingAOEAugment` / `augment.PathingAOEAugment` crouch-gated AOE
 // - `augment.AttackAOEAugment` sweep damage, box, knockback direction and alliance gate

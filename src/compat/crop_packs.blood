@@ -42,9 +42,10 @@ priv fn read_plant_rule(raw: [u8], items: Set<u64>) -> Option<PlantRule> {
     .Some(PlantRule { seed, property: prop.clone(), max_age: age.to_i32() })
 }
 
-priv fn load_farming_pack(mut report: PackReport) -> Option<FarmingPack> needs { marrow.Data, marrow.WorldRead } {
-    let .Some(crops) = pack_entries("mysticalagriculture/crops", ".json") else { return .None }
-    let .Some(plants) = pack_entries("mysticalagriculture/plants", ".json") else { return .None }
+priv fn load_farming_pack(files: PackFiles, mut report: PackReport) -> Option<FarmingPack> needs { marrow.Data, marrow.WorldRead } {
+    let crops = files.crops.view_of()
+    let plants = files.plants.view_of()
+    let raw = Vec.new<u8>()
     let pack = FarmingPack { crops: Vec.new<CropSpec>(), plants: Map.new<u64, PlantRule>() }
     if crops.is_empty() && plants.is_empty() { return .Some(move pack) }
     let .Some(items) = registry_members("item") else { return .None }
@@ -54,8 +55,8 @@ priv fn load_farming_pack(mut report: PackReport) -> Option<FarmingPack> needs {
     while i > 0u64 {
         i -= 1u64
         let file: view PackEntry = crops[i]
-        let .Some(raw) = server_resource(file.id, file.layer_index) else { return .None }
-        if read_resource_crop(file, raw.view_of(), items, blocks) is .Some(crop) {
+        let .Some(n) = read_rule(file, mut raw) else { return .None }
+        if read_resource_crop(file, raw.view_of()[0u64..n], items, blocks) is .Some(crop) {
             pack.crops.push(move crop)
         } else {
             pack_warning(mut report, file.id, "skipped crop; check tier 1-5, ingredient, seed, essence and age states 0-7")
@@ -69,8 +70,8 @@ priv fn load_farming_pack(mut report: PackReport) -> Option<FarmingPack> needs {
             pack_warning(mut report, file.id, "skipped plant; expected a registered block outside reserved namespaces")
             continue
         }
-        let .Some(raw) = server_resource(file.id, file.layer_index) else { return .None }
-        if read_plant_rule(raw.view_of(), items) is .Some(rule) {
+        let .Some(n) = read_rule(file, mut raw) else { return .None }
+        if read_plant_rule(raw.view_of()[0u64..n], items) is .Some(rule) {
             pack.plants.insert(hash, move rule)
         } else {
             pack_warning(mut report, file.id, "skipped plant; check seed ID, property and max_age 1-1000")

@@ -20,12 +20,10 @@ pub struct MaRenderCache {
     pub ghost_vessel_sid: u32
     /// Reusable per-frame `WorldItemInstance` list.
     pub items: Vec<marrow.WorldItemInstance>
-    /// Reusable per-frame `MeshInstance` list for Essence Vessel top/bottom caps.
+    /// Shared by the three vessel draws; only the UV origin changes between passes.
     pub vessels: Vec<marrow.MeshInstance>
-    /// Reusable per-frame `MeshInstance` list for Essence Vessel east/west sides.
-    pub vessel_sides_x: Vec<marrow.MeshInstance>
-    /// Reusable per-frame `MeshInstance` list for Essence Vessel north/south sides.
-    pub vessel_sides_z: Vec<marrow.MeshInstance>
+    /// Quantized side-sprite offset for each visible fill.
+    pub vessel_clips: Vec<u16>
     /// Reusable per-frame `WorldBlockInstance` list for altar ghost previews.
     pub ghosts: Vec<marrow.WorldBlockInstance>
     /// Reusable per-frame `WorldEntityInstance` list for Soulium Spawner cages.
@@ -45,8 +43,7 @@ pub fn MaRenderCache.new() -> MaRenderCache {
         ghost_vessel_sid: 0u32
         items: Vec.new<marrow.WorldItemInstance>()
         vessels: Vec.new<marrow.MeshInstance>()
-        vessel_sides_x: Vec.new<marrow.MeshInstance>()
-        vessel_sides_z: Vec.new<marrow.MeshInstance>()
+        vessel_clips: Vec.new<u16>()
         ghosts: Vec.new<marrow.WorldBlockInstance>()
         entities: Vec.new<marrow.WorldEntityInstance>()
     }

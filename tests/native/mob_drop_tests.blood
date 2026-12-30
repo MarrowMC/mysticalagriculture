@@ -1,9 +1,9 @@
 namespace mysticalagriculture
 
-// HND-01 PathfinderMob membership tests derived from Minecraft 26.4.1 client jar
+// HND-01 PathfinderMob membership tests derived from the Minecraft client jar
 // (`EntityTypes` field classes traced through `extends` to `PathfinderMob`).
 
-test "vanilla pathfinder membership matches 26.4.1 client jars" {
+test "vanilla pathfinder membership matches the target client" {
     let pathfinder_names: [str; 23] = [
         "pig", "cow", "zombie", "creeper", "skeleton", "villager", "wolf",
         "wither", "wither_skeleton", "enderman", "allay", "happy_ghast",

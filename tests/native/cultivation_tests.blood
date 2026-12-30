@@ -54,14 +54,14 @@ test "Thermal souls and the Botania agglomeratio require their providers" {
     }
     let grid = marrow.CraftInput { recipe_hash: ma_hash("essence_conversion"), width: 2u8, height: 2u8, slots }
     provide { marrow.SimHost(sim) } {
-        refresh_crop_availability(mut cat)
+        refresh_crop_availability(mut cat, loaded_mods())
         assert match_soul_extraction(cat, rb, rod).is_none()
         assert conversion_result(cat, rb, grid).is_none()
         std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut host: marrow.SimState| {
             host.screen_meta.mod_ids.insert(0u32, "botania")
             host.screen_meta.mod_ids.insert(1u32, "thermal")
         })
-        refresh_crop_availability(mut cat)
+        refresh_crop_availability(mut cat, loaded_mods())
         let .Some(r) = match_soul_extraction(cat, rb, rod) else { assert false; return }
         assert cat.souls[r.soul_idx.to_u64()].id == "blizz" && r.souls_milli == 500u32
         assert conversion_result(cat, rb, grid) == .Some(stack_new(ma_hash("mystical_flower_agglomeratio"), 1u32, 0u32))
@@ -76,7 +76,7 @@ test "crop availability, reprocessing and ore material resolution are independen
     let cat = MaCatalog.new()
     let rb = build_recipe_book(cat.crops.view_of())
     provide { marrow.SimHost(sim) } {
-        refresh_crop_availability(mut cat)
+        refresh_crop_availability(mut cat, loaded_mods())
         let i: u64 = 0u64
         let enabled: u64 = 0u64
         while i < cat.crops.len() {

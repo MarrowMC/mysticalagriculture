@@ -1,7 +1,7 @@
 namespace mysticalagriculture
 
 // Focused tests for `augment_effects.blood` against pinned MysticalAgriculture
-// 26.1.2-9.0.12 (c1597f2) augments: AOEAugment offset geometry (c34cbae8),
+// augments: AOEAugment offset geometry (c34cbae8),
 // Tilling/Pathing crouch gate, AttackAOE sweep values/gates, Absorption cooldown
 // persistence codec, and the Awakened Supremium growth cube.
 

@@ -12,36 +12,6 @@ priv fn pack_warning(mut report: PackReport, id: str, reason: str) {
     if report.warnings.len() < 12u64 { report.warnings.push("${id}: ${reason}") }
 }
 
-// ResourceManager lists one "namespace:path\tdepth\n" row per stack, in ID
-// order. Only load at a revision boundary; never parse JSON during a match.
-priv fn server_resource_rows(prefix: str, suffix: str) -> Option<Vec<str>> needs { marrow.Data } {
-    // The usual palette listing fits in one read. Retry at the reported size if needed.
-    let bytes = Vec.filled<u8>(1024u64, 0u8)
-    let size = marrow.Data.list_data_resources(marrow.DATA_DOMAIN_SERVER, prefix, suffix, mut bytes.view_of_mut())
-    if size == marrow.DATA_RES_ERR_CHANGED { return .None }
-    if size <= 0i64 || size > marrow.DATA_RESOURCE_MAX_BYTES.to_i64() { return .Some(Vec.new<str>()) }
-    if size.to_u64() > bytes.len() {
-        bytes = Vec.filled<u8>(size.to_u64(), 0u8)
-        if marrow.Data.list_data_resources(marrow.DATA_DOMAIN_SERVER, prefix, suffix, mut bytes.view_of_mut()) != size { return .None }
-    }
-    let .Ok { value } = try std.text.from_utf8_slice(bytes.view_of()[0u64..size.to_u64()]) else { return .None }
-    .Some(value.split("\n"))
-}
-
-priv fn server_resource(id: str, index: u32) -> Option<Vec<u8>> needs { marrow.Data } {
-    let raw = Vec.filled<u8>(1024u64, 0u8)
-    let size = marrow.Data.read_data_resource(marrow.DATA_DOMAIN_SERVER, id, index, mut raw.view_of_mut())
-    if size == marrow.DATA_RES_ERR_CHANGED { return .None }
-    if size <= 0i64 || size > marrow.DATA_RESOURCE_MAX_BYTES.to_i64() { return .Some(Vec.new<u8>()) }
-    if size.to_u64() > raw.len() {
-        raw = Vec.filled<u8>(size.to_u64(), 0u8)
-        if marrow.Data.read_data_resource(marrow.DATA_DOMAIN_SERVER, id, index, mut raw.view_of_mut()) != size { return .None }
-    } else {
-        raw.truncate(size.to_u64())
-    }
-    .Some(move raw)
-}
-
 priv struct PackEntry {
     id: str
     owner: str
@@ -49,26 +19,89 @@ priv struct PackEntry {
     layer_index: u32
 }
 
-// Rows identify stacks, not individual layers. Never fall through a malformed
-// replacement to a lower pack that the server intended to replace.
-priv fn pack_entries(folder: str, suffix: str) -> Option<Vec<PackEntry>> needs { marrow.Data } {
-    let result = Vec.new<PackEntry>()
-    let .Some(rows) = server_resource_rows(folder, suffix) else { return .None }
-    let prefix = "${folder}/"
-    let i = 0u64
-    while i < rows.len() {
-        let fields = rows[i].split("\t")
-        i += 1u64
-        if fields.len() != 2u64 { continue }
-        let .Some(depth) = parse_u32_range(fields[1u64], 1u32, 0xFFFF_FFFFu32) else { continue }
-        let parts = fields[0u64].split(":")
-        if parts.len() != 2u64 { continue }
-        let path = parts[1u64]
-        if !path.starts_with(prefix) || !path.ends_with(".json") || path.len() <= prefix.len() + 5u64 { continue }
-        result.push(PackEntry { id: fields[0u64].clone(), owner: parts[0u64].clone(),
-            path: path[prefix.len()..path.len() - 5u64].clone(), layer_index: depth - 1u32 })
+priv struct PackFiles {
+    crops: Vec<PackEntry>
+    plants: Vec<PackEntry>
+    outputs: Vec<PackEntry>
+    colors: Vec<PackEntry>
+}
+
+// ResourceManager lists sorted namespace:path and stack depth, not each layer.
+// Keep the top layer even if it is malformed; a lower definition is shadowed.
+priv fn index_resource(mut files: PackFiles, row: str) {
+    let .Ok(tab) = try row.find("\t") else { return }
+    let .Some(depth) = parse_u32_range(row[tab + 1u64..row.len()], 1u32, 0xFFFF_FFFFu32) else { return }
+    let id = row[0u64..tab]
+    let .Ok(colon) = try id.find(":") else { return }
+    let path = id[colon + 1u64..id.len()]
+    let prefix = "mysticalagriculture/"
+    if !path.starts_with(prefix) || !path.ends_with(".json") || path.len() <= prefix.len() + 5u64 { return }
+    let relative = path[prefix.len()..path.len() - 5u64]
+    let file = PackEntry { id: id.clone(), owner: id[0u64..colon].clone(), path: "", layer_index: depth - 1u32 }
+    if relative == "essence_vessel_colors" {
+        files.colors.push(move file)
+        return
     }
-    .Some(move result)
+    let .Ok(slash) = try relative.find("/") else { return }
+    if slash + 1u64 >= relative.len() { return }
+    file.path = relative[slash + 1u64..relative.len()].clone()
+    match relative[0u64..slash] {
+        "crops" => files.crops.push(move file),
+        "plants" => files.plants.push(move file),
+        "outputs" => files.outputs.push(move file),
+        _ => (),
+    }
+}
+
+// Normally one listing covers all rules. If unrelated resources exceed the
+// host's listing limit, retry per folder rather than dropping the whole pack.
+priv fn list_rules(mut files: PackFiles, folder: str, suffix: str) -> bool needs { marrow.Data } {
+    let buf = [0u8; 1024]
+    let size = marrow.Data.list_data_resources(marrow.DATA_DOMAIN_SERVER, folder, suffix, mut buf)
+    if size == marrow.DATA_RES_ERR_CHANGED { return false }
+    if size == marrow.DATA_RES_ERR_OVERSIZED && folder == MA_NS && suffix == ".json" {
+        return list_rules(mut files, MA_NS, "essence_vessel_colors.json")
+            && list_rules(mut files, "mysticalagriculture/crops", suffix)
+            && list_rules(mut files, "mysticalagriculture/plants", suffix)
+            && list_rules(mut files, "mysticalagriculture/outputs", suffix)
+    }
+    if size <= 0i64 { return true }
+    if size > marrow.DATA_RESOURCE_MAX_LISTING_BYTES.to_i64() { return false }
+    let n = size.to_u64()
+    if n <= buf.len() { return index_listing(mut files, buf[0u64..n]) }
+    let large = Vec.filled<u8>(n, 0u8)
+    if marrow.Data.list_data_resources(marrow.DATA_DOMAIN_SERVER, folder, suffix, mut large.view_of_mut()) != size { return false }
+    index_listing(mut files, large.view_of())
+}
+
+priv fn index_listing(mut files: PackFiles, bytes: [u8]) -> bool {
+    let .Ok { value } = try std.text.from_utf8_slice(bytes) else { return false }
+    for row in value.lines() { index_resource(mut files, row) }
+    true
+}
+
+priv fn discover_rules(suffix: str) -> Option<PackFiles> needs { marrow.Data } {
+    let files = PackFiles {
+        crops: Vec.new<PackEntry>(), plants: Vec.new<PackEntry>(),
+        outputs: Vec.new<PackEntry>(), colors: Vec.new<PackEntry>(),
+    }
+    if !list_rules(mut files, MA_NS, suffix) { return .None }
+    .Some(move files)
+}
+
+// Reuse one transfer buffer across a batch. Only the returned prefix belongs
+// to this entry; shorter overrides must never see a previous file's suffix.
+priv fn read_rule(file: PackEntry, mut buf: Vec<u8>) -> Option<u64> needs { marrow.Data } {
+    if buf.is_empty() { buf = Vec.filled<u8>(1024u64, 0u8) }
+    let size = marrow.Data.read_data_resource(marrow.DATA_DOMAIN_SERVER, file.id, file.layer_index, mut buf.view_of_mut())
+    if size == marrow.DATA_RES_ERR_CHANGED { return .None }
+    if size <= 0i64 || size > marrow.DATA_RESOURCE_MAX_BYTES.to_i64() { return .Some(0u64) }
+    let n = size.to_u64()
+    if n > buf.len() {
+        buf = Vec.filled<u8>(n, 0u8)
+        if marrow.Data.read_data_resource(marrow.DATA_DOMAIN_SERVER, file.id, file.layer_index, mut buf.view_of_mut()) != size { return .None }
+    }
+    .Some(n)
 }
 
 priv fn valid_key_part(part: str, path: bool) -> bool {

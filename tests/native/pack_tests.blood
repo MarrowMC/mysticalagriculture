@@ -87,20 +87,22 @@ test "highest resource layer wins before sorted file precedence and missing prov
     marrow.sim_push_data_resource(sim, domain, OUTPUT_FILE, fallback)
     marrow.sim_push_data_resource(sim, domain, OUTPUT_FILE, PREFER_TIN)
     provide { marrow.SimHost(sim) } {
-        let rows = conversion_table()
+        let rows = conversion_table(loaded_mods())
         let report = PackReport { warnings: Vec.new<str>(), total: 0u64 }
-        let .Some(rules) = load_output_rules(rows.view_of(), mut report) else { assert false; return }
+        let .Some(files) = discover_rules(".json") else { assert false; return }
+        let .Some(rules) = load_output_rules(files.outputs.view_of(), rows.view_of(), mut report) else { assert false; return }
         assert rules.lookup(tag) == .Some(alloys)
         assert report.total == 1u64 && report.warnings[0u64].starts_with("zinc:")
         marrow.sim_set_resolved_tags_available(sim, false)
-        assert load_output_rules(rows.view_of(), mut report).is_none()
+        assert load_output_rules(files.outputs.view_of(), rows.view_of(), mut report).is_none()
         marrow.sim_set_resolved_tags_available(sim, true)
         marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/tin", [foundry])
-        let .Some(missing) = load_output_rules(rows.view_of(), mut report) else { assert false; return }
+        let .Some(missing) = load_output_rules(files.outputs.view_of(), rows.view_of(), mut report) else { assert false; return }
         assert missing.lookup(tag).is_none()
         assert report.total == 3u64
         marrow.sim_push_data_resource(sim, domain, OUTPUT_FILE, "{}")
-        let .Some(after) = load_output_rules(rows.view_of(), mut report) else { assert false; return }
+        let .Some(current) = discover_rules(".json") else { assert false; return }
+        let .Some(after) = load_output_rules(current.outputs.view_of(), rows.view_of(), mut report) else { assert false; return }
         assert after.lookup(tag) == .Some(foundry)
         assert report.total == 4u64
     }
@@ -114,7 +116,8 @@ test "pack diagnostics identify recipes shadowed by built-ins without changing t
     provide { marrow.SimHost(sim) } {
         let cat = MaCatalog.new()
         let report = PackReport { warnings: Vec.new<str>(), total: 0u64 }
-        let .Some(extra) = load_farming_pack(mut report) else { assert false; return }
+        let .Some(current) = discover_rules(".json") else { assert false; return }
+        let .Some(extra) = load_farming_pack(current, mut report) else { assert false; return }
         let book = build_recipe_book(cat.crops.view_of())
         replace_addon_crops(mut cat, mut book, mut extra.crops)
         report_seed_conflicts(cat, mut report)

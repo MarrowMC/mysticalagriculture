@@ -23,7 +23,7 @@ priv fn wgt_blocks_register(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>
     marrow.sim_register_def(sim, content.TBL_BLOCK.to_u8(), ma_hash("soulium_ore"), WGT_DEF_SOULIUM)
 }
 
-// Captured from Minecraft 26.1.2 WorldgenRandom(XoroshiroRandomSource)
+// Captured from Minecraft WorldgenRandom(XoroshiroRandomSource)
 // at chunk (-1, 2), step RAW_GENERATION, feature 0. Keep draw order explicit.
 test "Nether decoration reproduces Java's seed and ordered placement draws" {
     let seed = wg_decoration_seed(0x6D6172726F77u64, -16i32, 32i32)

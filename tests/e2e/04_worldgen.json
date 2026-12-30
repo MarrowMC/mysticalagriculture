@@ -2,7 +2,7 @@
   "version": 1,
   "id": "ma_04_worldgen",
   "title": "Native world generation features",
-  "description": "Check natural Overworld and Nether terrain, including two contrasting cells from the 26.1.2 reference seed, and controlled feature placement.",
+  "description": "Check natural Overworld and Nether terrain, including two contrasting cells from the reference seed, and controlled feature placement.",
   "mods": [
     "mysticalagriculture"
   ],

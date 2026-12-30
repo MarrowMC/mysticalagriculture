@@ -40,8 +40,8 @@ priv fn read_output_rules(raw: [u8]) -> Option<Vec<OutputRule>> {
     .Some(move rules)
 }
 
-priv fn load_output_rules(conversions: [EssenceConversion], mut report: PackReport) -> Option<Map<u64, u64>> needs { marrow.Data } {
-    let .Some(files) = pack_entries("mysticalagriculture/outputs", ".json") else { return .None }
+priv fn load_output_rules(files: [PackEntry], conversions: [EssenceConversion], mut report: PackReport) -> Option<Map<u64, u64>> needs { marrow.Data } {
+    let raw = Vec.new<u8>()
     let outputs = Map.new<u64, u64>()
     if files.is_empty() { return .Some(move outputs) }
     let supported = Set.new<u64>()
@@ -56,8 +56,8 @@ priv fn load_output_rules(conversions: [EssenceConversion], mut report: PackRepo
     while i < files.len() {
         let file: view PackEntry = files[i]
         i += 1u64
-        let .Some(raw) = server_resource(file.id, file.layer_index) else { return .None }
-        let .Some(rules) = read_output_rules(raw.view_of()) else {
+        let .Some(n) = read_rule(file, mut raw) else { return .None }
+        let .Some(rules) = read_output_rules(raw.view_of()[0u64..n]) else {
             pack_warning(mut report, file.id, "invalid output file; use version 1 and a prefer object of unique tag IDs to item IDs")
             continue
         }

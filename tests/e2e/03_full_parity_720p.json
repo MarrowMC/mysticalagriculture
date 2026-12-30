@@ -2,7 +2,7 @@
   "version": 1,
   "id": "ma_03_full_parity_720p",
   "title": "Mystical Agriculture Full Parity E2E (1280x720, guiScale 2)",
-  "description": "Verifies all 17 newly unblocked parity rows on standalone Minecraft 26.4.1: tinted Infused Farmlands, glass skipRendering, witherproof explosion immunity, altar ghost previews, Soulium Spawner spinning 3D mob, Furnace match_cooking + item_fuel_info, Harvester vanilla wheat roll_block_loot, Mystical Fertilizer sapling tree + Growth Accelerator random_tick_block, BLOCK_TRANSFORMER axe/shovel/hoe, shears & fishing rod, bow & crossbow 2.1x draw scaling, spear 26.4.1 components, UNBREAKABLE tools & config-gated armor, Enchanter live enchantment_check + preserving existing enchantments, all 8 resistance augments + Flight, EV_FLAG_ITEM_BROKEN augment refund, Master Infusion Crystal craft_remainder, and Creative tab filled Soul Jars.",
+  "description": "Verifies standalone gameplay: tinted Infused Farmlands, glass skipRendering, witherproof explosion immunity, altar ghost previews, Soulium Spawner spinning 3D mob, Furnace match_cooking + item_fuel_info, Harvester vanilla wheat roll_block_loot, Mystical Fertilizer sapling tree + Growth Accelerator random_tick_block, BLOCK_TRANSFORMER axe/shovel/hoe, shears & fishing rod, bow & crossbow 2.1x draw scaling, spear components, UNBREAKABLE tools & config-gated armor, Enchanter live enchantment_check + preserving existing enchantments, all 8 resistance augments + Flight, EV_FLAG_ITEM_BROKEN augment refund, Master Infusion Crystal craft_remainder, and Creative tab filled Soul Jars.",
   "mods": [
     "mysticalagriculture"
   ],
