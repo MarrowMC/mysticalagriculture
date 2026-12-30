@@ -32,7 +32,7 @@ priv fn companion_package(mod: str) -> str {
 priv fn registration(mod: str) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError, std.Malformed } {
     let source = "namespace $mod\n\n"
     for file in ["content_types", "crop_registration"] {
-        let shared = std.sys.Fs.read_text("../src/catalog/$file.blood")?
+        let shared = std.sys.Fs.read_text("../src/catalog/$file.blood")?.replace("\r\n", "\n")
         source.push(std.text.strip_prefix(shared, "namespace $MA\n\n") ?? fail Invalid { message: "unexpected namespace in $file" })
         source.push("\n")
     }

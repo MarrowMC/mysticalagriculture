@@ -2,6 +2,8 @@
 
 Grow resources from seeds, automate harvests, and turn essence into equipment and upgrades. This is an unofficial Blood port of [BlakeBr0’s Mystical Agriculture](https://github.com/BlakeBr0/MysticalAgriculture) for [Marrow](https://github.com/MarrowMC/marrow). It is not made or endorsed by the upstream authors.
 
+![Mystical Agriculture on standalone Marrow](docs/cover.webp)
+
 ## Playing with other mods
 
 - **Two mods supply the same ingot?** Both can supply the same seed recipe through a common item tag. [Choose the essence output](docs/CROP_ADDONS.md#choose-a-tagged-output) without replacing that tag.

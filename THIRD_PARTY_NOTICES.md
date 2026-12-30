@@ -5,6 +5,7 @@ This repository is an **unofficial Marrow port** of **Mystical Agriculture**, wr
 ## Upstream: Mystical Agriculture
 
 - **Repository:** https://github.com/BlakeBr0/MysticalAgriculture
+- **Branch / Version:** `26.1` (`26.1.2-9.0.12`, no upstream git tags)
 - **Pinned Commit SHA:** `c1597f2b879291f5e69b5096c972061476af95ff`
 - **License:** MIT License (`Copyright (c) 2018 BlakeBr0`), preserved verbatim in `LICENSE-UPSTREAM`
 - **License Blob SHA:** `f2fd485628f196a4acf706e3167f91b08de34d5f`
@@ -25,4 +26,4 @@ The standalone sickle block tag adapts the block list from [Cucumber](https://gi
 
 ## Menu glyphs
 
-`assets/mysticalagriculture/textures/gui/sprites/menu_glyphs.png` contains 340 rasterized characters from [GNU Unifont](https://unifoundry.com/unifont/), distributed under the [SIL Open Font License 1.1](LICENSE-MENU-GLYPHS). It supplements Marrow’s menu font, not Minecraft’s item tooltips. [Menu text](src/client/menu_text.blood) lists the characters in sheet order (32 cells per row, 16×16 pixels per cell).
+`assets/mysticalagriculture/textures/gui/sprites/menu_glyphs.png` contains 340 rasterized characters from [GNU Unifont 15.1.01](https://unifoundry.com/unifont/), distributed under the [SIL Open Font License 1.1](LICENSE-MENU-GLYPHS). It supplements Marrow’s menu font, not Minecraft’s item tooltips. [Menu text](src/client/menu_text.blood) lists the characters in sheet order (32 cells per row, 16×16 pixels per cell).

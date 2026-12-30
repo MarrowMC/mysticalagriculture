@@ -33,10 +33,12 @@ priv fn source_root() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
 
 /// Reads every `.blood` file under `root`.
 priv fn read_tree(root: str) -> Vec<Source> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let base = root.replace("\\", "/")
     let sources = []
     for entry in std.fs_ops.walk_dir(root)? {
         if entry.is_dir || !entry.path.ends_with(".blood") { continue }
-        sources.push(Source { path: std.path.relative(root, entry.path), text: std.sys.Fs.read_text(entry.path)? })
+        let rel = std.path.relative(base, entry.path.replace("\\", "/")).replace("\\", "/")
+        sources.push(Source { path: rel, text: std.sys.Fs.read_text(entry.path)? })
     }
     sources
 }
