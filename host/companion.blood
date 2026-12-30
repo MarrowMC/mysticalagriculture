@@ -1,0 +1,146 @@
+namespace packtools
+
+// Only metadata shared with the parent belongs in a companion's manifest.
+priv fn manifest_field(source: str, key: str) -> str fails { Invalid } {
+    for line in source.lines() {
+        let field = line.trim()
+        if field.starts_with("$key:") { return field }
+    }
+    fail Invalid { message: "missing $key in ../marrow.blood" }
+}
+
+priv fn companion_manifest(mod: str) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError, std.Malformed } {
+    let parent = std.sys.Fs.read_text("../marrow.blood")?
+    let version = manifest_field(parent, "version")?
+    let sdk = manifest_field(parent, "sdk")?
+    let mc = manifest_field(parent, "mc")?
+    std.text.join([
+        "Mod {", "    id: \"$mod\"", "    name: \"$mod resource crops\"", "    $version",
+        "    side: .Both", "    $sdk", "    $mc", "    namespaces: [\"$mod\"]",
+        "    caps: []", "    hooks: []", "    deps: [\"$MA\"]", "}", "",
+    ], "\n")
+}
+
+priv fn companion_package(mod: str) -> str {
+    std.text.join([
+        "Package {", "    name: \"$mod\"", "    caps: []",
+        "    unloaded: [\"marrow.blood\", \"mods/$mod/marrow.blood\"]",
+        "    deps: [Dep { name: \"content\", caps: [] }]", "}", "",
+    ], "\n")
+}
+
+priv fn registration(mod: str) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError, std.Malformed } {
+    let source = "namespace $mod\n\n"
+    for file in ["content_types", "crop_registration"] {
+        let shared = std.sys.Fs.read_text("../src/catalog/$file.blood")?
+        source.push(std.text.strip_prefix(shared, "namespace $MA\n\n") ?? fail Invalid { message: "unexpected namespace in $file" })
+        source.push("\n")
+    }
+    source.push("pub fn register_content(mut b: content.ContentPackBuilder) {\n    register_crop_age(mut b, \"$mod\")\n")
+    source
+}
+
+// Names are validated ASCII. Digits break words as well as underscores.
+priv fn display_name(name: str) -> str {
+    let result = ""
+    let initial = true
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == '_' { result.push(" ") }
+        else if initial { result.push(std.text.ascii_upper_str(name[i..i+1].clone())) }
+        else { result.push(name[i..i+1]) }
+        initial = c < 'a' || c > 'z'
+    }
+    result
+}
+
+// The output directory is new. Write each file once without a per-file fsync.
+priv fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, text)?
+}
+
+priv fn json_file(path: str, json: str) needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let pretty = std.json.format_pretty(json)?
+    pretty.push("\n")
+    write("$path.json", pretty)?
+}
+
+priv struct Roots { assets: str, data: str }
+
+priv fn crop_assets(roots: Roots, name: str, key: str, rule: Seed) needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    for suffix in ["seeds", "essence"] {
+        json_file("${roots.assets}/items/${name}_$suffix", "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"$MA:item/${rule.model}_$suffix\"}}")?
+    }
+    let variants = "{\"variants\":{"
+    for age in 0..7 {
+        variants.push("\"age=$age\":{\"model\":\"$MA:block/mystical_resource_crop_$age\"},")
+    }
+    variants.push("\"age=7\":{\"model\":\"$MA:block/${rule.model}_crop\"}}}")
+    json_file("${roots.assets}/blockstates/${name}_crop", variants)?
+    let recipe = r#"{"type":"minecraft:crafting_shaped","pattern":["EEE","E E","EEE"],"key":{"E":"@key_essence"},"result":@result}"#
+    json_file("${roots.data}/recipe/$name", recipe.replace("@key", key).replace("@result", std.json.encode(rule.conversion)))?
+    let loot = r#"{"type":"minecraft:block","pools":[
+        {"rolls":1,"entries":[{"type":"minecraft:item","name":"@key_seeds"}]},
+        {"rolls":1,"condition":{"type":"minecraft:match_block","blocks":"@key_crop","state":{"age":"7"}},
+         "entries":[{"type":"minecraft:item","name":"@key_essence"}]}
+    ]}"#
+    json_file("${roots.data}/loot_table/blocks/${name}_crop", loot.replace("@key", key))?
+}
+
+priv fn generate(pack: Plan, out: str) needs { std.sys.Fs } fails { Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let mod = pack.mod.clone()
+    let manifest = if pack.rebuild { companion_manifest(mod)? } else { "" }
+    let source = if pack.rebuild { registration(mod)? } else { "" }
+    let parent = std.path.parent(out) ?? ""
+    if parent != "" { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.Fs.create_dir_mode(out, 0o777)?
+    let data = "$out/data/$mod"
+    let rules = "$data/$MA"
+    if pack.plants.len() > 0 { std.sys.Fs.make_dir_all("$rules/plants")? }
+    for (name, plant) in pack.plants.entries() {
+        json_file("$rules/plants/$name", std.json.encode(plant))?
+    }
+    if pack.prefer.len() > 0 {
+        std.sys.Fs.make_dir_all("$rules/outputs")?
+        json_file("$rules/outputs/preferences", "{\"version\":1,\"prefer\":${std.json.encode(pack.prefer)}}")?
+    }
+    if pack.seeds.len() == 0 { return }
+    std.sys.Fs.make_dir_all("$rules/crops")?
+    let assets = "$out/assets/$mod"
+    let tags = "$out/data/$MA/tags"
+    if pack.rebuild {
+        for dir in ["$assets/items", "$assets/lang", "$assets/blockstates", "$data/recipe", "$data/loot_table/blocks", "$tags/item", "$tags/block"] {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+        write("$out/marrow.blood", manifest)?
+        write("$out/package.blood", companion_package(mod))?
+    }
+    let roots = Roots { assets: assets.clone(), data }
+    let labels = Map.new<str, str>()
+    let keys = Vec.new<str>()
+    for (seed, rule) in pack.seeds.entries() {
+        let name = seed[mod.len()+1..seed.len()-"_seeds".len()].clone()
+        let base = Seed { tier: rule.tier, ingredient: rule.ingredient.clone() }
+        json_file("$rules/crops/$name", std.json.encode(base))?
+        if !pack.rebuild { continue }
+        let key = "$mod:$name"
+        crop_assets(roots, name, key, rule)?
+        keys.push(key)
+        source.push("    register_resource_crop(mut b, \"$mod\", \"$name\")\n")
+        let display = display_name(name)
+        labels.insert("block.$mod.${name}_crop", "$display Crop")
+        labels.insert("item.$mod.${name}_seeds", "$display Seeds")
+        labels.insert("item.$mod.${name}_essence", "$display Essence")
+    }
+    if !pack.rebuild { return }
+    source.push("}\n")
+    write("$out/crops.blood", source)?
+    json_file("$assets/lang/en_us", std.json.encode(labels))?
+    for (path, suffix) in [("block/crops", "crop"), ("item/seeds", "seeds"), ("item/essences", "essence")] {
+        let values = Vec.new<str>()
+        for key in keys { values.push("${key}_$suffix") }
+        json_file("$tags/$path", "{\"replace\":false,\"values\":${std.json.encode(values)}}")?
+    }
+}

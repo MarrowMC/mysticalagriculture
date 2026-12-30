@@ -1,0 +1,152 @@
+namespace packtools
+
+priv layer TestHost = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture }
+
+test "garden generates both crops, assets and registration without overwriting" {
+    provide { TestHost } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let out = tmp.join("garden")?
+        let args: Vec<str> = ["../examples/garden.json", out.clone()]
+        assert cli(args) == 0
+        let manifest = std.sys.Fs.read_text("$out/marrow.blood")?
+        let parent = std.sys.Fs.read_text("../marrow.blood")?
+        for key in ["version", "sdk", "mc"] {
+            assert manifest_field(manifest, key)? == manifest_field(parent, key)?
+        }
+        assert manifest.contains("\"mysticalagriculture\"")
+        let code = std.sys.Fs.read_text("$out/crops.blood")?
+        let data = "$out/data/garden"
+        let crops: Vec<(str, u64, str, str, u64)> = [
+            ("honey", 2, "minecraft:honeycomb", "minecraft:honeycomb", 4),
+            ("quartz_glass", 3, "#minecraft:sand", "minecraft:glass", 8),
+        ]
+        for (name, tier, ingredient, result, count) in crops {
+            assert code.contains("register_resource_crop(mut b, \"garden\", \"$name\")")
+            let rule = std.sys.Fs.read_text("$data/$MA/crops/$name.json")?
+            let crop = std.json.decode<Crop>(rule)?
+            assert crop.ingredient == ingredient && crop.tier == tier
+            let recipe_text = std.sys.Fs.read_text("$data/recipe/$name.json")?
+            let recipe = std.json.Cursor.new(recipe_text)
+            assert recipe.field("key")?.field("E")?.as_str()? == "garden:${name}_essence"
+            assert recipe.field("result")?.field("id")?.as_str()? == result
+            assert recipe.field("result")?.field("count")?.as_u64()? == count
+            let loot = std.sys.Fs.read_text("$data/loot_table/blocks/${name}_crop.json")?
+            let pools = std.json.Cursor.new(loot).field("pools")?
+            for index in 0..2 {
+                let suffix = if index == 0 { "seeds" } else { "essence" }
+                assert pools.index(index)?.field("entries")?.index(0)?.field("name")?.as_str()? == "garden:${name}_$suffix"
+            }
+            let condition = pools.index(1)?.field("condition")?
+            assert condition.field("blocks")?.as_str()? == "garden:${name}_crop"
+            assert condition.field("state")?.field("age")?.as_str()? == "7"
+            let states = std.sys.Fs.read_text("$out/assets/garden/blockstates/${name}_crop.json")?
+            let variants = std.json.Cursor.new(states).field("variants")?
+            for age in 0..8 { assert variants.get_field("age=$age")?.is_some() }
+        }
+        assert cli(args) != 0
+    }
+}
+
+test "stdin preview and generation share defaults, preferences and first-wins warning" {
+    provide { TestHost } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let out = tmp.join("garden")?
+        let text = r#"{"mod":"garden","crops":{
+            "wax":{"tier":2,"ingredient":"minecraft:honeycomb"},
+            "honey":{"tier":2,"ingredient":"minecraft:honeycomb","yield":4}},
+            "prefer":{"c:ingots/tin":"alloys:tin_ingot"}}"#
+        std.sys.Stdio.Capture.feed_text(text)
+        assert cli(["-", "--preview"]) == 0
+        assert !std.sys.Fs.exists(out)?
+        let preview = std.json.decode<Plan>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert preview.rebuild && preview.warnings.len() == 1
+        assert preview.warnings[0].starts_with("garden:wax_seeds") && preview.warnings[0].contains("garden:honey_seeds")
+        std.sys.Stdio.Capture.feed_text(text)
+        assert cli(["-", out.clone()]) == 0
+        assert std.sys.Stdio.Capture.stderr_text()?.contains(preview.warnings[0])
+        for name in ["honey", "wax"] {
+            let seed = preview.seeds.get("garden:${name}_seeds")?
+            assert seed.model == "diamond"
+            let recipe = std.sys.Fs.read_text("$out/data/garden/recipe/$name.json")?
+            let result = std.json.Cursor.new(recipe).field("result")?
+            assert result.field("id")?.as_str()? == "minecraft:honeycomb"
+            assert result.field("count")?.as_u64()? == (if name == "wax" { 1 } else { 4 })
+            let conversion = seed.conversion ?? Conversion { id: "", count: 0 }
+            assert conversion.id == result.field("id")?.as_str()? && conversion.count == result.field("count")?.as_u64()?
+        }
+        let prefs = std.sys.Fs.read_text("$out/data/garden/$MA/outputs/preferences.json")?
+        assert std.json.Cursor.new(prefs).field("version")?.as_u64()? == 1
+        assert std.json.Cursor.new(prefs).field("prefer")?.field("c:ingots/tin")?.as_str()? == "alloys:tin_ingot"
+    }
+}
+
+test "data only writes existing plant and crop rules without companion assets" {
+    provide { TestHost } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let out = tmp.join("orchard")?
+        let text = r##"{"mod":"orchard","plants":{"shrub":{"seed":"orchard:kernel","property":"stage","max_age":3}},
+                    "crops":{"ruby":{"tier":4,"ingredient":"#c:gems/ruby"}}}"##
+        std.sys.Stdio.Capture.feed_text(text)
+        assert cli(["--data-only", "-", out.clone()]) == 0
+        let rules = "$out/data/orchard/$MA"
+        assert std.sys.Fs.list(out)?.len() == 1
+        assert std.sys.Fs.list("$out/data/orchard")?.len() == 1
+        assert std.sys.Fs.list(rules)?.len() == 2
+        let plant = std.json.decode<Plant>(std.sys.Fs.read_text("$rules/plants/shrub.json")?)?
+        assert plant.seed == "orchard:kernel" && plant.property == "stage" && plant.max_age == 3
+        let rule = std.json.decode<Crop>(std.sys.Fs.read_text("$rules/crops/ruby.json")?)?
+        assert rule.tier == 4 && rule.ingredient == "#c:gems/ruby"
+        assert cli(["../examples/kitchen.json", "--data-only", "--preview"]) == 0
+        assert !std.json.decode<Plan>(std.sys.Stdio.Capture.stdout_text()?)?.rebuild
+    }
+}
+
+test "duplicate or unsafe rules never write" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        for text in [
+            r#"{"mod":"test","mod":"other","prefer":{"c:x":"mod:x"}}"#,
+            r#"{"mod":"test","prefer":{"c:x":"mod:x","c:x":"mod:y"}}"#,
+            r#"{"mod":"test","prefer":{"c:x":"mod:x","c:\u0078":"mod:y"}}"#,
+            r##"{"mod":"test","prefer":{"#c:x":"mod:x"}}"##,
+            r#"{"mod":"test","prefer":{"c:x":"minecraft:air"}}"#,
+            r#"{"mod":"test","plants":{"../shrub":{"seed":"a:s","property":"stage","max_age":3}}}"#,
+            r#"{"mod":"test","plants":{"shrub":{"seed":"a:s","property":"stage","max_age":true}}}"#,
+            r#"{"mod":"test","crops":{"a":{"tier":1,"tier":2,"ingredient":"a:s"}}}"#,
+            r#"{"mod":"test","crops":{"a":{"tier":1,"ingredient":"a:s"},"a":{"tier":2,"ingredient":"a:t"}}}"#,
+            r#"{"mod":"test","crops":{"a":{"tier":1,"ingredient":"a:s","yield":1}}}"#,
+            r#"{"mod":"test","crops":{"a":{"tier":1,"ingredient":"a:s"}},"plants":{"a_crop":{"seed":"a:s","property":"stage","max_age":3}}}"#,
+            r#"{"mod":"minecraft","prefer":{"c:x":"mod:x"}}"#,
+        ] {
+            std.sys.Stdio.Capture.feed_text(text)
+            assert cli(["--data-only", "-", "out"]) != 0
+            assert !std.sys.Fs.exists("out")?
+        }
+    }
+}
+
+test "invalid companions leave no output" {
+    provide { TestHost } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let out = tmp.join("garden")?
+        for crop in [
+            r#""honey":{"tier":true,"ingredient":"a:b"}"#,
+            r#""honey":{"tier":0,"ingredient":"a:b"}"#,
+            r#""honey":{"tier":6,"ingredient":"a:b"}"#,
+            r#""honey":{"tier":2,"ingredient":"a:b","yield":65}"#,
+            r##""honey":{"tier":2,"ingredient":"#c:gems/ruby"}"##,
+            r#""honey":{"tier":2,"ingredient":"../bad"}"#,
+            r#""honey":{"tier":2,"ingredient":"a:b","result":"minecraft:air"}"#,
+            r#""honey":{"tier":2,"ingredient":"a:b","teir":1}"#,
+            r#""honey":{"tier":2,"ingredient":"a:b","model":"nonexistent"}"#,
+            r#""../outside":{"tier":2,"ingredient":"a:b"}"#,
+        ] {
+            std.sys.Stdio.Capture.feed_text("{\"mod\":\"garden\",\"crops\":{$crop}}")
+            assert cli(["-", out.clone()]) != 0
+            assert !std.sys.Fs.exists(out)?
+        }
+    }
+}

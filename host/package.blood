@@ -1,0 +1,5 @@
+Package {
+    name: "packtools"
+    entry: "packtools.main"
+    caps: [.Fs, .Env, .Stdio]
+}

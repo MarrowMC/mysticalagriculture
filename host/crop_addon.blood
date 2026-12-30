@@ -1,0 +1,196 @@
+namespace packtools
+
+priv const MA: str = "mysticalagriculture"
+priv const USAGE: str = "usage: packtools [--data-only] SPEC|- (--preview | NEW_DIRECTORY)"
+priv struct Invalid { message: str }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct Spec {
+    mod: str,
+    @std.Json(omit_empty) crops: Map<str, Crop>,
+    @std.Json(omit_empty) plants: Map<str, Plant>,
+    @std.Json(omit_empty) prefer: Map<str, str>,
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct Plant { seed: str, property: str, max_age: u64 }
+
+// Raw optional fields distinguish omission from explicit null or an explicit default.
+// Data-only rules must omit all three, even if their values match the defaults.
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct Crop {
+    ingredient: str,
+    tier: u64,
+    @std.Json(raw) result: str = "",
+    @std.Json(raw, rename: "yield") amount: str = "",
+    @std.Json(raw) model: str = "",
+}
+
+@derive(std.Json)
+priv struct Conversion { id: str, count: u64 }
+
+@derive(std.Json)
+priv struct Seed {
+    ingredient: str,
+    tier: u64,
+    @std.Json(omit_empty) conversion: Option<Conversion> = .None,
+    @std.Json(omit_empty) model: str = "",
+}
+
+@derive(std.Json)
+priv struct Plan {
+    mod: str,
+    rebuild: bool,
+    seeds: Map<str, Seed>,
+    plants: Map<str, Plant>,
+    prefer: Map<str, str>,
+    warnings: Vec<str>,
+}
+
+priv fn identifier(name: str) fails { Invalid } {
+    if name.is_empty() || name.len() > 48 || name.byte(0) < 'a' || name.byte(0) > 'z' {
+        fail Invalid { message: "invalid name: $name" }
+    }
+    for c in name.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+            fail Invalid { message: "invalid name: $name" }
+        }
+    }
+}
+
+priv fn item(id: str) fails { Invalid } {
+    let parts = id.split(":")
+    if parts.len() != 2 || parts[0].is_empty() || parts[0].len() > 128 || parts[1].len() > 128 || parts[0].contains("/") || id == "minecraft:air" {
+        fail Invalid { message: "expected namespace:item, got $id" }
+    }
+    for c in id.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-' || c == '/' || c == ':') {
+            fail Invalid { message: "invalid resource: $id" }
+        }
+    }
+    for segment in parts[1].split("/") {
+        if segment == "" || segment == "." || segment == ".." { fail Invalid { message: "invalid resource: $id" } }
+    }
+}
+
+priv fn seed_rule(name: str, crop: Crop, data_only: bool) -> Seed fails { Invalid, std.json.Bad } {
+    if crop.tier < 1 || crop.tier > 5 { fail Invalid { message: "$name: tier must be an integer from 1 to 5" } }
+    let tagged = crop.ingredient.starts_with("#")
+    if tagged { item(crop.ingredient[1..crop.ingredient.len()])? } else { item(crop.ingredient)? }
+    let seed = Seed { ingredient: crop.ingredient.clone(), tier: crop.tier }
+    if data_only {
+        if crop.result != "" || crop.amount != "" || crop.model != "" {
+            fail Invalid { message: "$name: only tier and ingredient allowed with --data-only" }
+        }
+        return seed
+    }
+    if tagged && crop.result == "" { fail Invalid { message: "$name: a tagged ingredient needs a concrete result item" } }
+    let id = if crop.result == "" { crop.ingredient.clone() } else { std.json.decode<str>(crop.result)? }
+    item(id)?
+    let count: u64 = if crop.amount == "" { 1 } else { std.json.decode<u64>(crop.amount)? }
+    if count < 1 || count > 64 { fail Invalid { message: "$name: yield must be an integer from 1 to 64" } }
+    seed.conversion = .Some(Conversion { id, count })
+    let model = if crop.model == "" { "diamond" } else { std.json.decode<str>(crop.model)? }
+    identifier(model)?
+    seed.model = model
+    seed
+}
+
+priv fn check_model(name: str, model: str) needs { std.sys.Fs } fails { Invalid } {
+    for path in ["block/${model}_crop", "item/${model}_seeds", "item/${model}_essence"] {
+        let stat = std.sys.Fs.stat("../assets/$MA/models/$path.json") ?? fail Invalid { message: "$name: no built-in model $path" }
+        if stat.kind != .File { fail Invalid { message: "$name: invalid model $path" } }
+    }
+}
+
+priv fn plan(text: str, data_only: bool) -> Plan needs { std.sys.Fs } fails { Invalid, std.json.Bad } {
+    let spec = std.json.decode<Spec>(text)?
+    // Derived structs reject duplicate fields, but Map silently replaces equal keys.
+    let root = std.json.Cursor.new(text)
+    loop {
+        let .Some(group) = root.next_field()? else { break }
+        if group.key_eq("mod") { continue }
+        let fields = group.value
+        let seen = Set.new<str>()
+        loop {
+            let .Some(field) = fields.next_field()? else { break }
+            let key = field.key_str()?
+            if !seen.insert(key.clone()) { fail Invalid { message: "duplicate field: $key" } }
+        }
+    }
+    identifier(spec.mod)?
+    let reserved: Vec<str> = [MA, "minecraft", "marrow", "content", "std"]
+    if reserved.contains(spec.mod) {
+        fail Invalid { message: "reserved namespace: ${spec.mod}" }
+    }
+    if spec.crops.len() + spec.plants.len() + spec.prefer.len() == 0 {
+        fail Invalid { message: "supply at least one rule in crops, plants or prefer" }
+    }
+    if !data_only && (spec.plants.len() > 0 || spec.crops.len() == 0) {
+        fail Invalid { message: "use --data-only for registered plants or preferences without new crops" }
+    }
+    for (tag, output) in spec.prefer.entries() { item(tag)?; item(output)? }
+    for (name, plant) in spec.plants.entries() {
+        identifier(name)?
+        item(plant.seed)?
+        identifier(plant.property)?
+        if plant.max_age < 1 || plant.max_age > 1000 { fail Invalid { message: "$name: max_age must be from 1 to 1000" } }
+    }
+    let names = spec.crops.keys()
+    names.sort()
+    let models = Set.new<str>()
+    let claims = Map.new<str, str>()
+    let seeds = Map.new<str, Seed>()
+    let warnings = Vec.new<str>()
+    for name in names {
+        identifier(name)?
+        if spec.plants.contains("${name}_crop") { fail Invalid { message: "${name}_crop: choose either a plant adapter or a resource crop" } }
+        let key = "${spec.mod}:${name}_seeds"
+        let .Some(crop) = spec.crops.get_view(name) else { fail Invalid { message: "missing crop $name" } }
+        let rule = seed_rule(name, crop, data_only)?
+        if !data_only && models.insert(rule.model.clone()) { check_model(name, rule.model)? }
+        let claim = "${rule.tier}:${rule.ingredient}"
+        if claims.lookup(claim) is .Some(first) {
+            warnings.push("$key shares a tier and ingredient with $first; the first recipe wins")
+        } else { claims.insert(claim, key.clone()) }
+        seeds.insert(key, rule)
+    }
+    Plan { mod: spec.mod, rebuild: !data_only, seeds, plants: spec.plants, prefer: spec.prefer, warnings }
+}
+
+priv fn run(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let preview = false
+    let data_only = false
+    let paths = Vec.new<str>()
+    let options = true
+    for arg in args {
+        if !options || !arg.starts_with("-") || arg == "-" { paths.push(arg.clone()) }
+        else if arg == "--" { options = false }
+        else if arg == "--preview" { preview = true }
+        else if arg == "--data-only" { data_only = true }
+        else if arg == "--help" || arg == "-h" { std.sys.Stdio.write_out("$USAGE\n")?; return }
+        else { fail Invalid { message: "unknown option: $arg\n$USAGE" } }
+    }
+    if paths.len() != (if preview { 1 } else { 2 }) { fail Invalid { message: USAGE } }
+    let text = if paths[0] == "-" { std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()? } else { std.sys.Fs.read_text(paths[0])? }
+    let pack = plan(text, data_only)?
+    if preview {
+        std.sys.Stdio.write_out("${std.json.format_pretty(std.json.encode(pack))?}\n")?
+    } else {
+        for warning in pack.warnings { std.sys.Stdio.eprintln("warning: $warning") }
+        generate(pack, paths[1])?
+    }
+}
+
+priv fn cli(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let message = try { run(args)?; return 0 } catch {
+        Invalid { message } => message,
+        std.sys.IoError { path, kind } => "$path: $kind",
+        std.Malformed { .. } => "invalid UTF-8",
+        bad => bad.format(),
+    }
+    std.sys.Stdio.eprintln("packtools: $message")
+    2
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } { cli(std.os.args()) }
