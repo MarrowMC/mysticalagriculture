@@ -105,6 +105,22 @@ Marrow crops already exposing `WorldRead.block_plant_info` use their normal crop
 
 Use this for single-block plants with an integer growth property, ripe at `max_age` (1–1000), replanted at `0`. The seed and block must be registered. The Harvester and scythe use host loot and reserve one seed when present. Replanting and fertilizers change only the chosen property, preserving e.g. facing. Watering cans and accelerators request a random tick; your mod still owns what that tick does. Opt in only plants safe to reset this way, not multiblock plants or blocks storing inventories. No callbacks, drops or growth schedule are installed for the provider. Do not give a block both rules; resource crops take precedence.
 
+## Mixed pack setup
+
+The [cabbage example](../examples/farmersdelight.json) adapts an existing Farmer’s Delight plant. Its growth property is `age`, ripe at 7. Without an explicit rule this block can follow the provider’s ordinary bonemeal roll instead of maturing instantly. The rule lets Mystical Fertilizer mature it in one use and the scythe harvest and replant it. Farmer’s Delight still supplies the loot.
+
+For an existing server, generate the data below and copy the resulting `data/` tree into an enabled datapack, then run `/reload`. No new IDs or companion build are needed.
+
+```sh
+(cd host && blood run -- --data-only ../examples/farmersdelight.json ../../farm-rules)
+```
+
+To reproduce the [six-mod scenario](../tests/addons/kitchen_sink.json), use separate source directories for this mod, [Right Click Harvest](https://github.com/MarrowMC/rightclickharvest), [Farmer’s Delight](https://github.com/MarrowMC/farmersdelight), [Mekanism](https://github.com/MarrowMC/mekanism), [Storage Drawers](https://github.com/MarrowMC/storagedrawers) and [JEI](https://github.com/MarrowMC/jei) under a clean mods directory.
+
+1. Follow Mekanism’s [asset staging instructions](https://github.com/MarrowMC/mekanism#stage-upstream-assets-and-data-before-fusing). Select the matching release tag explicitly if it is a prerelease. Extract both trees without overwriting the port’s files. The source checkout alone lacks required models and the common tin tag.
+2. Merge the generated `farm-rules/data/` into the test copy of `farmersdelight/data/`. Fuse the six source directories together. Do not commit provider files or generated output.
+3. Run `marrow mc-driver --scenario tests/addons/kitchen_sink.json` with that fusion and the usual driver options. The scenario checks iron-crop replanting without a duplicate seed, cabbage growth and harvest, drawer placement, reload and crafting four Mekanism tin ingots from eight tin essence. JEI is loaded alongside the other mods; this is not a JEI recipe-transfer test.
+
 ## Reload and verification
 
 These are **server** resources. `/reload` replaces behavior for existing IDs; it cannot create registry entries. Add or remove actual items and blocks only by rebuilding the pack and restarting. Removing a rule does not delete inventory items. Higher-priority files replace lower ones; malformed or missing registrations are skipped, not merged. Interrupted reads retry on a later server tick without publishing half a revision. An empty resolved material tag never matches a baked fallback.

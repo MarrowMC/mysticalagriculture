@@ -29,6 +29,6 @@ marrow fuse --compile . --sdk "$MARROW_SDK" --db .blood/fuse --mc "$MC" --releas
 (cd host && blood test)
 ```
 
-Keep generated companions and test captures outside the source tree. Run [game scenarios](tests/e2e/) individually with `marrow mc-driver --scenario`. The [addon scenario](tests/addons/garden.json) requires a separate fusion with Garden.
+Keep generated companions and test captures outside the source tree. Run [game scenarios](tests/e2e/) individually with `marrow mc-driver --scenario`. For cross-mod testing, use the [generated Garden companion](tests/addons/garden.json) or the [six-mod pack setup](docs/CROP_ADDONS.md#mixed-pack-setup).
 
 [Architecture and asset pipeline](ARCHITECTURE.md) · [Marrow integration notes](docs/MARROW_UPSTREAM.md) · [License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
