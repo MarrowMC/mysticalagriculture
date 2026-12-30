@@ -196,3 +196,34 @@ test "awakened_growth_cube_center_and_gate_match_essence_chestplate" {
     assert growth_cube_cell_enabled(50u32)
     assert growth_cube_cell_enabled(99u32)
 }
+
+test "awakened growth emits one happy particle per selected crop and respects tag removals" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 793u32, "minecraft:wheat[age=7]", false, 0u32, 0.0f32, [])
+    marrow.sim_register_block_state(sim, 794u32, "mysticalagriculture:diamond_crop[age=7]", false, 0u32, 0.0f32, [])
+    marrow.sim_add_named_tag(sim, marrow.TAG_KIND_BLOCK, "minecraft:crops", [mc_hash("wheat"), ma_hash("diamond_crop")])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_BLOCK, "minecraft:crops", [mc_hash("wheat")])
+    marrow.sim_set_data_revision(sim, 1u64)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        marrow.WorldWrite.fill_box(0i32, 3i32, 59i32, 3i32, 13i32, 69i32, 13i32, 794u32)
+        marrow.WorldWrite.set_block(0i32, 3i32, 59i32, 3i32, 793u32)
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let rng = prim.SplitMix64.new(1u64)
+        let check = rng
+        assert rng_u32(mut check, 100u32) >= 50u32
+        growth_cube_tick(sl[0u64].cat, sl[0u64].cfg, mut rng, 0i32, 8i32, 64i32, 8i32)
+    }
+    let particles = marrow.sim_spawned_particles(sim)
+    assert particles.len() == 1u64
+    assert particles[0u64].particle_hash == mc_hash("happy_villager")
+    assert particles[0u64].count == 1u32 && particles[0u64].speed == 0.1f32
+    let pos = particles[0u64].pos
+    assert pos.x >= 3.0 && pos.x < 4.0 && pos.y == 59.0 && pos.z >= 3.0 && pos.z < 4.0
+}

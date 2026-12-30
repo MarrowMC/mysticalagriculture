@@ -209,9 +209,35 @@ priv fn move_one_upgrade(mut node: MaNode, mut source: MaStack) -> ClickOutcome 
     completed_move()
 }
 
+// Menus list the three inventory rows before the hotbar, unlike player slot
+// IDs. Vanilla repeats quickMoveStack while the source still holds the item.
+priv fn insert_player_slots(mut inventory: [MaStack; 36], stack: MaStack, limit: u32, reverse: bool) -> MaStack {
+    let remaining = stack.count
+    let filling = false
+    loop {
+        let i = 0u64
+        while i < inventory.len() && remaining > 0u32 {
+            let slot = if reverse { inventory.len() - 1u64 - i } else { i }
+            let index = (slot + 9u64) % inventory.len()
+            let current = inventory[index]
+            let accepts = if filling { stack_is_empty(current) } else { stack_same(current, stack) }
+            if accepts && current.count < limit {
+                let take = std.num.min(remaining, limit - current.count)
+                inventory[index] = stack_new(stack.item_hash, current.count + take, stack.meta_id)
+                remaining -= take
+            }
+            i += 1u64
+        }
+        if filling || remaining == 0u32 { break }
+        filling = true
+    }
+    stack_new(stack.item_hash, remaining, stack.meta_id)
+}
+
 priv fn move_to_player(mut source: MaStack, mut inventory: [MaStack; 36], limit: u32, change: u8) -> ClickOutcome {
     if stack_is_empty(source) { return unchanged_click() }
-    let left = insert_stacks(mut inventory, source, limit)
+    // Only the tinkerable itself (slot zero) travels in reverse order.
+    let left = insert_player_slots(mut inventory, source, limit, change == 1u8)
     finish_transfer(mut source, left, change)
 }
 
@@ -244,17 +270,24 @@ priv fn move_to_container(cat: MaCatalog, mut node: MaNode, mut source: MaStack,
     let count = be_slot_count(node.kind)
     let left = source
     let change = 0u8
-    let i = 0u64
-    while i < count && !stack_is_empty(left) {
-        let slot = if i == 0u64 { first } else if i == first { 0u64 } else { i }
-        i += 1u64
-        if !node_can_insert_gui(cat, node, slot, source.item_hash, fuel) { continue }
-        let capacity = node_slot_limit(node.kind, slot, limit)
-        let remainder = insert_stacks(mut node.slots[slot..slot + 1u64], left, capacity)
-        if remainder.count == left.count { continue }
-        left = remainder
-        let updated = tinkering_change(node.kind, slot)
-        if updated != 0u8 { change = updated }
+    // Merge first so partially filled targets win over earlier empty inputs.
+    let filling = false
+    loop {
+        let i = 0u64
+        while i < count && !stack_is_empty(left) {
+            let slot = if i == 0u64 { first } else if i == first { 0u64 } else { i }
+            i += 1u64
+            if stack_is_empty(node.slots[slot]) != filling { continue }
+            if !node_can_insert_gui(cat, node, slot, source.item_hash, fuel) { continue }
+            let capacity = node_slot_limit(node.kind, slot, limit)
+            let remainder = insert_stacks(mut node.slots[slot..slot + 1u64], left, capacity)
+            if remainder.count == left.count { continue }
+            left = remainder
+            let updated = tinkering_change(node.kind, slot)
+            if updated != 0u8 { change = updated }
+        }
+        if filling || stack_is_empty(left) { break }
+        filling = true
     }
     finish_transfer(mut source, left, change)
 }
@@ -289,7 +322,14 @@ pub fn apply_node_click(
         let slot = vslot.to_u64()
         let limit = stack_limit_or_default(cat, n.slots[slot].item_hash, ctx.src_max)
         let change = tinkering_change(n.kind, slot)
-        if act == ACT_QUICK_MOVE { return move_to_player(mut n.slots[slot], mut pinv, limit, change) }
+        if act == ACT_QUICK_MOVE {
+            if n.kind == BE_HARVESTER && slot > 0u64 && ctx.src_is_fuel {
+                let output = n.slots[slot]
+                let left = insert_stacks(mut n.slots[0u64..1u64], output, limit)
+                return finish_transfer(mut n.slots[slot], left, 0u8)
+            }
+            return move_to_player(mut n.slots[slot], mut pinv, limit, change)
+        }
         if act == ACT_HOTBAR_SWAP { return swap_hotbar(cat, mut n, slot, mut pinv, arg, limit, ctx.src_is_fuel) }
         let accepts = !stack_is_empty(carried) && node_can_insert_gui(cat, n, slot, carried.item_hash, ctx.carried_is_fuel)
         let capacity = node_slot_limit(n.kind, slot, carried_limit)

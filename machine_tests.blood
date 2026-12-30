@@ -117,6 +117,21 @@ test "player inventory fallback keeps all 27 main slots eligible and aborts when
         }
         let a: ClickOutcome = apply_machine_quick_move(cat, rb, mut f, mut p, VSLOT_PLAYER_BASE, mt_ctx(false))
         assert a.changed && p[35u64].item_hash == mc_hash("apple") && stack_is_empty(p[0u64])
+        // The last hotbar and main slots are both eligible, in both directions.
+        let kinds = [BE_FURNACE, BE_REPROCESSOR, BE_SOUL_EXTRACTOR, BE_SPAWNER, BE_ORE_INFUSER, BE_HARVESTER]
+        let item = stack_new(mc_hash("apple"), 3u32, 7u32)
+        let k = 0u64
+        while k < kinds.len() {
+            let machine = MaNode.new(f.pos, kinds[k], 2u8)
+            let slots = [stack_new(mc_hash("stone"), 64u32, 0u32); 36]
+            slots[8u64] = item
+            slots[35u64] = stack_empty()
+            assert apply_machine_quick_move(cat, rb, mut machine, mut slots, VSLOT_PLAYER_BASE + 8i32, mt_ctx(false)).changed
+            assert slots[35u64] == item && stack_is_empty(slots[8u64])
+            assert apply_machine_quick_move(cat, rb, mut machine, mut slots, VSLOT_PLAYER_BASE + 35i32, mt_ctx(false)).changed
+            assert slots[8u64] == item && stack_is_empty(slots[35u64])
+            k += 1u64
+        }
         // Negative: with all 27 main slots occupied by other items, nothing moves and nothing is lost.
         let p2: [MaStack; 36] = [stack_empty(); 36]
         p2[0u64] = stack_new(mc_hash("apple"), 1u32, 0u32)
@@ -169,10 +184,14 @@ test "Soulium Spawner input slot is 512 and high-capacity slots scale for small-
     assert node_slot_limit(BE_SPAWNER, 0u64, 16u32) == 128u32
     assert node_slot_limit(BE_ENCHANTER, 0u64, 64u32) == 512u32
     assert node_slot_limit(BE_ENCHANTER, 1u64, 16u32) == 128u32
-    // Negative: no scaling at or below 64, and the enchanter output stays single-item.
+    // Negative: no scaling at or below 64. Upstream `EnchanterTileEntity.createInventoryHandler`
+    // declares limits only for slots 0/1, so the target slot (2) keeps the handler default: the
+    // item's own stack size (64 for books, 1 for single-stack gear).
     assert slot_limit_scaled(64u32, 1u32) == 64u32
     assert slot_limit_scaled(512u32, 64u32) == 512u32
-    assert node_slot_limit(BE_ENCHANTER, 2u64, 64u32) == 1u32
+    assert node_slot_limit(BE_ENCHANTER, 2u64, 64u32) == 64u32
+    assert node_slot_limit(BE_ENCHANTER, 2u64, 16u32) == 16u32
+    assert node_slot_limit(BE_ENCHANTER, 2u64, 1u32) == 1u32
     assert node_slot_limit(BE_FURNACE, 0u64, 64u32) == 64u32
 
     // A 600-item stack pushed in from UP fills the spawner input to exactly 512 and returns 88.
@@ -399,6 +418,23 @@ test "harvester scans after the boundary and a starved extractor keeps only vali
         sl[0u64].world.nodes[1u64].slots[2u64] = stack_empty()
         tick_machine(mut sl[0u64], 1u64, mut ProcessingTick.new())
         assert sl[0u64].world.nodes[1u64].progress == 0i32
+
+        // Awakened: one warm-up tick, then a free scan of an empty cell every tick.
+        let awakened = MaNode.new(pos_key(0i32, 8i32, 64i32, 8i32), BE_HARVESTER, 2u8)
+        awakened.upgrade = stack_new(ma_hash("awakened_supremium_upgrade"), 1u32, 0u32)
+        awakened.energy = 80000i32
+        sl[0u64].world.nodes.push(awakened)
+        tick_machine(mut sl[0u64], 2u64, mut ProcessingTick.new())
+        let warm = sl[0u64].world.nodes[2u64]
+        assert warm.scan_index == -1i32 && warm.progress == 1i32 && warm.active
+        let expected = 0i32
+        while expected < 3i32 {
+            tick_machine(mut sl[0u64], 2u64, mut ProcessingTick.new())
+            let step = sl[0u64].world.nodes[2u64]
+            assert step.scan_index == expected && step.progress == 1i32 && step.active
+            assert step.energy == 80000i32
+            expected += 1i32
+        }
     }
 }
 

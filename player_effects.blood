@@ -13,15 +13,13 @@ pub struct PlayerAbilityState {
     pub health_boost: i32
     /// Currently applied `strength_augment` amount (`0` = none).
     pub strength_boost: i32
-    /// Currently applied `speed_augment` amplifier (`0` = none).
-    pub speed_amp: u8
 }
 
 @budget(max_heap_allocs: 0)
 priv fn ability_state_new(pid: u32) -> PlayerAbilityState {
     PlayerAbilityState {
         player_id: pid, flight_granted: false, step_applied: false,
-        health_boost: 0i32, strength_boost: 0i32, speed_amp: 0u8,
+        health_boost: 0i32, strength_boost: 0i32,
     }
 }
 
@@ -42,13 +40,12 @@ priv fn apply_player_effect(pid: u32, name: str, duration: i32, amplifier: u8) n
 
 priv fn refresh_armor_effect(pid: u32, kind: u8, amplifier: u8) needs { marrow.WorldWrite } {
     match kind {
-        AUG_LUCK => apply_player_effect(pid, "luck", 40i32, amplifier),
+        AUG_LUCK => apply_player_effect(pid, "luck", 5i32, amplifier),
         AUG_NIGHT_VISION => apply_player_effect(pid, "night_vision", 240i32, 0u8),
-        AUG_WATER_BREATHING => apply_player_effect(pid, "water_breathing", 40i32, 0u8),
-        AUG_JUMP_BOOST => apply_player_effect(pid, "jump_boost", 40i32, amplifier),
-        AUG_FIRE_RES => apply_player_effect(pid, "fire_resistance", 40i32, 0u8),
-        AUG_HASTE => apply_player_effect(pid, "haste", 40i32, amplifier),
-        AUG_SLOW_FALLING => apply_player_effect(pid, "slow_falling", 10i32, 0u8),
+        AUG_WATER_BREATHING => apply_player_effect(pid, "water_breathing", 5i32, 0u8),
+        AUG_JUMP_BOOST => apply_player_effect(pid, "jump_boost", 5i32, amplifier),
+        AUG_FIRE_RES => apply_player_effect(pid, "fire_resistance", 5i32, 0u8),
+        AUG_HASTE => apply_player_effect(pid, "haste", 5i32, amplifier),
         // Resistance augments (removes active vanilla and modded debuffs)
         AUG_NAUSEA_RES => apply_player_effect(pid, "nausea", 0i32, 0u8),
         AUG_BLINDNESS_RES => apply_player_effect(pid, "blindness", 0i32, 0u8),
@@ -99,13 +96,17 @@ priv fn sync_armor_attributes(previous: PlayerAbilityState, desired: PlayerAbili
         }
     }
     if desired.health_boost != previous.health_boost {
+        // Remove only our grant, not the player's base health or unrelated effects.
+        if previous.health_boost > desired.health_boost && (vitals.flags & marrow.PLAYER_FLAG_DEAD) == 0u32 {
+            let unboosted = vitals.max_health - previous.health_boost.to_f32()
+            if unboosted > 0.0f32 && vitals.health > unboosted {
+                let _ = marrow.WorldWrite.player_set_health(pid, unboosted)
+            }
+        }
         if desired.health_boost > 0i32 {
             let _: bool = marrow.WorldWrite.entity_attr_modifier_set(eid, mc_hash("max_health"), "mysticalagriculture:health_boost_augment", desired.health_boost.to_f64(), marrow.ATTR_OP_ADD_VALUE, false)
         } else {
-            let _: bool = marrow.WorldWrite.entity_attr_modifier_remove(eid, mc_hash("max_health"), "mysticalagriculture:health_boost_augment")
-            if vitals.health > 20.0f32 && (vitals.flags & marrow.PLAYER_FLAG_DEAD) == 0u32 {
-                let _: bool = marrow.WorldWrite.player_set_health(pid, 20.0f32)
-            }
+            let _ = marrow.WorldWrite.entity_attr_modifier_remove(eid, mc_hash("max_health"), "mysticalagriculture:health_boost_augment")
         }
     }
     if desired.strength_boost != previous.strength_boost {
@@ -115,16 +116,9 @@ priv fn sync_armor_attributes(previous: PlayerAbilityState, desired: PlayerAbili
             let _: bool = marrow.WorldWrite.entity_attr_modifier_remove(eid, mc_hash("attack_damage"), "mysticalagriculture:strength_augment")
         }
     }
-    if desired.speed_amp != previous.speed_amp {
-        if desired.speed_amp > 0u8 {
-            let _: bool = marrow.WorldWrite.entity_attr_modifier_set(eid, mc_hash("movement_speed"), "mysticalagriculture:speed_augment", desired.speed_amp.to_f64() * 0.25, marrow.ATTR_OP_ADD_MULTIPLIED_BASE, false)
-        } else {
-            let _: bool = marrow.WorldWrite.entity_attr_modifier_remove(eid, mc_hash("movement_speed"), "mysticalagriculture:speed_augment")
-        }
-    }
 }
 
-priv fn collect_armor_effects(cat: MaCatalog, pid: u32, sneaking: bool, tick: u64, mut desired: PlayerAbilityState) -> (u8, bool) needs { marrow.WorldRead, marrow.WorldWrite } {
+priv fn collect_armor_effects(cat: MaCatalog, pid: u32, sneaking: bool, mut desired: PlayerAbilityState) -> (u8, bool) needs { marrow.WorldRead, marrow.WorldWrite } {
     let awakened = 0u8
     let no_fall = false
     let slots = [SLOT_BOOTS, SLOT_LEGGINGS, SLOT_CHESTPLATE, SLOT_HELMET]
@@ -149,9 +143,11 @@ priv fn collect_armor_effects(cat: MaCatalog, pid: u32, sneaking: bool, tick: u6
                 AUG_STEP_ASSIST => { desired.step_applied = !sneaking },
                 AUG_NO_FALL => { no_fall = true },
                 AUG_HEALTH_BOOST => { desired.health_boost = std.num.max(desired.health_boost, 4i32 * amp.to_i32()) },
-                AUG_SPEED => { desired.speed_amp = std.num.max(desired.speed_amp, amp) },
                 AUG_ABSORPTION => { apply_absorption(pid, amp) },
-                _ => { if tick % 4u64 == 0u64 { refresh_armor_effect(pid, kind, amp) } },
+                // Let a one-tick grant expire naturally while sneaking. Removing
+                // the effect explicitly would also cancel a player's potion.
+                AUG_SLOW_FALLING => { if !sneaking { apply_player_effect(pid, "slow_falling", 1i32, 0u8) } },
+                _ => { refresh_armor_effect(pid, kind, amp) },
             }
         }
     }
@@ -167,7 +163,7 @@ priv fn tick_player_augments(mut st: MaLiveState, pid: u32) needs { marrow.World
     let prevent_fall = false
     if alive {
         let sneaking = (vitals.flags & marrow.PLAYER_FLAG_SNEAKING) != 0u32
-        let (awakened, no_fall) = collect_armor_effects(st.cat, pid, sneaking, st.server_tick, mut desired)
+        let (awakened, no_fall) = collect_armor_effects(st.cat, pid, sneaking, mut desired)
         prevent_fall = no_fall
         let selected = marrow.WorldRead.player_selected_slot(pid.to_u64())
         if selected <= 8u32 {
@@ -181,8 +177,12 @@ priv fn tick_player_augments(mut st: MaLiveState, pid: u32) needs { marrow.World
                 }
             }
         }
+        let offhand = stack_from_handle(marrow.WorldRead.player_slot_get(pid, SLOT_OFFHAND))
+        if meta_id_is_valid(offhand.meta_id) { auto_water(mut st, pid, offhand) }
         if awakened == 4u8 && st.cfg.awakened_supremium_set_bonus { apply_set_bonus(mut st, pid) }
     }
+    // Java ignores a lower tier until the old cached augment expires this tick.
+    if desired.health_boost < previous.health_boost { desired.health_boost = 0i32 }
     // Dead players still need modifiers from the last tick revoked.
     sync_armor_attributes(previous, desired, vitals, prevent_fall)
     st.abilities[index] = desired

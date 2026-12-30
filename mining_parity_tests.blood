@@ -1,0 +1,100 @@
+namespace mysticalagriculture
+
+priv fn mining_break_event() -> marrow.EventContext needs { marrow.WorldRead, marrow.WorldWrite } {
+    let ev = marrow.event_context_empty()
+    let cat = MaCatalog.new()
+    let .Some(idx) = cat_find_augment(cat, ma_hash("mining_aoe_i_augment")) else { assert false; return ev }
+    let ad = augment_data_empty()
+    ad.slot0 = idx
+    ev.item_hash = ma_hash("supremium_pickaxe")
+    ev.meta_id = write_augments(0u32, ad)
+    assert read_augments(cat, ev.meta_id).slot0 == idx
+    ev.player_id = 1u32
+    assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(ev.item_hash, 1u32, ev.meta_id)))
+    ev.x = 4i32
+    ev.y = 64i32
+    ev.z = 4i32
+    ev.face = DIR_UP
+    ev.block_state_id = 701u32
+    ev.block_hash = mc_hash("stone")
+    marrow.WorldWrite.set_block(0i32, ev.x, ev.y, ev.z, ev.block_state_id)
+    ev
+}
+
+test "mining AOE requires the right tool at the origin and never recurses" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 701u32, "minecraft:stone", true, marrow.BLOCK_NEEDS_TOOL, 1.5f32, [])
+    marrow.sim_register_block_state(sim, 702u32, "minecraft:cobblestone", true, marrow.BLOCK_NEEDS_TOOL, 2.0f32, [])
+    let needs_tool = marrow.TOOL_CHECK_KNOWN | marrow.TOOL_CHECK_NEEDS_TOOL
+    let correct = needs_tool | marrow.TOOL_CHECK_ITEM_CORRECT | marrow.TOOL_CHECK_CAN_HARVEST
+    marrow.sim_set_block_tool_check(sim, 1u32, 0u32, 702u32, correct | marrow.TOOL_CHECK_FAST_TOOL)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let ev = mining_break_event()
+        marrow.WorldWrite.set_block(0i32, 5i32, 64i32, 4i32, 702u32)
+        // Speed alone is insufficient when drops require a correct tool.
+        marrow.sim_set_block_tool_check(sim, 1u32, 0u32, 701u32, needs_tool | marrow.TOOL_CHECK_FAST_TOOL)
+        marrow.sim_set_event_context(sim, ev)
+        on_block_break()
+        assert marrow.sim_drain_player_break_blocks(sim) == 0u32
+        assert marrow.WorldRead.get_block(0i32, 5i32, 64i32, 4i32) == 702u32
+
+        // Correct but not fast: an ordinary break works, a queued one does not.
+        marrow.sim_set_block_tool_check(sim, 1u32, 0u32, 701u32, correct)
+        ev.flags = marrow.EV_FLAG_QUEUED
+        marrow.sim_set_event_context(sim, ev)
+        on_block_break()
+        assert marrow.sim_drain_player_break_blocks(sim) == 0u32
+        ev.flags = 0u32
+        marrow.sim_set_event_context(sim, ev)
+        on_block_break()
+        assert marrow.sim_drain_player_break_blocks(sim) == 1u32
+        assert marrow.WorldRead.get_block(0i32, 5i32, 64i32, 4i32) == 0u32
+    }
+}
+
+test "mining AOE checks target tools and skips vanilla block entities and MA nodes" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 701u32, "minecraft:stone", true, marrow.BLOCK_NEEDS_TOOL, 1.5f32, [])
+    marrow.sim_register_block_state(sim, 702u32, "minecraft:cobblestone", true, marrow.BLOCK_NEEDS_TOOL, 2.0f32, [])
+    marrow.sim_register_block_state(sim, 703u32, "minecraft:furnace", true, marrow.BLOCK_NEEDS_TOOL | marrow.BLOCK_ENTITY, 3.5f32, [])
+    marrow.sim_register_block_state(sim, 704u32, "minecraft:ice", true, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, 705u32, "minecraft:dirt", true, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, 706u32, "mysticalagriculture:infusion_pedestal", true, marrow.BLOCK_NEEDS_TOOL, 2.0f32, [])
+    let drops = marrow.TOOL_CHECK_KNOWN | marrow.TOOL_CHECK_CAN_HARVEST
+    let correct = drops | marrow.TOOL_CHECK_NEEDS_TOOL | marrow.TOOL_CHECK_ITEM_CORRECT
+    let fast = correct | marrow.TOOL_CHECK_FAST_TOOL
+    marrow.sim_set_block_tool_check(sim, 1u32, 0u32, 701u32, fast)
+    marrow.sim_set_block_tool_check(sim, 1u32, 0u32, 702u32, correct)
+    marrow.sim_set_block_tool_check(sim, 1u32, 0u32, 703u32, fast)
+    marrow.sim_set_block_tool_check(sim, 1u32, 0u32, 704u32, drops | marrow.TOOL_CHECK_FAST_TOOL)
+    marrow.sim_set_block_tool_check(sim, 1u32, 0u32, 705u32, drops)
+    marrow.sim_set_block_tool_check(sim, 1u32, 0u32, 706u32, fast)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let ev = mining_break_event()
+        marrow.WorldWrite.set_block(0i32, 3i32, 64i32, 4i32, 702u32)
+        marrow.WorldWrite.set_block(0i32, 5i32, 64i32, 4i32, 703u32)
+        marrow.WorldWrite.set_block(0i32, 4i32, 64i32, 3i32, 704u32)
+        marrow.WorldWrite.set_block(0i32, 4i32, 64i32, 5i32, 705u32)
+        marrow.WorldWrite.set_block(0i32, 5i32, 64i32, 5i32, 706u32)
+        place_test_block(sim, 5i32, 64i32, 5i32, ma_hash("infusion_pedestal"))
+        marrow.sim_set_event_context(sim, ev)
+        on_block_break()
+        assert marrow.sim_drain_player_break_blocks(sim) == 2u32
+        // Count alone cannot distinguish harvesting the furnace instead of the slow, correct target.
+        assert marrow.WorldRead.get_block(0i32, 5i32, 64i32, 4i32) == 703u32
+        assert marrow.WorldRead.get_block(0i32, 3i32, 64i32, 4i32) == 0u32
+        assert marrow.WorldRead.get_block(0i32, 4i32, 64i32, 3i32) == 0u32
+        assert marrow.WorldRead.get_block(0i32, 4i32, 64i32, 5i32) == 705u32
+        assert marrow.WorldRead.get_block(0i32, 5i32, 64i32, 5i32) == 706u32
+    }
+}

@@ -86,13 +86,26 @@ priv fn altar_craft(st: MaLiveState, n: MaNode) -> Option<AltarCraft> needs { ma
     }
     let peds: [MaStack; 4] = [stack_empty(); 4]
     let vessels: [MaStack; 4] = [stack_empty(); 4]
-    while i < 4u64 {
-        let (pi, ped) = participant(st.world, n.pos, AWAKENING_PED_OFFSETS[i], BE_AWAKENING_PEDESTAL)
-        let (vi, vessel) = participant(st.world, n.pos, AWAKENING_VESSEL_OFFSETS[i], BE_ESSENCE_VESSEL)
-        nodes[i] = pi
-        nodes[i + 4u64] = vi
-        peds[i] = ped
-        vessels[i] = vessel
+    let ped_count = 0u64
+    let vessel_count = 0u64
+    // Java interleaves the two ghost layouts, then groups actual blocks in encounter order.
+    while i < 8u64 {
+        let pair = i / 2u64
+        let (dx, dz) = if i % 2u64 == 0u64 { AWAKENING_PED_OFFSETS[pair] } else { AWAKENING_VESSEL_OFFSETS[pair] }
+        let pos = pos_key(n.pos.dim, n.pos.x + dx, n.pos.y, n.pos.z + dz)
+        let .Some(idx) = world_find_node(st.world, pos) else { return .None }
+        let kind = st.world.nodes[idx].kind
+        if kind == BE_AWAKENING_PEDESTAL && ped_count < 4u64 {
+            nodes[ped_count] = idx.to_i64()
+            peds[ped_count] = st.world.nodes[idx].slots[0u64]
+            ped_count += 1u64
+        } else if kind == BE_ESSENCE_VESSEL && vessel_count < 4u64 {
+            nodes[4u64 + vessel_count] = idx.to_i64()
+            vessels[vessel_count] = st.world.nodes[idx].slots[0u64]
+            vessel_count += 1u64
+        } else {
+            return .None
+        }
         i += 1u64
     }
     let .Some((ri, mapping)) = match_awakening(st.cat, st.rb, center, peds, vessels) else { return .None }

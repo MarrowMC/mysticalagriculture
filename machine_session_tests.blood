@@ -36,7 +36,7 @@ test "upgraded seed reprocessor and soul extractor accept inputs through menu pa
         // Shift-click output slot 2 back to player inventory -> 4 iron_essence (2 seeds * 2)!
         queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_REPROCESSOR, 2i32, ACT_QUICK_MOVE)
         on_net_c2s()
-        let got: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        let got: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 9u16))
         assert got.item_hash == ma_hash("iron_essence") && got.count == 4u32
 
         // Soul Extractor at (3, 64, 0): armadillo_scute (0.5 souls) into empty Soul Jar
@@ -68,7 +68,7 @@ test "upgraded seed reprocessor and soul extractor accept inputs through menu pa
         }
         queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_SOUL_EXTRACTOR, 2i32, ACT_QUICK_MOVE)
         on_net_c2s()
-        let jar_out: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        let jar_out: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 10u16))
         let jd: SoulJarData = read_soul_jar(cat, jar_out.meta_id)
         assert jar_out.item_hash == cat.h_soul_jar && jd.soul_idx == 8u8 && jd.milli == 1000u32
     }
@@ -112,8 +112,8 @@ test "simhost_furnace_match_cooking_and_modded_fuel" {
         queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_FURNACE, 2i32, ACT_QUICK_MOVE)
         queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_FURNACE, 1i32, ACT_QUICK_MOVE)
         on_net_c2s()
-        let got: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
-        let rem: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 1u16))
+        let got: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 9u16))
+        let rem: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 10u16))
         assert got.item_hash == h_out && got.count == 2u32
         assert rem.item_hash == h_rem && rem.count == 1u32
     }
@@ -169,8 +169,8 @@ test "simhost_harvester_vanilla_crop_roll_block_loot" {
         queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_HARVESTER, 1i32, ACT_QUICK_MOVE)
         queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_HARVESTER, 2i32, ACT_QUICK_MOVE)
         on_net_c2s()
-        let g0: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
-        let g1: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 1u16))
+        let g0: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 9u16))
+        let g1: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 10u16))
         assert g0.item_hash == h_wheat && g0.count == 1u32
         assert g1.item_hash == h_seeds && g1.count == 2u32
         // The original far corner is seventh, not skipped.
@@ -204,5 +204,28 @@ test "harvester replants a mature essence crop and reserves its only seed" {
         assert node.slots[2u64] == stack_new(ma_hash("fertilized_essence"), 1u32, 0u32)
         assert stack_is_empty(node.slots[3u64])
         assert marrow.WorldRead.get_block(0i32, 1i32, 64i32, 3i32) == 701u32
+    }
+}
+
+test "Harvester shift-click routes burnable harvests to fuel, never spills a full destination" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let pos = pos_key(0i32, 2i32, 64i32, 4i32)
+    let n = MaNode.new(pos, BE_HARVESTER, 2u8)
+    let menu = ServerMenu.new(1u32, SCREEN_HARVESTER, pos, 1u32)
+    let bamboo = mc_hash("bamboo")
+    marrow.sim_set_item_fuel(sim, bamboo, marrow.FuelInfo {
+        burn_ticks: 50i32, speed_mult: 1.0f32, remainder_hash: 0u64, remainder_meta_id: 0u32,
+    })
+    n.slots[0u64] = stack_new(bamboo, 63u32, 0u32)
+    n.slots[1u64] = stack_new(bamboo, 3u32, 0u32)
+    let click = MenuClick { vslot: 1i32, act: ACT_QUICK_MOVE, arg: 0u8 }
+    provide { marrow.SimHost(sim) } {
+        let ctx = click_context(cat, menu, n, click, false)
+        assert apply_node_click(cat, mut n, mut menu.pinv, mut menu.carried, click, ctx).changed
+        assert n.slots[0u64].count == 64u32 && n.slots[1u64].count == 2u32
+        assert !apply_node_click(cat, mut n, mut menu.pinv, mut menu.carried, click, ctx).changed
+        assert stack_is_empty(menu.pinv[9u64]) && stack_is_empty(menu.carried)
     }
 }

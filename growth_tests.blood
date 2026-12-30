@@ -5,34 +5,38 @@ namespace mysticalagriculture
 // `InfusedFarmlandBlock`, `FertilizedEssenceItem`, `MysticalFertilizerItem`, cucumber
 // `BaseWateringCanItem`).
 
+priv fn default_soil(tier: u8) -> CropSoil {
+    CropSoil { tier, always_effective: tier == 6u8 }
+}
+
 test "effective farmland is exact tier or always-effective awakened supremium" {
-    assert crop_effective_farmland(1u8, 1u8)
-    assert crop_effective_farmland(2u8, 2u8)
-    assert crop_effective_farmland(5u8, 5u8)
+    assert crop_effective_farmland(1u8, default_soil(1u8))
+    assert crop_effective_farmland(2u8, default_soil(2u8))
+    assert crop_effective_farmland(5u8, default_soil(5u8))
     // Awakened Supremium farmland (tier 6) is tagged always_effective_farmland.
-    assert crop_effective_farmland(1u8, 6u8)
-    assert crop_effective_farmland(5u8, 6u8)
+    assert crop_effective_farmland(1u8, default_soil(6u8))
+    assert crop_effective_farmland(5u8, default_soil(6u8))
     // Higher or lower tiers are not effective, and vanilla farmland is never effective.
-    assert !crop_effective_farmland(1u8, 2u8)
-    assert !crop_effective_farmland(2u8, 1u8)
-    assert !crop_effective_farmland(3u8, 5u8)
-    assert !crop_effective_farmland(1u8, 0u8)
-    assert !crop_effective_farmland(6u8, 5u8)
+    assert !crop_effective_farmland(1u8, default_soil(2u8))
+    assert !crop_effective_farmland(2u8, default_soil(1u8))
+    assert !crop_effective_farmland(3u8, default_soil(5u8))
+    assert !crop_effective_farmland(1u8, default_soil(0u8))
+    assert !crop_effective_farmland(6u8, default_soil(5u8))
 }
 
 test "requiresEffectiveFarmland exempts inferium and gates other crops" {
     // Config off: any soil/air allows growth.
-    assert crop_farmland_allows("inferium", 1u8, 0u8, false)
-    assert crop_farmland_allows("diamond", 5u8, 0u8, false)
+    assert crop_farmland_allows("inferium", 1u8, default_soil(0u8), false)
+    assert crop_farmland_allows("diamond", 5u8, default_soil(0u8), false)
     // Config on: inferium ignores the effective farmland requirement.
-    assert crop_farmland_allows("inferium", 1u8, 0u8, true)
-    assert crop_farmland_allows("inferium", 1u8, 1u8, true)
+    assert crop_farmland_allows("inferium", 1u8, default_soil(0u8), true)
+    assert crop_farmland_allows("inferium", 1u8, default_soil(1u8), true)
     // Resource crops need their exact tier (or awakened) farmland.
-    assert crop_farmland_allows("diamond", 5u8, 5u8, true)
-    assert crop_farmland_allows("diamond", 5u8, 6u8, true)
-    assert !crop_farmland_allows("diamond", 5u8, 4u8, true)
-    assert !crop_farmland_allows("iron", 3u8, 0u8, true)
-    assert !crop_farmland_allows("iron", 3u8, 2u8, true)
+    assert crop_farmland_allows("diamond", 5u8, default_soil(5u8), true)
+    assert crop_farmland_allows("diamond", 5u8, default_soil(6u8), true)
+    assert !crop_farmland_allows("diamond", 5u8, default_soil(4u8), true)
+    assert !crop_farmland_allows("iron", 3u8, default_soil(0u8), true)
+    assert !crop_farmland_allows("iron", 3u8, default_soil(2u8), true)
 }
 
 test "soil growth contribution maps moisture (-1 absent, 0 dry, >0 moist)" {
@@ -94,17 +98,17 @@ test "watering can half-width and single area-level chance roll" {
 test "crop drop math for inferium and resource crops" {
     let cfg: MaConfig = MaConfig.default()
     // Inferium on Supremium (tier 5) farmland drops 3 essence, 0 fertilized essence.
-    let (e5, s5, f5) = roll_crop_drops(true, 1u8, 5u8, cfg, 9999u32, 9999u32, 0u32)
+    let (e5, s5, f5) = roll_crop_drops(true, 1u8, default_soil(5u8), cfg, 9999u32, 9999u32, 0u32)
     assert e5 == 3u32 && s5 == 1u32 && f5 == 0u32
     // Inferium on Awakened Supremium (tier 6) drops 3 or 4 essence.
-    let (e6a, _, _) = roll_crop_drops(true, 1u8, 6u8, cfg, 1000u32, 9999u32, 0u32)
-    let (e6b, _, _) = roll_crop_drops(true, 1u8, 6u8, cfg, 8000u32, 9999u32, 0u32)
+    let (e6a, _, _) = roll_crop_drops(true, 1u8, default_soil(6u8), cfg, 1000u32, 9999u32, 0u32)
+    let (e6b, _, _) = roll_crop_drops(true, 1u8, default_soil(6u8), cfg, 8000u32, 9999u32, 0u32)
     assert e6a == 4u32 && e6b == 3u32
     // Resource crop on effective farmland: 20% secondary essence + seed, 10% fertilized.
-    let (re, rs, rf) = roll_crop_drops(false, 3u8, 3u8, cfg, 1500u32, 1500u32, 500u32)
+    let (re, rs, rf) = roll_crop_drops(false, 3u8, default_soil(3u8), cfg, 1500u32, 1500u32, 500u32)
     assert re == 2u32 && rs == 2u32 && rf == 1u32
     // Plain vanilla farmland: 0% secondary.
-    let (ve, vs, vf) = roll_crop_drops(false, 3u8, 0u8, cfg, 0u32, 0u32, 9999u32)
+    let (ve, vs, vf) = roll_crop_drops(false, 3u8, default_soil(0u8), cfg, 0u32, 0u32, 9999u32)
     assert ve == 1u32 && vs == 1u32 && vf == 0u32
 }
 
@@ -124,11 +128,18 @@ test "growth uses the current soil state of each neighbor, including mixed rows"
             i += 1i32
         }
         assert growth_denominator_at(pos, crop) == 3u32
+        // Moisture comes from the bed; crowding comes from the plants above.
+        marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, 803u32)
+        assert growth_denominator_at(pos, crop) == 6u32
+        marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, 0u32)
         marrow.WorldWrite.set_block(0i32, 2i32, 63i32, 2i32, 802u32)
         assert growth_denominator_at(pos, crop) == 4u32
         marrow.WorldWrite.set_block(0i32, 1i32, 63i32, 1i32, 803u32)
+        assert growth_denominator_at(pos, crop) == 4u32
+        marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, 803u32)
         assert growth_denominator_at(pos, crop) == 7u32
         marrow.WorldWrite.set_block(0i32, 1i32, 63i32, 1i32, 802u32)
+        marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, 0u32)
         assert growth_denominator_at(pos, crop) == 4u32
     }
 }
@@ -151,7 +162,7 @@ priv layer TruncatedSoilSnapshot: marrow.WorldRead needs { marrow.WorldRead } {
     ..
 }
 
-test "soil reads one complete 3x3 footprint and retries incomplete replies at the original positions" {
+test "growth reads one complete 3x2x3 footprint and retries incomplete replies at the original positions" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
     marrow.sim_set_chunk_loaded(sim, -1i32, -1i32, 0i32, true)
@@ -162,14 +173,14 @@ test "soil reads one complete 3x3 footprint and retries incomplete replies at th
         let pos = pos_key(-1i32, 0i32, 64i32, 3i32)
         let crop = ma_hash("diamond_crop")
         marrow.WorldWrite.set_block(-1i32, 0i32, 63i32, 3i32, 801u32)
-        marrow.WorldWrite.set_block(-1i32, -1i32, 63i32, 3i32, 802u32)
+        marrow.WorldWrite.set_block(-1i32, -1i32, 64i32, 3i32, 802u32)
         provide { TruncatedSoilSnapshot } {
             assert growth_denominator_at(pos, crop) == 7u32
         }
         provide { SoilSnapshotOnly } {
             assert growth_denominator_at(pos, crop) == 7u32
         }
-        marrow.WorldWrite.set_block(-1i32, 0i32, 63i32, 4i32, 802u32)
+        marrow.WorldWrite.set_block(-1i32, 0i32, 64i32, 4i32, 802u32)
         provide { SoilSnapshotOnly } {
             assert growth_denominator_at(pos, crop) == 13u32
         }
@@ -252,4 +263,137 @@ test "farmland checks the exact water footprint and recovers incomplete host rea
         }
         assert !farmland_near_water(center)
     }
+}
+
+test "resolved farmland replacements gate growth even when vanilla soil becomes effective" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 791u32, "minecraft:farmland[moisture=7]", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, 792u32, "mysticalagriculture:awakened_supremium_farmland[moisture=7]", false, 0u32, 0.5f32, [])
+    let name = "mysticalagriculture:always_effective_farmland"
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_BLOCK, name, [mc_hash("farmland")])
+    marrow.sim_set_data_revision(sim, 1u64)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        let pos = pos_key(0i32, 4i32, 64i32, 4i32)
+        let cfg = MaConfig.default()
+        cfg.requires_effective_farmland = true
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            let cat: view MaCatalog = sl[0u64].cat
+            let .Some(crop) = cat_find_crop_by_block(cat, ma_hash("diamond_crop")) else { assert false; return }
+            marrow.WorldWrite.set_block(0i32, 4i32, 63i32, 4i32, 791u32)
+            assert crop_can_grow(cat, cfg, crop, pos)
+            marrow.WorldWrite.set_block(0i32, 4i32, 63i32, 4i32, 792u32)
+            assert !crop_can_grow(cat, cfg, crop, pos)
+        }
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_BLOCK, name, [ma_hash("awakened_supremium_farmland")])
+        marrow.sim_set_data_revision(sim, 2u64)
+        on_server_tick()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let cat: view MaCatalog = sl[0u64].cat
+        let .Some(crop) = cat_find_crop_by_block(cat, ma_hash("diamond_crop")) else { assert false; return }
+        assert crop_can_grow(cat, cfg, crop, pos)
+        marrow.WorldWrite.set_block(0i32, 4i32, 63i32, 4i32, 791u32)
+        assert !crop_can_grow(cat, cfg, crop, pos)
+    }
+}
+
+test "tagged ordinary farmland grants only the effective bonus, not the essence farmland bonus" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 797u32, "minecraft:farmland[moisture=7]", false, 0u32, 0.5f32, [])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_BLOCK, "mysticalagriculture:always_effective_farmland", [mc_hash("farmland")])
+    marrow.sim_set_data_revision(sim, 1u64)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let .Some(crop) = cat_find_crop_by_block(sl[0u64].cat, ma_hash("diamond_crop")) else { assert false; return }
+        let pos = pos_key(0i32, 4i32, 64i32, 4i32)
+        marrow.WorldWrite.set_block(0i32, 4i32, 63i32, 4i32, 797u32)
+        let rng = prim.SplitMix64.new(73u64)
+        sl[0u64].rng = rng
+        let i = 0u64
+        while i < 64u64 {
+            let essence = rng_u32(mut rng, 10000u32)
+            let seed = rng_u32(mut rng, 10000u32)
+            let _ = rng_u32(mut rng, 10000u32)
+            let drops = replanted_crop_drops(mut sl[0u64], pos, crop)
+            assert drops[0u64].count == (if essence < 1000u32 { 2u32 } else { 1u32 })
+            assert drops[1u64].count == (if seed < 1000u32 { 1u32 } else { 0u32 })
+            i += 1u64
+        }
+    }
+}
+
+test "infused farmland hydrates only under rain at the block above the soil" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let world = marrow.world_info_empty()
+    world.rain = 1.0f32
+    marrow.sim_set_world_info(sim, 0i32, world)
+    marrow.sim_register_block_state(sim, 812u32, "mysticalagriculture:inferium_farmland[moisture=2]", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, 813u32, "mysticalagriculture:inferium_farmland[moisture=3]", false, 0u32, 0.5f32, [])
+    marrow.sim_register_block_state(sim, 817u32, "mysticalagriculture:inferium_farmland[moisture=7]", false, 0u32, 0.5f32, [])
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let ev = marrow.block_hook_event_empty()
+        ev.kind = marrow.BEV_RANDOM_TICK
+        ev.x = 7i32
+        ev.y = 64i32
+        ev.z = 7i32
+        ev.block_hash = ma_hash("inferium_farmland")
+        ev.state = 813u32
+        let weather = [marrow.PRECIP_RAIN, marrow.PRECIP_SNOW, marrow.PRECIP_NONE, marrow.PRECIP_RAIN]
+        let i = 0u64
+        while i < weather.len() {
+            let climate = marrow.biome_climate_empty()
+            climate.precipitation = weather[i]
+            if i == 0u64 { climate.flags = marrow.CLIMATE_FLAG_IS_RAINING_AT }
+            marrow.sim_set_biome_climate(sim, 0i32, 7i32, 65i32, 7i32, climate)
+            marrow.WorldWrite.set_block(0i32, 7i32, 64i32, 7i32, ev.state)
+            marrow.sim_set_block_event(sim, .Some(ev))
+            on_block_event()
+            let expected = if i == 0u64 { 817u32 } else { 812u32 }
+            assert marrow.WorldRead.get_block(0i32, 7i32, 64i32, 7i32) == expected
+            i += 1u64
+        }
+    }
+}
+
+test "Mystical Fertilizer grows saplings without forcing success on mushrooms" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 831u32, "minecraft:brown_mushroom", false, 0u32, 0.0f32, [])
+    marrow.sim_register_block_state(sim, 832u32, "minecraft:oak_sapling[stage=0]", false, 0u32, 0.0f32, [])
+    provide { marrow.SimHost(sim) } {
+        let cat = MaCatalog.new()
+        let cfg = MaConfig.default()
+        let rng = prim.SplitMix64.new(5u64)
+        let pos = pos_key(0i32, 4i32, 64i32, 4i32)
+        marrow.WorldWrite.set_block(0i32, 4i32, 64i32, 4i32, 831u32)
+        assert apply_ma_fertilizer(cat, cfg, mut rng, pos, true)
+        marrow.WorldWrite.set_block(0i32, 4i32, 64i32, 4i32, 832u32)
+        assert apply_ma_fertilizer(cat, cfg, mut rng, pos, true)
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        assert st.crop_query.crop_ops.len() == 2u64
+        assert (st.crop_query.crop_ops[0u64].flags & marrow.BONEMEAL_FORCE_SUCCESS) == 0u32
+        assert (st.crop_query.crop_ops[1u64].flags & marrow.BONEMEAL_GROW_TREE) != 0u32
+    })
 }

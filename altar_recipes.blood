@@ -3,7 +3,7 @@ namespace mysticalagriculture
 priv fn ring_matches(mut tag: RecipeTag, cat: MaCatalog, ing: IngSpec, stack: MaStack) -> bool needs { marrow.WorldRead, marrow.Data } {
     if ing.kind == ING_ITEM { return ing.hash == stack.item_hash && !stack_is_empty(stack) }
     if ing.kind == ING_TAG {
-        return !stack_is_empty(stack) && recipe_tag_matches(mut tag, cat, ing.hash, stack.item_hash)
+        return !stack_is_empty(stack) && matches_item_tag(mut tag, ing.hash, stack.item_hash)
     }
     ing_matches(cat, ing, stack)
 }
@@ -37,18 +37,24 @@ priv fn match_pedestals(mut tag: RecipeTag, cat: MaCatalog, ingredients: [IngSpe
     true
 }
 
+// A missing bit rules out an exact item. Collisions only cost another check:
+// the ordered matcher still verifies every ingredient and its multiplicity.
+priv fn ingredient_bit(hash: u64) -> u64 {
+    1u64 << (hash & 63u64)
+}
+
 // Reject impossible tiers without reserving any pedestal: the material tag
 // may include the essence, so the original match order must still win.
-priv fn enough_seed_essence(recipe: InfusionRecipe, stacks: [MaStack]) -> bool {
+priv fn enough_seed_essence(recipe: InfusionRecipe, stacks: [MaStack], present: u64) -> bool {
     let edge = recipe.ings[1u64]
     if edge.kind != ING_ITEM || recipe.count < 2u8 { return true }
+    if (present & ingredient_bit(edge.hash)) == 0u64 { return false }
     let available = 0u64
     let i = 0u64
     while i < stacks.len() {
         if stacks[i].item_hash == edge.hash && !stack_is_empty(stacks[i]) { available += 1u64 }
         i += 1u64
     }
-    // Most candidates need a different tier. Only count requirements if present.
     if available == 0u64 { return false }
     i = 0u64
     while i < recipe.count.to_u64() {
@@ -72,11 +78,13 @@ pub fn match_infusion(cat: MaCatalog, rb: MaRecipeBook, center: MaStack, ped_sta
     if stack_is_empty(center) { return .None }
     let tag = empty_recipe_tag()
     let occupied = 0u64
+    let present = 0u64
     let count = 0u64
     let slot = 0u64
     while slot < ped_stacks.len() {
         if !stack_is_empty(ped_stacks[slot]) {
             occupied = occupied | (1u64 << slot)
+            present = present | ingredient_bit(ped_stacks[slot].item_hash)
             count += 1u64
         }
         slot += 1u64
@@ -90,8 +98,10 @@ pub fn match_infusion(cat: MaCatalog, rb: MaRecipeBook, center: MaStack, ped_sta
         if !center_matches(mut tag, cat, recipe.input, center) { continue }
         if recipe.crop_idx != 255u8 {
             if !enabled_seed(cat, recipe) { continue }
-            // Exact materials need no pre-scan: testing them is just a hash comparison.
-            if recipe.ings[0u64].kind != ING_ITEM && !enough_seed_essence(recipe, ped_stacks) { continue }
+            let material = recipe.ings[0u64]
+            if material.kind == ING_ITEM {
+                if count > 0u64 && (present & ingredient_bit(material.hash)) == 0u64 { continue }
+            } else if !enough_seed_essence(recipe, ped_stacks, present) { continue }
         }
         if match_pedestals(mut tag, cat, recipe.ings[0u64..count], ped_stacks, occupied) { return .Some(index) }
     }

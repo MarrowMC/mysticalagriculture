@@ -7,7 +7,7 @@ priv fn ore_output(cat: MaCatalog, r: OreInfusionRecipe) -> Option<u64> needs { 
     let crop: view CropSpec = cat.crops[idx]
     if !crop.enabled { return .None }
     if r.result.kind == ING_TAG {
-        return first_tag_item(cat, r.result.hash)
+        return first_tag_item(r.result.hash)
     }
     if !crop.core_vanilla && marrow.WorldRead.item_to_block(r.result.hash).is_none() { return .None }
     .Some(r.result.hash)

@@ -318,24 +318,35 @@ priv fn is_block_scale(ih: u64) -> bool needs { marrow.WorldRead } {
     true
 }
 
-/// Returns the `EntityType` hash to preview inside a Soulium Spawner cage, cycling every 2 seconds.
+// The cage and screen cycle uniformly every two seconds. Only the displayed
+// probability uses the spawn weight, rounded to hundredths of a percent.
 @budget(max_heap_allocs: 0)
-pub fn spawner_display_entity(rb: MaRecipeBook, item_hash: u64, now_ns: u64) -> u64 {
-    if item_hash == 0u64 { return 0u64 }
+priv fn spawner_display_choice(rb: MaRecipeBook, item_hash: u64, now_ns: u64) -> (u64, u32) {
+    if item_hash == 0u64 { return (0u64, 0u32) }
     let i: u64 = 0u64
     while i < rb.spawner.len() {
         let r: SpawnerRecipe = rb.spawner[i]
         if r.input.kind == ING_ITEM && r.input.hash == item_hash && r.pool_len > 0u32 {
             let slot: u64 = (now_ns / 2_000_000_000u64) % r.pool_len.to_u64()
             let idx: u64 = r.pool_start.to_u64() + slot
-            if idx < rb.spawn_pool.len() {
-                return rb.spawn_pool[idx].entity_hash
+            let total = r.total_weight.to_u64()
+            if idx < rb.spawn_pool.len() && total > 0u64 {
+                let entry = rb.spawn_pool[idx]
+                let bps = (entry.weight.to_u64() * 10000u64 + total / 2u64) / total
+                return (entry.entity_hash, bps.to_u32())
             }
-            return 0u64
+            break
         }
         i += 1u64
     }
-    0u64
+    (0u64, 0u32)
+}
+
+/// Returns the `EntityType` hash to preview inside a Soulium Spawner cage.
+@budget(max_heap_allocs: 0)
+pub fn spawner_display_entity(rb: MaRecipeBook, item_hash: u64, now_ns: u64) -> u64 {
+    let (entity, _) = spawner_display_choice(rb, item_hash, now_ns)
+    entity
 }
 
 priv fn push_ghost_if_air(mut ghosts: Vec<marrow.WorldBlockInstance>, dim: i32, x: i32, y: i32, z: i32, sid: u32) needs { marrow.WorldRead } {

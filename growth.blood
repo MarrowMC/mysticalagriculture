@@ -3,21 +3,20 @@ namespace mysticalagriculture
 /// Computes exact `(essence_count, seed_count, fertilized_count)` for harvesting a mature MA crop.
 /// Matches upstream `MysticalCropBlock.getDrops` and `InferiumCropBlock.getDrops`.
 @budget(max_heap_allocs: 0)
-pub fn roll_crop_drops(
+priv fn roll_crop_drops(
     is_inferium: bool,
     crop_tier_val: u8,
-    farmland_tier: u8,
+    soil: CropSoil,
     cfg: MaConfig,
     r0_bps: u32,
     r1_bps: u32,
     r2_bps: u32,
 ) -> (u32, u32, u32) {
-    // Secondary chance: +10% on any essence farmland, +10% on effective farmland.
-    let sec_bps: u32 = if farmland_tier > 0u8 {
-        if crop_effective_farmland(crop_tier_val, farmland_tier) { 2000u32 } else { 1000u32 }
-    } else {
-        0u32
-    }
+    // Crop.getSecondaryChance adds the two bonuses independently. A pack
+    // may tag ordinary farmland without making it an essence farmland.
+    let farmland_tier = soil.tier
+    let sec_bps = if farmland_tier > 0u8 { 1000u32 } else { 0u32 }
+    if crop_effective_farmland(crop_tier_val, soil) { sec_bps += 1000u32 }
     if is_inferium {
         let ess: u32 = 1u32
         if farmland_tier > 0u8 {
@@ -60,12 +59,19 @@ pub fn set_farmland_moisture(tier: u8, pos: PosKey, moisture: i32) -> bool needs
     set_named_block(pos, name)
 }
 
-/// Returns `true` when `farmland_tier` (`1..=6`) is the effective farmland for crop tier
-/// `crop_tier_val`: the exact tier farmland or `#mysticalagriculture:always_effective_farmland`
-/// (`awakened_supremium_farmland`, tier `6`), matching upstream `CropTier.isEffectiveFarmland`.
+@derive(Copy)
+priv struct CropSoil {
+    tier: u8
+    always_effective: bool
+}
+
+priv fn crop_soil(cat: MaCatalog, hash: u64) -> CropSoil {
+    CropSoil { tier: cat_farmland_tier(cat, hash), always_effective: cat.always_effective.contains(hash) }
+}
+
 @budget(max_heap_allocs: 0)
-pub fn crop_effective_farmland(crop_tier_val: u8, farmland_tier: u8) -> bool {
-    farmland_tier > 0u8 && (farmland_tier == crop_tier_val || farmland_tier == 6u8)
+priv fn crop_effective_farmland(crop_tier_val: u8, soil: CropSoil) -> bool {
+    soil.always_effective || (soil.tier != 0u8 && soil.tier == crop_tier_val)
 }
 
 /// Maps a soil `moisture` value (`-1` when the state has no `moisture` property) to its vanilla
@@ -88,70 +94,57 @@ pub fn crop_growth_denom(center_soil: u8, adj_soil_sum: u32, same_ew: bool, same
     (numerator / units) + 1u32
 }
 
-/// Returns `true` when a crop may grow on `farmland_tier` under the config: inferium is exempt
-/// from `requiresEffectiveFarmland`, and other crops need effective farmland.
-@budget(max_heap_allocs: 0)
-pub fn crop_farmland_allows(crop_id: str, crop_tier_val: u8, farmland_tier: u8, requires_effective: bool) -> bool {
-    !requires_effective || crop_id == "inferium" || crop_effective_farmland(crop_tier_val, farmland_tier)
+priv fn crop_farmland_allows(crop_id: str, crop_tier_val: u8, soil: CropSoil, requires_effective: bool) -> bool {
+    !requires_effective || crop_id == "inferium" || crop_effective_farmland(crop_tier_val, soil)
 }
 
-/// Checks whether a Mystical Agriculture crop at `pos` is allowed to grow: inferium is exempt from
-/// `requiresEffectiveFarmland`, and other crops need their exact tier farmland (or awakened
-/// supremium farmland). Mirrors upstream `MysticalCropBlock.canGrow` farmland rules; no core crop
-/// defines a crux block or required biomes.
 pub fn crop_can_grow(cat: MaCatalog, cfg: MaConfig, crop_idx: u64, pos: PosKey) -> bool needs { marrow.WorldRead } {
     if !cfg.requires_effective_farmland { return true }
-    let c: view CropSpec = cat.crops[crop_idx]
-    // Tier zero represents no farmland. Exempt crops need no host lookup.
-    if crop_farmland_allows(c.id, c.tier_val, 0u8, cfg.requires_effective_farmland) { return true }
-    let below_sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y - 1i32, pos.z)
-    let ft: u8 = cat_farmland_tier(cat, state_block_hash(below_sid))
-    crop_effective_farmland(c.tier_val, ft)
+    let crop: view CropSpec = cat.crops[crop_idx]
+    if crop.id == "inferium" { return true }
+    let below = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y - 1i32, pos.z)
+    crop_farmland_allows(crop.id, crop.tier_val, crop_soil(cat, state_block_hash(below)), cfg.requires_effective_farmland)
 }
 
-// The mirror returns X-fastest rows. A short read is not a snapshot; retry
-// the whole footprint. A missing section still gets the ordinary cell lookup.
-priv fn read_soil_bed(pos: PosKey) -> [u32; 9] needs { marrow.WorldRead } {
-    let bed = [0u32; 9]
+// The mirror lays out X, then Z, then Y: soil occupies 0..9 and plants 9..18.
+// Retry the entire footprint on short reads, or just the missing sections.
+priv fn growth_denominator_at(pos: PosKey, crop_hash: u64) -> u32 needs { marrow.WorldRead } {
+    let bed = [0u32; 18]
     let x = pos.x - 1i32
     let y = pos.y - 1i32
     let z = pos.z - 1i32
-    let complete = marrow.WorldRead.get_blocks(pos.dim, x, y, z, 3u32, 1u32, 3u32, mut bed) == 9u32
+    let complete = marrow.WorldRead.get_blocks(pos.dim, x, y, z, 3u32, 2u32, 3u32, mut bed) == 18u32
     let i = 0u64
     while i < bed.len() {
         if !complete || bed[i] == marrow.BLOCK_UNLOADED {
-            bed[i] = marrow.WorldRead.get_block(pos.dim, x + (i % 3u64).to_i32(), y, z + (i / 3u64).to_i32())
+            bed[i] = marrow.WorldRead.get_block(pos.dim, x + (i % 3u64).to_i32(), y + (i / 9u64).to_i32(), z + (i / 3u64 % 3u64).to_i32())
         }
         i += 1u64
     }
-    bed
-}
-
-priv fn growth_denominator_at(pos: PosKey, crop_hash: u64) -> u32 needs { marrow.WorldRead } {
-    let bed = read_soil_bed(pos)
     let center = crop_soil_value(state_int_prop(bed[4u64], "moisture"))
-    let previous = 0u32
-    let contribution = 0u8
-    let matches = false
+    let previous = bed[4u64]
+    let contribution = center
     let adjacent = 0u32
     let east_west = false
     let north_south = false
     let diagonal = false
-    let i = 0u64
-    while i < bed.len() {
-        let state = bed[i]
+    let ids = block_identities()
+    i = 0u64
+    while i < 9u64 {
         let slot = i
         i += 1u64
-        if slot == 4u64 || state == 0u32 { continue }
-        if state != previous {
-            contribution = crop_soil_value(state_int_prop(state, "moisture"))
-            let hash = state_block_hash(state)
-            matches = hash == crop_hash
-            // Only successful property lookups are safe to reuse.
-            previous = if contribution > 0u8 && hash != 0u64 { state } else { 0u32 }
+        if slot == 4u64 { continue }
+        let soil = bed[slot]
+        if soil != 0u32 {
+            if soil != previous || contribution == 0u8 {
+                contribution = crop_soil_value(state_int_prop(soil, "moisture"))
+                previous = soil
+            }
+            adjacent += contribution.to_u32()
         }
-        adjacent += contribution.to_u32()
-        if matches {
+        if diagonal || (east_west && north_south) { continue }
+        let plant = bed[slot + 9u64]
+        if plant != 0u32 && (plant == bed[13u64] || scan_block_hash(mut ids, plant) == crop_hash) {
             if slot == 1u64 || slot == 7u64 { north_south = true }
             else if slot == 3u64 || slot == 5u64 { east_west = true }
             else { diagonal = true }
@@ -263,7 +256,9 @@ pub fn apply_ma_fertilizer(
 priv fn fertilize_host_plant(sid: u32, pos: PosKey, instant: bool) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
     let flags = marrow.BONEMEAL_ALLOW_MARROW
     if instant {
-        flags = flags | marrow.BONEMEAL_FORCE_SUCCESS | marrow.BONEMEAL_GROW_TREE
+        // The host takes the tree path only for SaplingBlock. Other targets
+        // still need their normal isBonemealSuccess roll.
+        flags = flags | marrow.BONEMEAL_GROW_TREE
         if marrow.WorldRead.block_plant_info(sid) is .Some(plant) {
             if plant.kind == marrow.PLANT_CROP {
                 if plant.is_mature || plant.max_age == 0u16 { return false }
@@ -303,8 +298,8 @@ pub fn on_block_event() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
         let ft: u8 = cat_farmland_tier(sl[0u64].cat, ev.block_hash)
         if ft > 0u8 {
             let moist: i32 = std.num.max(0i32, state_int_prop(ev.state, "moisture"))
-            let raining: bool = match marrow.WorldRead.world_info(pos.dim) {
-                .Some(wi) => wi.rain > 0.2f32 && marrow.WorldRead.sees_sky(pos.dim, pos.x, pos.y + 1i32, pos.z),
+            let raining = match marrow.WorldRead.biome_climate_at(pos.dim, pos.x, pos.y + 1i32, pos.z) {
+                .Some(climate) => (climate.flags & marrow.CLIMATE_FLAG_IS_RAINING_AT) != 0u8,
                 .None => false,
             }
             if raining || farmland_near_water(pos) {
@@ -339,7 +334,7 @@ pub fn on_dispense(ev: marrow.DispenseEvent) needs { marrow.Core, marrow.WorldRe
 // Both scythes and harvesters replant in place, so only surplus seeds drop.
 priv fn replanted_crop_drops(mut st: MaLiveState, pos: PosKey, crop: u64) -> [MaStack; 3] needs { marrow.WorldRead } {
     let soil = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y - 1i32, pos.z)
-    let farmland = cat_farmland_tier(st.cat, state_block_hash(soil))
+    let farmland = crop_soil(st.cat, state_block_hash(soil))
     let spec: view CropSpec = st.cat.crops[crop]
     let (essence, seeds, fertilizer) = roll_crop_drops(spec.id == "inferium", spec.tier_val, farmland, st.cfg,
         rng_u32(mut st.rng, 10000u32), rng_u32(mut st.rng, 10000u32), rng_u32(mut st.rng, 10000u32))

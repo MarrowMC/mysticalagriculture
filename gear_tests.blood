@@ -334,10 +334,13 @@ test "sickle queues vertical plant breaks, respects vetoes and skips recursive a
     let plant = mc_hash("short_grass")
     marrow.sim_register_block_state(sim, 91u32, "minecraft:short_grass", true, 0u32, 0.0f32, [])
     marrow.sim_register_block_state(sim, 92u32, "minecraft:stone", false, 0u32, 1.5f32, [])
-    marrow.sim_add_named_tag(sim, marrow.TAG_KIND_BLOCK, "mysticalagriculture:mineable/sickle", [plant])
+    marrow.sim_add_named_tag(sim, marrow.TAG_KIND_BLOCK, "mysticalagriculture:mineable/sickle", [plant, mc_hash("stone")])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_BLOCK, "mysticalagriculture:mineable/sickle", [plant])
+    marrow.sim_set_data_revision(sim, 1u64)
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
+        on_server_tick()
         let sickle = stack_new(ma_hash("iron_sickle"), 1u32, 0u32)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(sickle))
         marrow.WorldWrite.set_block(0i32, 4i32, 65i32, 4i32, 91u32)
@@ -389,7 +392,7 @@ test "simhost_tinkering_table_install_and_flight_augment" {
         queue_menu_click(sim, cat.chan_c2s, 1u32, SCREEN_TINKERING, 0i32, ACT_QUICK_MOVE)
         on_net_c2s()
 
-        let out_c: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16))
+        let out_c: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 8u16))
         assert out_c.item_hash == h_chest && out_c.count == 1u32
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 1u16))
         let ad: AugmentData = read_augments(cat, out_c.meta_id)
@@ -529,5 +532,81 @@ test "plain equipment skips activation checks while removing previously applied 
             tick_player_augments(mut sl[0u64], 1u32)
         }
         assert sl[0u64].abilities[0u64] == ability_state_new(1u32)
+    }
+}
+
+test "Slow Falling lasts one tick, stops when sneaking and leaves potion effects alone" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    let cat = MaCatalog.new()
+    let .Some(slow) = cat_find_augment(cat, ma_hash("slow_falling_augment")) else { assert false; return }
+    let .Some(jump) = cat_find_augment(cat, ma_hash("jump_boost_ii_augment")) else { assert false; return }
+    let gear = augment_data_empty()
+    gear.slot0 = slow
+    gear.slot1 = jump
+    let effect = mc_hash("slow_falling")
+    provide { marrow.SimHost(sim) } {
+        let boots = stack_new(ma_hash("awakened_supremium_boots"), 1u32, write_augments(0u32, gear))
+        assert marrow.WorldWrite.set_player_slot(1u32, SLOT_BOOTS, stack_to_handle(boots))
+        let desired = ability_state_new(1u32)
+        let _ = collect_armor_effects(cat, 1u32, true, mut desired)
+        assert marrow.sim_player_effect_get(sim, 1u64, effect).is_none()
+        let .Some(boost) = marrow.sim_player_effect_get(sim, 1u64, mc_hash("jump_boost")) else { assert false; return }
+        assert boost.duration_ticks == 5i32 && boost.amplifier == 1u8
+        let _ = collect_armor_effects(cat, 1u32, false, mut desired)
+        let .Some(fall) = marrow.sim_player_effect_get(sim, 1u64, effect) else { assert false; return }
+        assert fall.duration_ticks == 1i32 && fall.amplifier == 0u8
+        assert marrow.WorldWrite.player_effect(1u64, effect, 1200i32, 0u8, false, true)
+        let _ = collect_armor_effects(cat, 1u32, true, mut desired)
+        let .Some(potion) = marrow.sim_player_effect_get(sim, 1u64, effect) else { assert false; return }
+        assert potion.duration_ticks == 1200i32
+    }
+}
+
+priv layer RejectAbsorption: marrow.WorldWrite needs { marrow.WorldWrite } {
+    fn player_effect(_id: u64, _effect: u64, _duration: i32, _amplifier: u8, _ambient: bool, _particles: bool) -> bool { false }
+    ..
+}
+
+test "a rejected absorption attempt still starts the cooldown" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_entity_data_mod_id(sim, MA_NS)
+    let world = marrow.world_info_empty()
+    world.game_time = 9601i64
+    marrow.sim_set_world_info(sim, 0i32, world)
+    provide { marrow.SimHost(sim) } {
+        provide { RejectAbsorption } { apply_absorption(1u32, 1u8) }
+        world.game_time += 1i64
+        marrow.sim_set_world_info(sim, 0i32, world)
+        apply_absorption(1u32, 1u8)
+        assert absorb_last_tick(live_entity_id(1u32)) == 9601i64
+        assert marrow.sim_player_effect_get(sim, 1u64, mc_hash("absorption")).is_none()
+    }
+}
+
+test "removing or downgrading Health Boost preserves unrelated hearts" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    provide { marrow.SimHost(sim) } {
+        let previous = ability_state_new(1u32)
+        let desired = ability_state_new(1u32)
+        let v = marrow.player_vitals_empty()
+        let boosts = [4i32, 20i32]
+        let i = 0u64
+        while i < boosts.len() {
+            previous.health_boost = boosts[i]
+            desired.health_boost = if i == 0u64 { 0i32 } else { 4i32 }
+            v.max_health = 24.0f32 + previous.health_boost.to_f32()
+            v.health = v.max_health
+            marrow.sim_set_player_vitals(sim, 1u32, .Some(v))
+            sync_armor_attributes(previous, desired, v, false)
+            let .Some(after) = marrow.WorldRead.player_vitals(1u32) else { assert false; return }
+            assert after.health == 24.0f32
+            i += 1u64
+        }
     }
 }

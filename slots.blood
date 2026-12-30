@@ -22,7 +22,8 @@ pub fn node_slot_limit(kind: u8, slot: u64, item_max: u32) -> u32 {
         BE_AWAKENING_ALTAR => 1u32,
         BE_ESSENCE_VESSEL => ESSENCE_VESSEL_CAP,
         BE_TINKERING_TABLE => 1u32,
-        BE_ENCHANTER => if slot < 2u64 { slot_limit_scaled(ENCHANTER_SLOT_CAP, im) } else { 1u32 },
+        // Upstream declares 512 only for slots 0/1; the target slot keeps the handler default (item max).
+        BE_ENCHANTER => if slot < 2u64 { slot_limit_scaled(ENCHANTER_SLOT_CAP, im) } else { im },
         BE_SOUL_EXTRACTOR => if slot == 2u64 { 1u32 } else { im },
         BE_SPAWNER => if slot == 0u64 { slot_limit_scaled(SPAWNER_INPUT_CAP, im) } else { im },
         _ => im,

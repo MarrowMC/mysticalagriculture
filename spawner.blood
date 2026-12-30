@@ -247,6 +247,9 @@ priv fn spawner_attempt_spawn(
     while attempts > 0i32 && !placed {
         attempts -= 1i32
         let (dx, dz) = spawner_offset(spawner_spawn_index(mut rng))
+        // Java post-decrements before checking clearance and rejects zero
+        // afterward. Draw the last position but never create or debit a mob.
+        if attempts == 0i32 { break }
         let x = pos.x + dx
         let z = pos.z + dz
         if dx == 0i32 && dz == 0i32 { continue }

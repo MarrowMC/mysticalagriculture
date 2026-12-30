@@ -2,10 +2,9 @@ namespace mysticalagriculture
 
 // Queue ordinary player breaks: the host handles protection, loot, experience,
 // durability and stopping on a changed tool. Never replace a denied block with air.
-priv fn harvest_sickle(pid: u32, pos: PosKey, origin: u32, range: i32) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+priv fn harvest_sickle(blocks: Set<u64>, pid: u32, pos: PosKey, origin: u32, range: i32) needs { marrow.WorldRead, marrow.WorldWrite } {
     let ids = block_identities()
-    let tag = ma_hash("mineable/sickle")
-    if !marrow.Data.tag_has(tag, resource.key_from_bits(scan_block_hash(mut ids, origin))) { return }
+    if !blocks.contains(scan_block_hash(mut ids, origin)) { return }
     let hardness = state_hardness(origin)
     if hardness < 0.0f32 { return }
     let queued: u32 = 0u32
@@ -20,7 +19,7 @@ priv fn harvest_sickle(pid: u32, pos: PosKey, origin: u32, range: i32) needs { m
                     let y = pos.y + dy
                     let z = pos.z + dz
                     let sid = marrow.WorldRead.get_block(pos.dim, x, y, z)
-                    if sid != 0u32 && marrow.Data.tag_has(tag, resource.key_from_bits(scan_block_hash(mut ids, sid))) {
+                    if sid != 0u32 && blocks.contains(scan_block_hash(mut ids, sid)) {
                         let target = state_hardness(sid)
                         if target >= 0.0f32 && target <= hardness + 5.0f32 && marrow.WorldWrite.player_break_block_later(pid, pos.dim, x, y, z) {
                             queued += 1u32
@@ -36,6 +35,21 @@ priv fn harvest_sickle(pid: u32, pos: PosKey, origin: u32, range: i32) needs { m
     }
 }
 
+priv fn mining_tool_matches(pid: u32, sel: u32, sid: u32) -> bool needs { marrow.WorldRead } {
+    let tc = marrow.WorldRead.block_tool_check(pid, sel, sid)
+    (tc & marrow.TOOL_CHECK_ITEM_CORRECT) != 0u32 || ((tc & marrow.TOOL_CHECK_NEEDS_TOOL) == 0u32 && (tc & marrow.TOOL_CHECK_FAST_TOOL) != 0u32)
+}
+
+priv fn mining_target_matches(pid: u32, sel: u32, sid: u32, base_h: f32) -> bool needs { marrow.WorldRead } {
+    if sid == 0u32 || sid == marrow.BLOCK_UNLOADED { return false }
+    let states: [u32; 1] = [sid]
+    let facts: [marrow.BlockFacts; 1] = [marrow.block_facts_empty()]
+    if marrow.WorldRead.block_facts(states, mut facts) != 1u32 { return false }
+    let target = facts[0u64]
+    if (target.flags & (marrow.BLOCK_AIR | marrow.BLOCK_ENTITY)) != 0u32 { return false }
+    target.hardness >= 0.0f32 && target.hardness <= base_h + 5.0f32 && mining_tool_matches(pid, sel, sid)
+}
+
 pub fn harvest_neighbors(st: MaLiveState, ev: marrow.EventContext, pos: PosKey) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     if (ev.flags & (EV_SNEAKING | marrow.EV_FLAG_QUEUED)) != 0u32 { return }
     let pid = ev.player_id
@@ -45,7 +59,7 @@ pub fn harvest_neighbors(st: MaLiveState, ev: marrow.EventContext, pos: PosKey) 
     if stack_is_empty(held) { return }
     if cat_find_harvest_tool(st.cat, held.item_hash) is .Some(tool) {
         if !tool.is_scythe {
-            harvest_sickle(pid, pos, ev.block_state_id, tool.range.to_i32())
+            harvest_sickle(st.cat.sickle_blocks, pid, pos, ev.block_state_id, tool.range.to_i32())
             return
         }
     }
@@ -55,7 +69,7 @@ pub fn harvest_neighbors(st: MaLiveState, ev: marrow.EventContext, pos: PosKey) 
         let rad: i32 = augment_amp(st.cat, ad, AUG_MINING_AOE)
         if rad <= 0i32 { return }
         let base_h: f32 = state_hardness(ev.block_state_id)
-        if base_h < 0.2f32 { return }
+        if base_h < 0.2f32 || !mining_tool_matches(pid, sel, ev.block_state_id) { return }
         let face: u8 = if ev.face <= 5u8 { ev.face } else {
             match marrow.WorldRead.player_vitals(pid) { .Some(v) => v.target_face, .None => 2u8 }
         }
@@ -72,13 +86,8 @@ pub fn harvest_neighbors(st: MaLiveState, ev: marrow.EventContext, pos: PosKey) 
                     let ty: i32 = pos.y + dy
                     let tz: i32 = pos.z + dz
                     let tsid: u32 = marrow.WorldRead.get_block(pos.dim, tx, ty, tz)
-                    if !state_is_air(tsid) {
-                        let th: f32 = state_hardness(tsid)
-                        let tc: u32 = marrow.WorldRead.block_tool_check(pid, sel, tsid)
-                        let ok_tool: bool = (tc & marrow.TOOL_CHECK_CAN_HARVEST) != 0u32 && (tc & marrow.TOOL_CHECK_FAST_TOOL) != 0u32
-                        if th >= 0.0f32 && th <= base_h + 5.0f32 && ok_tool && world_find_node(st.world, pos_key(pos.dim, tx, ty, tz)).is_none() {
-                            let _ = marrow.WorldWrite.player_break_block_later(pid, pos.dim, tx, ty, tz)
-                        }
+                    if mining_target_matches(pid, sel, tsid, base_h) && world_find_node(st.world, pos_key(pos.dim, tx, ty, tz)).is_none() {
+                        let _ = marrow.WorldWrite.player_break_block_later(pid, pos.dim, tx, ty, tz)
                     }
                 }
                 v += 1i32

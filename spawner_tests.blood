@@ -414,3 +414,39 @@ test "spawner display entity cycles every 2 seconds and fuel remainder preserves
     assert n.slots[1u64].item_hash == h_rem && n.slots[1u64].meta_id == 9u32
     assert n.fuel_item_value == 1_000_000_000i32
 }
+
+test "Soulium Spawner accepts the nineteenth clear position but not the twentieth" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    spawner_load_chunks(sim)
+    let cat = MaCatalog.new()
+    let book = build_recipe_book(cat.crops.view_of())
+    let stone = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    marrow.sim_register_block_state(sim, 701u32, "minecraft:stone", true, 0u32, 1.5f32, stone)
+    provide { marrow.SimHost(sim) } {
+        // Only the cow-sized opening around index 0 (-3,-3) is clear.
+        marrow.WorldWrite.fill_box(0i32, -4i32, 64i32, -4i32, 3i32, 64i32, 4i32, 701u32)
+        marrow.WorldWrite.fill_box(0i32, -4i32, 64i32, -4i32, -3i32, 64i32, -3i32, 0u32)
+        let n = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_SPAWNER, 2u8)
+        n.slots[0u64] = stack_new(ma_hash("cow_essence"), 24u32, 0u32)
+        n.energy = 1000i32
+        let seeds = [7u64, 24u64]
+        let i = 0u64
+        while i < seeds.len() {
+            let rng = prim.SplitMix64.new(seeds[i])
+            let probe = rng
+            let _ = rng_u32(mut probe, 1u32)
+            let j = 0u64
+            while j < 18u64 + i {
+                assert spawner_spawn_index(mut probe) != 0u32
+                j += 1u64
+            }
+            assert spawner_spawn_index(mut probe) == 0u32
+            n.progress = 199i32
+            let tick = spawner_tick(cat, book, mut n, 200i32, 20i32, mut rng)
+            assert tick.spawned == (i == 0u64)
+            assert n.slots[0u64].count == 12u32
+            i += 1u64
+        }
+    }
+}

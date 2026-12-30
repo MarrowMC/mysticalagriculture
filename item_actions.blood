@@ -34,12 +34,13 @@ priv struct ItemUse {
 }
 
 priv fn use_held_item(mut st: MaLiveState, ev: marrow.EventContext) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
-    let pid: u32 = ev.player_id
-    let (alive, creative) = hk_player_alive_creative(pid)
-    if !alive {
-        water_unmirrored(mut st, ev)
+    if marrow.event_is_synthetic(ev) {
+        water_synthetic(mut st, ev)
         return
     }
+    let pid = ev.player_id
+    let (alive, creative) = hk_player_alive_creative(pid)
+    if !alive { return }
     let .Some(hslot) = event_hand_slot(pid, ev.flags, ev.hand) else { return }
     let held: MaStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, hslot))
     if stack_is_empty(held) || held.item_hash != ev.item_hash { return }
@@ -210,10 +211,18 @@ priv fn transform_ground(mut st: MaLiveState, action: ItemUse, pos: PosKey, is_h
     if radius <= 0i32 { return }
     let result_name: str = if is_hoe { "minecraft:farmland[moisture=0]" } else { "minecraft:dirt_path" }
     let .Some(result_state) = marrow.WorldRead.block_state_id(result_name) else { return }
+    // HOE_TILL on coarse/rooted dirt yields plain dirt, not farmland (NeoForge IBlockExtension#getToolModifiedState).
+    let dirt_state: u32 = result_state
+    if is_hoe {
+        let .Some(s) = marrow.WorldRead.block_state_id("minecraft:dirt") else { return }
+        dirt_state = s
+    }
     let grass: u64 = mc_hash("grass_block")
     let dirt: u64 = st.cat.h_mc_dirt
     let path: u64 = mc_hash("dirt_path")
     let coarse_dirt: u64 = mc_hash("coarse_dirt")
+    let rooted_dirt: u64 = mc_hash("rooted_dirt")
+    let hanging_roots: u64 = mc_hash("hanging_roots")
     let podzol: u64 = mc_hash("podzol")
     let mycelium: u64 = mc_hash("mycelium")
     let transformed: bool = false
@@ -228,12 +237,17 @@ priv fn transform_ground(mut st: MaLiveState, action: ItemUse, pos: PosKey, is_h
             if state_is_air(marrow.WorldRead.get_block(pos.dim, tx, pos.y + 1i32, tz)) {
                 let block: u64 = state_block_hash(marrow.WorldRead.get_block(pos.dim, tx, pos.y, tz))
                 let eligible: bool = if is_hoe {
-                    block == dirt || block == grass || block == path
+                    block == dirt || block == grass || block == path || block == coarse_dirt || block == rooted_dirt
                 } else {
-                    block == dirt || block == grass || block == coarse_dirt || block == podzol || block == mycelium
+                    block == dirt || block == grass || block == coarse_dirt || block == podzol || block == mycelium || block == rooted_dirt
                 }
                 if eligible {
-                    marrow.WorldWrite.set_block(pos.dim, tx, pos.y, tz, result_state)
+                    let to_dirt: bool = is_hoe && (block == coarse_dirt || block == rooted_dirt)
+                    marrow.WorldWrite.set_block(pos.dim, tx, pos.y, tz, if to_dirt { dirt_state } else { result_state })
+                    // Tilling rooted dirt also drops 1 hanging_roots per block (upstream: Block.popResourceFromFace).
+                    if is_hoe && block == rooted_dirt {
+                        drop_or_queue(mut st, pos_key(pos.dim, tx, pos.y + 1i32, tz), stack_new(hanging_roots, 1u32, 0u32))
+                    }
                     transformed = true
                     if tool_broke(mut st, action, augments) { return }
                 }

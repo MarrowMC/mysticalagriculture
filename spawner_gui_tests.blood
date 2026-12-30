@@ -1,0 +1,93 @@
+namespace mysticalagriculture
+
+// Exercise the actual HUD hook, including its screen gate, rather than a parallel
+// tooltip formatter. The 176x194 panel starts at (88, 97) in this viewport.
+priv fn check_machine_frame(
+    sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    n: MaNode, x: f32, y: f32, now_ns: u64, entity: u64, hint: str,
+) {
+    marrow.sim_advance_frame(sim)
+    let screen = be_screen_id(n.kind)
+    marrow.sim_set_gui_screen(sim, true, screen.to_u32())
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        st.viewport_w = 352i32
+        st.viewport_h = 388i32
+        st.pointer_x = 88.0f32 + x
+        st.pointer_y = 97.0f32 + y
+        st.monotonic_ns = now_ns
+    })
+    provide { marrow.SimHost(sim) } {
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            let m = MenuView.empty()
+            m.screen = screen
+            m.node = n
+            m.serial = 1u32
+            show_menu(mut sl[0u64], m)
+        }
+        on_hud_2d()
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        assert !st.glyphs.is_empty()
+        if entity == 0u64 {
+            assert st.ui_entity_draws.is_empty()
+        } else {
+            assert st.ui_entity_draws.len() == 1u64
+            assert st.ui_entity_draws[0u64].type_hash == entity
+            assert st.ui_entity_draws[0u64].rect.x == 210.0f32 && st.ui_entity_draws[0u64].rect.y == 130.0f32
+        }
+        if hint.is_empty() {
+            assert st.tooltips.is_empty()
+        } else {
+            assert st.tooltips.len() == 1u64
+            let found = false
+            let i = 0u64
+            while i < st.glyphs.len() {
+                if st.glyphs[i].content == hint { found = true }
+                i += 1u64
+            }
+            assert found
+        }
+    })
+}
+
+test "spawner GUI cycles actual localized entities with their weighted odds and clears invalid input" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    lt_set_locale(sim, "entity.minecraft.zombie", "Zombi")
+    lt_set_locale(sim, "entity.minecraft.zombie_villager", "Aldeano zombi")
+    lt_set_locale(sim, "entity.minecraft.husk", "Zombi momificado")
+    let n = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_SPAWNER, 2u8)
+    check_machine_frame(sim, n, 142.0f32, 60.0f32, 0u64, 0u64, "")
+    n.slots[0u64] = stack_new(ma_hash("zombie_essence"), 16u32, 0u32)
+    check_machine_frame(sim, n, 142.0f32, 60.0f32, 1_999_999_999u64, mc_hash("zombie"), "Zombi (90.00%)")
+    check_machine_frame(sim, n, 142.0f32, 60.0f32, 2_000_000_000u64, mc_hash("zombie_villager"), "Aldeano zombi (5.00%)")
+    check_machine_frame(sim, n, 142.0f32, 60.0f32, 4_000_000_000u64, mc_hash("husk"), "Zombi momificado (5.00%)")
+    check_machine_frame(sim, n, 125.0f32, 60.0f32, 6_000_000_000u64, mc_hash("zombie"), "")
+    // Unlike a soul jar, the preview names the individual fish even without a locale entry.
+    n.slots[0u64] = stack_new(ma_hash("fish_essence"), 12u32, 0u32)
+    check_machine_frame(sim, n, 142.0f32, 60.0f32, 4_000_000_000u64, mc_hash("tropical_fish"), "Tropical Fish (15.00%)")
+    n.slots[0u64] = stack_new(mc_hash("apple"), 16u32, 0u32)
+    check_machine_frame(sim, n, 142.0f32, 60.0f32, 0u64, 0u64, "")
+}
+
+test "machine flame shows remaining FE only in its hover area with the two zero-fuel exceptions" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let n = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_REPROCESSOR, 2u8)
+    n.fuel_item_value = 8000i32
+    n.energy = 300i32
+    check_machine_frame(sim, n, 38.0f32, 46.0f32, 0u64, 0u64, "")
+    n.fuel_left = 123i32
+    check_machine_frame(sim, n, 38.0f32, 39.0f32, 0u64, 0u64, "")
+    check_machine_frame(sim, n, 31.0f32, 40.0f32, 0u64, 0u64, "123 FE")
+    check_machine_frame(sim, n, 44.0f32, 52.0f32, 0u64, 0u64, "123 FE")
+    check_machine_frame(sim, n, 45.0f32, 52.0f32, 0u64, 0u64, "")
+    n.fuel_left = 0i32
+    n.kind = BE_HARVESTER
+    check_machine_frame(sim, n, 38.0f32, 46.0f32, 0u64, 0u64, "0 FE")
+    n.kind = BE_SOUL_EXTRACTOR
+    check_machine_frame(sim, n, 38.0f32, 46.0f32, 0u64, 0u64, "0 FE")
+}

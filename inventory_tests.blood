@@ -88,3 +88,42 @@ test "randomized container click conservation fuzz (Reprocessor, Enchanter 512-c
         ki += 1u64
     }
 }
+
+test "shift-click returns machine items in menu order, merging both sections before filling gaps" {
+    let cat = MaCatalog.new()
+    let n = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_FURNACE, 2u8)
+    let inventory = [stack_empty(); 36]
+    let carried = stack_empty()
+    let iron = mc_hash("iron_ingot")
+    let ctx = ClickContext { carried_is_fuel: false, src_is_fuel: false, carried_max: 64u32, src_max: 64u32, creative: false }
+    let click = MenuClick { vslot: 2i32, act: ACT_QUICK_MOVE, arg: 0u8 }
+    inventory[0u64] = stack_new(iron, 61u32, 0u32)
+    inventory[11u64] = stack_new(iron, 60u32, 0u32)
+    n.slots[2u64] = stack_new(iron, 3u32, 0u32)
+    assert apply_node_click(cat, mut n, mut inventory, mut carried, click, ctx).changed
+    assert inventory[11u64].count == 63u32 && inventory[0u64].count == 61u32
+    n.slots[2u64] = stack_new(iron, 6u32, 0u32)
+    assert apply_node_click(cat, mut n, mut inventory, mut carried, click, ctx).changed
+    assert inventory[11u64].count == 64u32 && inventory[0u64].count == 64u32
+    assert inventory[9u64] == stack_new(iron, 2u32, 0u32)
+    assert stack_is_empty(n.slots[2u64]) && stack_is_empty(carried)
+}
+
+test "shift-click repeats vanilla quick move for an oversized stack" {
+    let cat = MaCatalog.new()
+    let n = MaNode.new(pos_key(0i32, 0i32, 64i32, 0i32), BE_ENCHANTER, 2u8)
+    let inventory = [stack_empty(); 36]
+    let carried = stack_empty()
+    let item = ma_hash("experience_essence")
+    n.slots[0u64] = stack_new(item, 512u32, 7u32)
+    let ctx = ClickContext { carried_is_fuel: false, src_is_fuel: false, carried_max: 64u32, src_max: 64u32, creative: false }
+    let click = MenuClick { vslot: 0i32, act: ACT_QUICK_MOVE, arg: 0u8 }
+    assert apply_node_click(cat, mut n, mut inventory, mut carried, click, ctx).changed
+    assert stack_is_empty(n.slots[0u64])
+    let i = 9u64
+    while i < 17u64 {
+        assert inventory[i] == stack_new(item, 64u32, 7u32)
+        i += 1u64
+    }
+    assert stack_is_empty(inventory[17u64]) && stack_is_empty(inventory[0u64])
+}

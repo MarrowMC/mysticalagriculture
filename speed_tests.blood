@@ -1,0 +1,53 @@
+namespace mysticalagriculture
+
+priv fn expect_speed_tick(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, flags: u32, yaw: f32, x: f32, z: f32) {
+    let v = marrow.player_vitals_empty()
+    v.health = 20.0f32
+    v.flags = flags
+    if (flags & marrow.PLAYER_FLAG_FLYING) != 0u32 { v.game_mode = marrow.GAME_MODE_SPECTATOR }
+    marrow.sim_set_player_vitals(sim, marrow.LOCAL_PLAYER_ID, .Some(v))
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.yaw = yaw
+        s.client_media.local_vel = (0.01f32, -0.12f32, 0.02f32)
+    })
+    provide { marrow.SimHost(sim) } { on_client_tick() }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        let (vx, vy, vz) = s.client_media.local_vel
+        assert std.f32.abs(vx - 0.01f32 - x) < 0.00001f32
+        assert std.f32.abs(vz - 0.02f32 - z) < 0.00001f32
+        assert vy == -0.12f32
+    })
+}
+
+test "Speed adds directional movement once per client tick, respecting flight, water, pose and remapped actions" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let eid = marrow.sim_add_player(sim, 1u32, 0i32, marrow.Vec3d { x: 0.5, y: 64.0, z: 0.5 })
+    marrow.sim_set_local_player_entity(sim, eid)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let cat = MaCatalog.new()
+        let .Some(idx) = cat_find_augment(cat, ma_hash("speed_iii_augment")) else { assert false; return }
+        let a = augment_data_empty()
+        a.slot0 = idx
+        let legs = stack_new(ma_hash("awakened_supremium_leggings"), 1u32, write_augments(0u32, a))
+        marrow.sim_set_entity_item(sim, eid, marrow.ENTITY_ARMOR_LEGS, stack_to_handle(legs))
+    }
+    let ground = marrow.PLAYER_FLAG_ON_GROUND
+    expect_speed_tick(sim, ground, 0.0f32, 0.0f32, 0.0f32)
+    marrow.sim_set_raw_action(sim, marrow.ACTION_FORWARD, true)
+    expect_speed_tick(sim, 0u32, 0.0f32, 0.0f32, 0.0f32)
+    expect_speed_tick(sim, ground, 0.0f32, 0.0f32, 0.18f32)
+    expect_speed_tick(sim, ground | marrow.PLAYER_FLAG_SPRINTING, 90.0f32, -0.36f32, 0.0f32)
+    expect_speed_tick(sim, marrow.PLAYER_FLAG_FLYING, 0.0f32, 0.0f32, 0.108f32)
+    expect_speed_tick(sim, marrow.PLAYER_FLAG_IN_WATER | marrow.PLAYER_FLAG_SWIMMING, 0.0f32, 0.0f32, 0.072f32)
+    marrow.sim_set_raw_action(sim, marrow.ACTION_BACK, true)
+    expect_speed_tick(sim, ground, 0.0f32, 0.0f32, 0.0f32)
+    marrow.sim_set_raw_action(sim, marrow.ACTION_FORWARD, false)
+    marrow.sim_set_raw_action(sim, marrow.ACTION_LEFT, true)
+    expect_speed_tick(sim, ground, 0.0f32, 0.09f32, -0.054f32)
+    marrow.sim_set_entity_pose_info(sim, eid, marrow.EntityPoseInfo { pose_id: marrow.ENTITY_POSE_CROUCHING, flags: 0u32 })
+    expect_speed_tick(sim, ground, 0.0f32, 0.009f32, -0.0054f32)
+    marrow.sim_set_entity_item(sim, eid, marrow.ENTITY_ARMOR_LEGS, marrow.stack_handle_empty())
+    expect_speed_tick(sim, ground, 0.0f32, 0.0f32, 0.0f32)
+}

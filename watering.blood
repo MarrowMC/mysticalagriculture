@@ -14,19 +14,11 @@ priv fn water_as_player(mut st: MaLiveState, pid: u32, pos: PosKey, can: Waterin
     true
 }
 
-// The host's synthetic actor is not on the player roster. Only act on the held
-// stack from a server item-use event; never fill, toggle or write an absent slot.
-pub fn water_unmirrored(mut st: MaLiveState, ev: marrow.EventContext) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+// Deferred synthetic uses have no player inventory. Only pulse the supplied
+// stack; never fill, toggle, or write a real player's slot.
+priv fn water_synthetic(mut st: MaLiveState, ev: marrow.EventContext) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
     if !st.cfg.fake_player_watering || ev.face > 5u8 || !meta_id_is_valid(ev.meta_id) { return }
     let .Some(can) = cat_find_watering_can(st.cat, ev.item_hash) else { return }
-    if marrow.WorldRead.player_vitals(ev.player_id).is_some() { return }
-    let players: [u32; 1024] = [0u32; 1024]
-    let n: u32 = marrow.WorldRead.player_list(mut players)
-    let i: u32 = 0u32
-    while i < n {
-        if players[i.to_u64()] == ev.player_id { return }
-        i += 1u32
-    }
     let (filled, active) = read_watering_can(st.cat, ev.meta_id)
     if !filled || active || !marrow.WorldRead.is_loaded(ev.dim, ev.x >> 4i32, ev.z >> 4i32) { return }
     // Marrow reuses one synthetic player per level. Its cooldown isn't mirrored.

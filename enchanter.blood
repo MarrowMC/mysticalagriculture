@@ -161,6 +161,8 @@ pub fn plan_enchantment(cat: MaCatalog, rb: MaRecipeBook, n: MaNode) -> Option<E
     .Some(EnchantmentPlan { output, first, second })
 }
 
+/// Upstream `EnchanterRecipe.getRemainingItems`: debits both ingredients and consumes exactly one
+/// target, leaving the rest of a stacked book target (with its components) in place.
 pub fn consume_enchantment(mut n: MaNode, plan: EnchantmentPlan) {
     let a = n.slots[0u64]
     let b = n.slots[1u64]
@@ -170,5 +172,6 @@ pub fn consume_enchantment(mut n: MaNode, plan: EnchantmentPlan) {
     if plan.second > 0u32 && b.count >= plan.second {
         n.slots[1u64] = stack_new(b.item_hash, b.count - plan.second, b.meta_id)
     }
-    n.slots[2u64] = stack_empty()
+    let t = n.slots[2u64]
+    n.slots[2u64] = if t.count > 1u32 { stack_new(t.item_hash, t.count - 1u32, t.meta_id) } else { stack_empty() }
 }

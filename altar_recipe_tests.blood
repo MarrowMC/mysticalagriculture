@@ -66,6 +66,10 @@ test "seed crafting requires the upstream corner pattern, unlike infusion" {
 }
 
 priv layer RejectUnneededTags: marrow.Data needs { marrow.Data } {
+    fn resolved_tag_entries(_kind: u8, _tag: u64, mut _out: [u64]) -> i64 {
+        assert false
+        -1i64
+    }
     fn tag_entries(_kind: u8, _tag: u64, mut _out: [u64]) -> i64 {
         assert false
         -1i64
@@ -177,7 +181,7 @@ test "a seed recipe with a distinct edge uses the declared ingredient in both la
 }
 
 priv layer BrokenTagTransfer: marrow.Data needs { marrow.Data } {
-    fn tag_entries(_kind: u8, _tag: u64, mut out: [u64]) -> i64 {
+    fn resolved_tag_entries(_kind: u8, _tag: u64, mut out: [u64]) -> i64 {
         out[0u64] = 999u64
         -2i64
     }
@@ -198,7 +202,7 @@ test "a tag lookup retries interrupted transfers and finds items beyond the firs
     }
     marrow.sim_add_named_tag(sim, marrow.TAG_KIND_ITEM, "minecraft:small", [7u64])
     marrow.sim_add_named_tag(sim, marrow.TAG_KIND_ITEM, "minecraft:other", [12u64])
-    marrow.sim_add_named_tag(sim, marrow.TAG_KIND_ITEM, "minecraft:large", members)
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "minecraft:large", members)
     marrow.sim_add_named_tag(sim, marrow.TAG_KIND_BLOCK, "minecraft:large", [97u64])
     provide { marrow.SimHost(sim) } {
         let tag = empty_recipe_tag()
@@ -257,16 +261,13 @@ test "a replacing datapack removes baked diamond members in both seed layouts" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
     let name = "c:gems/diamond"
-    let file = "c:tags/item/gems/diamond.json"
     let diamond = mc_hash("diamond")
     let apple = mc_hash("apple")
     let gold = mc_hash("gold_ingot")
     let essence = ma_hash("supremium_essence")
     // Marrow publishes the union of the mounted and the live tag tables.
     marrow.sim_add_named_tag(sim, marrow.TAG_KIND_ITEM, name, [diamond, apple, gold])
-    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, file, "{\"values\":[\"minecraft:diamond\"]}")
-    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, file, "{\"replace\":true,\"values\":[\"minecraft:apple\"]}")
-    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, file, "{\"values\":[{\"id\":\"minecraft:gold_ingot\",\"required\":false}]}")
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, name, [apple, gold])
     provide { marrow.SimHost(sim) } {
         on_init()
         marrow.Save.cfg_set("ma.seedCraftingRecipes", "true")
@@ -285,24 +286,19 @@ test "a replacing datapack removes baked diamond members in both seed layouts" {
             assert match_infusion(sl[0u64].cat, sl[0u64].rb, base, [d,e,d,e,d,e,d,e]).is_none()
             assert match_infusion(sl[0u64].cat, sl[0u64].rb, base, [a,e,a,e,a,e,a,e]).is_some()
         }
-        marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, file, "{\"replace\":true,\"values\":[]}")
-        marrow.sim_set_data_revision(sim, 2u64)
-        on_server_tick()
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, name, [])
         assert seed_grid(sim, apple, essence, false) == 0u64
     }
 }
 
-test "replacement output tags honor nested items and never invent an absent provider" {
+test "tag outputs honor the server resolution and never invent an absent provider" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
     let key = content.id_hash("c", "ores/tin")
-    let file = "c:tags/item/ores/tin.json"
     let old = 1u64
     let tin = content.id_hash("example", "tin_ore")
     marrow.sim_add_named_tag(sim, marrow.TAG_KIND_ITEM, "c:ores/tin", [old, tin])
-    marrow.sim_add_named_tag(sim, marrow.TAG_KIND_ITEM, "example:tin", [tin])
-    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, file, "{\"values\":[]}")
-    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, file, "{\"replace\":true,\"values\":[\"#example:tin\",{\"id\":\"absent:tin\",\"required\":false}]}")
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ores/tin", [tin])
     provide { marrow.SimHost(sim) } {
         on_init()
         on_world_load()
@@ -310,8 +306,50 @@ test "replacement output tags honor nested items and never invent an absent prov
         defer marrow.state_release<MaStateAnchor>(move lease)
         let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         let cat: view MaCatalog = sl[0u64].cat
-        assert first_tag_item(cat, key) == .Some(tin)
+        assert first_tag_item(key) == .Some(tin)
         assert !ing_matches(cat, ing_tag(key), stack_new(old, 1u32, 0u32))
         assert !ing_matches(cat, ing_tag(key), stack_new(content.id_hash("absent", "tin"), 1u32, 0u32))
+    }
+}
+
+test "crystal recipes respect empty and unavailable server tags instead of baked items" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let name = "mysticalagriculture:infusion_crystals"
+    let ingredient = ing_tag(ma_hash("infusion_crystals"))
+    let basic = stack_new(cat.h_crystal, 1u32, 0u32)
+    let master = stack_new(cat.h_master_crystal, 1u32, 0u32)
+    marrow.sim_add_named_tag(sim, marrow.TAG_KIND_ITEM, name, [basic.item_hash, master.item_hash])
+    provide { marrow.SimHost(sim) } {
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, name, [master.item_hash])
+        assert ing_matches(cat, ingredient, master)
+        assert !ing_matches(cat, ingredient, basic)
+        marrow.sim_set_resolved_tags_available(sim, false)
+        assert !ing_matches(cat, ingredient, master)
+        assert first_tag_item(ingredient.hash).is_none()
+        marrow.sim_set_resolved_tags_available(sim, true)
+        assert ing_matches(cat, ingredient, master)
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, name, [])
+        assert !ing_matches(cat, ingredient, master)
+        assert first_tag_item(ingredient.hash).is_none()
+    }
+}
+
+test "a colliding item hash never substitutes for a seed material or its tier" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let book = build_recipe_book(cat.crops.view_of())
+    let center = stack_new(cat.h_pros_base, 1u32, 0u32)
+    let m = stack_new(mc_hash("stone"), 1u32, 0u32)
+    let e = stack_new(ma_hash("inferium_essence"), 1u32, 0u32)
+    let wrong = stack_new(m.item_hash ^ 64u64, 1u32, 0u32)
+    let other = stack_new(e.item_hash ^ 64u64, 1u32, 0u32)
+    provide { marrow.SimHost(sim) } {
+        let .Some(index) = match_infusion(cat, book, center, [m,e,m,e,m,e,m,e]) else { assert false; return }
+        assert book.infusion[index].result_hash == ma_hash("stone_seeds")
+        assert match_infusion(cat, book, center, [wrong,e,wrong,e,wrong,e,wrong,e]).is_none()
+        assert match_infusion(cat, book, center, [m,other,m,other,m,other,m,other]).is_none()
     }
 }

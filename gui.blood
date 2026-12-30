@@ -169,9 +169,63 @@ priv fn g_ratio(num: i32, den: i32) -> f32 {
     num.to_f32() / den.to_f32()
 }
 
+// SpawnWeight stores only the type hash. Translate each vanilla type, not
+// the broader soul group (e.g. cod and salmon both use fish essence).
+priv fn g_spawner_name(entity: u64) -> str needs { marrow.Assets } {
+    let paths: [str; 30] = [
+        "armadillo", "bee", "blaze", "breeze", "chicken", "cow", "creeper", "enderman",
+        "cod", "salmon", "tropical_fish", "pufferfish", "ghast", "guardian", "phantom", "pig",
+        "rabbit", "sheep", "skeleton", "bogged", "parched", "slime", "spider", "squid",
+        "glow_squid", "turtle", "wither_skeleton", "zombie", "zombie_villager", "husk",
+    ]
+    let i = 0u64
+    while i < paths.len() {
+        let path = paths[i]
+        if mc_hash(path) == entity {
+            if ma_lang_lookup("entity.minecraft.${path}") is .Some(name) { return name }
+            // Derive the English fallback from the vanilla path when offline.
+            let raw = std.bytes.of_str(path)
+            let start = true
+            let j = 0u64
+            while j < raw.len() {
+                if raw[j] == '_' {
+                    raw[j] = ' '
+                    start = true
+                } else if start {
+                    raw[j] = raw[j] - 'a' + 'A'
+                    start = false
+                }
+                j += 1u64
+            }
+            if (try std.text.from_utf8_slice(raw.view_of())) is .Ok { value } { return value }
+            return path.clone()
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn g_spawner_preview(rb: MaRecipeBook, input: MaStack, lx: f32, ty: f32, mx: f32, my: f32) -> str needs { marrow.Core, marrow.Ui, marrow.Assets } {
+    if stack_is_empty(input) { return "" }
+    let (entity, bps) = spawner_display_choice(rb, input.item_hash, marrow.Core.monotonic_ns())
+    if entity == 0u64 { return "" }
+    let (w, h) = spawner_mob_size(entity)
+    let size = if w > h { w } else { h }
+    let scale = if size > 1.0f32 { 16.0f32 / size } else { 16.0f32 }
+    let r = marrow.rect(lx + 122.0f32, ty + 33.0f32, 40.0f32, 55.0f32)
+    let _ = marrow.Ui.entity("ma_spawner_mob", ai.ENTITY_NULL, entity, r, scale, 20.0f32, 0.0f32)
+    if !g_in_rect(mx, my, lx + 134.0f32, ty + 52.0f32, 16.0f32, 16.0f32) { return "" }
+    g_fill(lx + 134.0f32, ty + 52.0f32, 16.0f32, 16.0f32, 0xFFFFFF60u32)
+    let name = g_spawner_name(entity)
+    let whole = bps / 100u32
+    let frac = bps % 100u32
+    "${name} (${whole}.${frac / 10u32}${frac % 10u32}%)"
+}
+
 /// Renders one of the 8 Mystical Agriculture container screens.
 pub fn render_node_screen(
     cat: MaCatalog,
+    rb: MaRecipeBook,
     cfg: MaConfig,
     n: MaNode,
     ench_preview: MaStack,
@@ -179,7 +233,7 @@ pub fn render_node_screen(
     carried: MaStack,
     mx: f32,
     my: f32,
-) -> MenuClick needs { marrow.Ui, marrow.WorldRead, marrow.Assets } {
+) -> MenuClick needs { marrow.Core, marrow.Ui, marrow.WorldRead, marrow.Assets } {
     let (vw, vh) = marrow.Ui.viewport()
     let pw: f32 = 176.0f32
     let ph: f32 = if n.kind == BE_TINKERING_TABLE { 197.0f32 } else if n.kind == BE_ENCHANTER { 177.0f32 } else { 194.0f32 }
@@ -200,6 +254,8 @@ pub fn render_node_screen(
     let act: MenuClick = MenuClick.none()
     let hovered: MaStack = stack_empty()
     let energy_tip: bool = false
+    let fuel_tip: bool = false
+    let spawner_tip: str = ""
     let upg_empty_tip: bool = false
     let inv_y: f32 = ty + 111.0f32
 
@@ -249,6 +305,8 @@ pub fn render_node_screen(
         let fuel = machine_fuel_slot(n.kind)
         g_slot(th, "ma_m_fuel", n.slots[fuel], fuel.to_i32(), lx + 29.0f32, ty + 55.0f32, mx, my, mut act, mut hovered)
         g_draw_flame(lx + 31.0f32, ty + 39.0f32, g_ratio(n.fuel_left, n.fuel_item_value))
+        let show_fuel = n.fuel_left > 0i32 || n.kind == BE_HARVESTER || n.kind == BE_SOUL_EXTRACTOR
+        fuel_tip = show_fuel && g_in_rect(mx, my, lx + 31.0f32, ty + 40.0f32, 14.0f32, 13.0f32)
         if n.kind == BE_HARVESTER {
             let i: u64 = 0u64
             while i < 15u64 {
@@ -268,7 +326,9 @@ pub fn render_node_screen(
             }
             let arrow_x: f32 = if ore { 104.0f32 } else { 98.0f32 }
             kit_vanilla.mc_progress_arrow_sdk("ma_m_arr", g_ratio(n.progress, processing_time(cat, n)), lx + arrow_x, y)
-            if n.kind != BE_SPAWNER {
+            if n.kind == BE_SPAWNER {
+                spawner_tip = g_spawner_preview(rb, n.slots[0u64], lx, ty, mx, my)
+            } else {
                 let out: u64 = if ore { 3u64 } else { 2u64 }
                 let output_x: f32 = if ore { 139.0f32 } else { 133.0f32 }
                 g_slot(th, "ma_m_out", n.slots[out], out.to_i32(), lx + output_x, y, mx, my, mut act, mut hovered)
@@ -295,6 +355,12 @@ pub fn render_node_screen(
             let l2: str = ma_lang_args("", "tooltip.mysticalagriculture.machine_fuel_rate", "Fuel Usage: %s/t", "${rates.cost} FE", "")
             let lines: [str; 2] = [l1, l2]
             menu_hint("ma_fe_tip", l0, lines)
+        } else if fuel_tip {
+            let lines: [str; 0] = []
+            menu_hint("ma_fuel_tip", "${n.fuel_left} FE", lines)
+        } else if !spawner_tip.is_empty() {
+            let lines: [str; 0] = []
+            menu_hint("ma_spawner_tip", spawner_tip, lines)
         } else if upg_empty_tip {
             let hint: str = ma_lang("", "tooltip.mysticalagriculture.upgrade_slot_hint", "Insert a Machine Upgrade")
             let upg_lbl: str = ma_lang("", "container.mysticalagriculture.upgrade_slot", "Upgrade Slot")

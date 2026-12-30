@@ -93,3 +93,22 @@ test "server sends the selected RGB palette on join and replaces it for connecte
         assert rc.vessels.len() == 1u64 && rc.vessels[0u64].rgba_le == marrow.pack_rgba_le(0x000000FFu32)
     }
 }
+
+// A remote client also receives WorldLoad. The host rejects the server-only
+// tag service there; a denied call quarantines the entire mod on that client.
+priv layer RemoteWorldLoad: marrow.Data needs { marrow.Data } {
+    fn resolved_tag_entries(_kind: u8, _tag: u64, mut _out: [u64]) -> i64 {
+        assert false
+        -1i64
+    }
+    ..
+}
+
+test "remote world load does not query server-only resolved tags" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        provide { RemoteWorldLoad } { on_world_load() }
+    }
+}

@@ -124,6 +124,68 @@ test "simhost_infusion_and_awakening_altars_atomic_craft" {
     }
 }
 
+test "awakening accepts swapped pedestal and vessel positions but rejects a fifth of either kind" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let ai = world_upsert_node(mut sl[0u64].world, pos_key(0i32, 5i32, 64i32, 5i32), BE_AWAKENING_ALTAR, 2u8)
+        let center = ma_hash("supremium_block")
+        let dust = ma_hash("cognizant_dust")
+        let essences = [ma_hash("fire_essence"), ma_hash("water_essence"), ma_hash("air_essence"), ma_hash("earth_essence")]
+        sl[0u64].world.nodes[ai].slots[0u64] = stack_new(center, 1u32, 0u32)
+        // Southeast holds dust; the fire vessel sits west of the altar.
+        let peds = [0u64; 4]
+        let vessels = [0u64; 4]
+        let i = 0u64
+        while i < 4u64 {
+            let (px, pz) = if i == 0u64 { AWAKENING_VESSEL_OFFSETS[i] } else { AWAKENING_PED_OFFSETS[i] }
+            let (vx, vz) = if i == 0u64 { AWAKENING_PED_OFFSETS[i] } else { AWAKENING_VESSEL_OFFSETS[i] }
+            peds[i] = world_upsert_node(mut sl[0u64].world, pos_key(0i32, 5i32 + px, 64i32, 5i32 + pz), BE_AWAKENING_PEDESTAL, 2u8)
+            vessels[i] = world_upsert_node(mut sl[0u64].world, pos_key(0i32, 5i32 + vx, 64i32, 5i32 + vz), BE_ESSENCE_VESSEL, 2u8)
+            sl[0u64].world.nodes[peds[i]].slots[0u64] = stack_new(dust, 1u32, 0u32)
+            sl[0u64].world.nodes[vessels[i]].slots[0u64] = stack_new(essences[i], 40u32 + i.to_u32(), 0u32)
+            i += 1u64
+        }
+
+        // Keep all stacks identical: only the participant kinds change between trials.
+        let trial = 0u64
+        while trial < 3u64 {
+            sl[0u64].world.nodes[peds[0u64]].kind = if trial == 0u64 { BE_ESSENCE_VESSEL } else { BE_AWAKENING_PEDESTAL }
+            sl[0u64].world.nodes[vessels[0u64]].kind = if trial == 1u64 { BE_AWAKENING_PEDESTAL } else { BE_ESSENCE_VESSEL }
+            sl[0u64].world.nodes[ai].active = true
+            sl[0u64].world.nodes[ai].progress = ALTAR_CRAFT_TICKS - 1i32
+            tick_altar(mut sl[0u64], ai)
+            let altar = sl[0u64].world.nodes[ai]
+            assert !altar.active && altar.progress == 0i32 && altar.preview_hash == 0u64
+            let valid = trial == 2u64
+            if valid {
+                assert stack_is_empty(altar.slots[0u64])
+                assert altar.slots[1u64].item_hash == ma_hash("awakened_supremium_block") && altar.slots[1u64].count == 1u32
+            } else {
+                assert altar.slots[0u64].item_hash == center && altar.slots[0u64].count == 1u32
+                assert stack_is_empty(altar.slots[1u64])
+            }
+            i = 0u64
+            while i < 4u64 {
+                let ped = sl[0u64].world.nodes[peds[i]].slots[0u64]
+                if valid { assert stack_is_empty(ped) }
+                else { assert ped.item_hash == dust && ped.count == 1u32 }
+                let vessel = sl[0u64].world.nodes[vessels[i]].slots[0u64]
+                let remaining = if valid { 30u32 } else { 40u32 }
+                assert vessel.item_hash == essences[i] && vessel.count == remaining + i.to_u32()
+                i += 1u64
+            }
+            trial += 1u64
+        }
+    }
+}
+
 priv fn start_stone_seed_infusion(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, x: i32) needs {
     marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save
 } {

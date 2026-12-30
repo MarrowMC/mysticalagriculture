@@ -93,7 +93,9 @@ pub fn tick_harvester(mut st: MaLiveState, mut n: MaNode, rates: MachineRates) -
     if marrow.WorldRead.redstone_get(n.pos.dim, n.pos.x, n.pos.y, n.pos.z) > 0u8 { return false }
     // Unlike processors, the harvester scans only *after* the threshold and
     // can start its next interval on the very same tick.
-    let due = n.progress > rates.ticks
+    // Awakened truncates 100 * 0.005 to zero for scans, not the displayed interval.
+    let threshold = if rates.tier == 6u8 { 0i32 } else { rates.ticks }
+    let due = n.progress > threshold
     if due {
         let range = 1i32 + upgrade_added_range(rates.tier)
         let index = n.scan_index

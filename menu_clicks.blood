@@ -64,7 +64,9 @@ priv fn click_context(cat: MaCatalog, menu: ServerMenu, n: MaNode, click: MenuCl
     } else if player_slot is .Some(index) { menu.pinv[index] } else { stack_empty() }
     let cursor = menu.carried
     let fuel_slot = be_is_powered(n.kind) && slot == machine_fuel_slot(n.kind).to_i32()
-    let route_to_machine = on_player && click.act == ACT_QUICK_MOVE && be_is_powered(n.kind)
+    // HarvesterContainer tests fuel before routing its output slots to the player.
+    let harvest = n.kind == BE_HARVESTER && on_node && slot > 0i32
+    let route_to_machine = click.act == ACT_QUICK_MOVE && ((on_player && be_is_powered(n.kind)) || harvest)
     let cursor_limit = click.act == ACT_PICKUP_MATCHING || (transfer && (on_node || on_player))
     let source_limit = click.act != ACT_PICKUP_MATCHING && !(on_player && swap)
     ClickContext {
@@ -86,13 +88,25 @@ priv fn transact_click(mut st: MaLiveState, mut menu: ServerMenu, ni: u64, click
         if click.act != ACT_PICKUP_ALL && click.act != ACT_PICKUP_HALF && click.act != ACT_QUICK_MOVE { return }
         let .Some(plan) = plan_enchantment(st.cat, st.rb, node) else { return }
         if click.act == ACT_QUICK_MOVE {
-            let remaining = insert_stacks(mut menu.pinv, plan.output, 1u32)
-            if !stack_is_empty(remaining) { menu.pinv = before; return }
+            // Each result occupies one slot. Recompute its level and cost from
+            // the remaining ingredients before trying another book.
+            let current = plan
+            let taken = 0u64
+            while taken < menu.pinv.len() {
+                if !stack_is_empty(insert_player_slots(mut menu.pinv, current.output, 1u32, true)) { break }
+                consume_enchantment(mut node, current)
+                taken += 1u64
+                if stack_is_empty(node.slots[2u64]) { break }
+                let .Some(next) = plan_enchantment(st.cat, st.rb, node) else { break }
+                if next.output.item_hash != plan.output.item_hash { break }
+                current = next
+            }
+            if taken == 0u64 { return }
         } else {
             if !stack_is_empty(cursor) { return }
             cursor = plan.output
+            consume_enchantment(mut node, plan)
         }
-        consume_enchantment(mut node, plan)
     } else {
         let ctx = click_context(st.cat, menu, node, click, creative)
         let outcome = if click.act == ACT_QUICK_MOVE && be_is_powered(node.kind)

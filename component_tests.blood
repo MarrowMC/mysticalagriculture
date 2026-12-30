@@ -24,6 +24,7 @@ test "simhost_mcp1_components_and_custom_crafting" {
         // Infusion crystal crafting: 4 inferium_essence + crystal -> prudentium_essence + crystal(used=1)
         let h_inf: u64 = ma_hash("inferium_essence")
         let h_cry: u64 = ma_hash("infusion_crystal")
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "mysticalagriculture:infusion_crystals", [h_cry, cat.h_master_crystal])
         let slots: Vec<marrow.StackHandle> = Vec.new<marrow.StackHandle>()
         slots.push(marrow.stack_handle_empty())
         slots.push(stack_to_handle(stack_new(h_inf, 1u32, 0u32)))

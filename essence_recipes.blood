@@ -213,14 +213,6 @@ pub fn load_conversions(cat: MaCatalog) -> Vec<EssenceConversion> needs { marrow
     out
 }
 
-/// Use the first item of a nonempty item tag; never treat the tag hash as an item.
-pub fn first_tag_item(cat: MaCatalog, tag: u64) -> Option<u64> needs { marrow.Data } {
-    if item_tag_override(cat, tag) is .Some(i) { return cat.item_overrides[i].first }
-    let first: [u64; 1] = [0u64]
-    if marrow.Data.tag_entries(marrow.TAG_KIND_ITEM, tag, mut first) <= 0i64 || first[0u64] == 0u64 { return .None }
-    .Some(first[0u64])
-}
-
 priv fn matches_conversion(cat: MaCatalog, r: EssenceConversion, grid: marrow.CraftInput, mirror: bool) -> bool needs { marrow.WorldRead, marrow.Data } {
     let width = r.width.to_u64()
     let pattern: [u8] = r.pattern
@@ -263,7 +255,7 @@ pub fn conversion_result(cat: MaCatalog, rb: MaRecipeBook, grid: marrow.CraftInp
         while i < rb.conversions.len() {
             let r: view EssenceConversion = rb.conversions[i]
             if r.width == grid.width && r.pattern.len() == total && matches_conversion(cat, r, grid, pass == 1u8) {
-                let item = if r.result.kind == ING_TAG { first_tag_item(cat, r.result.hash) ?? 0u64 } else { r.result.hash }
+                let item = if r.result.kind == ING_TAG { first_tag_item(r.result.hash) ?? 0u64 } else { r.result.hash }
                 if item != 0u64 { return .Some(stack_new(item, r.count, 0u32)) }
             }
             i += 1u64

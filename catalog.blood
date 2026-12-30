@@ -72,6 +72,10 @@ pub struct MaCatalog {
     pub harvest_tools: Vec<HarvestToolSpec>
     /// Block hashes of the 6 infused farmlands (index `0..6` -> tier `1..=6`).
     pub farmlands: [u64; 6]
+    // Server-resolved block membership, replaced together on datapack reload.
+    always_effective: Set<u64>
+    sickle_blocks: Set<u64>
+    growth_blocks: Set<u64>
     /// Block hashes of the 6 growth accelerators (index `0..6` -> range `9..54`).
     pub accelerators: [u64; 6]
     /// Item hashes of the 6 machine upgrades (index `0..6` -> tier `1..=6`).
@@ -119,7 +123,6 @@ pub struct MaCatalog {
     /// Fire essence hash.
     pub h_fire_ess: u64
     pub vessel_colors: [u32; 4]
-    item_overrides: Vec<ItemTagOverride>
     /// Awakened Supremium armor set (boots, legs, chest, helm).
     pub h_awk_armor: [u64; 4]
     /// `mysticalagriculture:mystical_enlightenment` enchantment hash.
@@ -140,8 +143,6 @@ pub struct MaCatalog {
     pub h_mc_ench_book: u64
     /// `minecraft:hoes` tag.
     pub h_tag_hoes: u64
-    /// `mysticalagriculture:infusion_crystals` tag.
-    pub h_tag_crystals: u64
     /// `minecraft:wither` entity.
     pub h_ent_wither: u64
     /// `minecraft:ender_dragon` entity.
@@ -293,6 +294,7 @@ pub fn MaCatalog.new() -> MaCatalog {
     MaCatalog {
         crops, crop_by_block, crop_by_seed, crop_by_essence,
         augments, souls, soul_entities, tinkerables, watering_cans, harvest_tools,
+        always_effective: Set.new<u64>(), sickle_blocks: Set.new<u64>(), growth_blocks: Set.new<u64>(),
         farmlands: [
             ma_hash("inferium_farmland"), ma_hash("prudentium_farmland"),
             ma_hash("tertium_farmland"), ma_hash("imperium_farmland"),
@@ -345,7 +347,6 @@ pub fn MaCatalog.new() -> MaCatalog {
         h_water_ess: ma_hash("water_essence"),
         h_fire_ess: ma_hash("fire_essence"),
         vessel_colors: DEFAULT_VESSEL_COLORS,
-        item_overrides: Vec.new<ItemTagOverride>(),
         h_awk_armor: [
             ma_hash("awakened_supremium_boots"),
             ma_hash("awakened_supremium_leggings"),
@@ -361,7 +362,6 @@ pub fn MaCatalog.new() -> MaCatalog {
         h_mc_book: mc_hash("book"),
         h_mc_ench_book: mc_hash("enchanted_book"),
         h_tag_hoes: mc_hash("hoes"),
-        h_tag_crystals: ma_hash("infusion_crystals"),
         h_ent_wither: mc_hash("wither"),
         h_ent_dragon: mc_hash("ender_dragon"),
         h_ent_player: mc_hash("player"),

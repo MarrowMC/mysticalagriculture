@@ -439,3 +439,37 @@ test "menus retain component patches above the display snapshot limit" {
         assert std.hash.xxh64(raw.view_of(), 0u64) == std.hash.xxh64(patch.view_of(), 0u64)
     }
 }
+
+test "shift-click enchants successive books into free slots, stopping before an unpaid result" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let pos = pos_key(0i32, 1i32, 64i32, 0i32)
+        let n = MaNode.new(pos, BE_ENCHANTER, 2u8)
+        n.slots[0u64] = stack_new(mc_hash("spider_eye"), 84u32, 0u32)
+        n.slots[1u64] = stack_new(ma_hash("experience_essence"), 448u32, 0u32)
+        n.slots[2u64] = stack_new(mc_hash("book"), 3u32, 0u32)
+        sl[0u64].world.nodes.push(n)
+        let menu = ServerMenu.new(1u32, SCREEN_ENCHANTER, pos, 1u32)
+        let click = MenuClick { vslot: VSLOT_ENCH_OUT, act: ACT_QUICK_MOVE, arg: 0u8 }
+        menu.pinv = [stack_new(mc_hash("coal"), 64u32, 0u32); 36]
+        transact_click(mut sl[0u64], mut menu, 0u64, click, false)
+        assert sl[0u64].world.nodes[0u64] == n
+        menu.pinv = [stack_empty(); 36]
+        transact_click(mut sl[0u64], mut menu, 0u64, click, false)
+        assert menu.pinv[8u64].item_hash == mc_hash("enchanted_book")
+        assert menu.pinv[7u64].item_hash == mc_hash("enchanted_book")
+        assert menu.pinv[8u64].meta_id != menu.pinv[7u64].meta_id
+        assert stack_is_empty(menu.pinv[6u64]) && stack_is_empty(menu.carried)
+        let after = sl[0u64].world.nodes[0u64]
+        assert after.slots[2u64] == stack_new(mc_hash("book"), 1u32, 0u32)
+        assert stack_is_empty(after.slots[0u64]) && stack_is_empty(after.slots[1u64])
+    }
+}

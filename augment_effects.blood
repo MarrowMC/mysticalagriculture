@@ -303,7 +303,8 @@ pub fn apply_absorption(pid: u32, amp: u8) needs { marrow.WorldRead, marrow.Worl
     let now: i64 = wi.game_time
     let last: i64 = absorb_last_tick(eid)
     if !absorption_ready(last, now) { return }
-    if !marrow.WorldWrite.player_effect(pid.to_u64(), mc_hash("absorption"), ABSORB_EFFECT_DURATION, amp, true, false) { return }
+    // Even a stronger active potion that rejects this attempt starts the cooldown.
+    let _ = marrow.WorldWrite.player_effect(pid.to_u64(), mc_hash("absorption"), ABSORB_EFFECT_DURATION, amp, true, false)
     let raw: [u8; 8] = absorb_encode_last(now)
     let _: bool = marrow.WorldWrite.entity_data_set(eid, raw)
 }
@@ -334,7 +335,9 @@ pub fn growth_cube_cell_enabled(roll100: u32) -> bool {
 /// (`state.is(BlockTags.CROPS)`) and use `WorldWrite.random_tick_block`.
 pub fn growth_cube_tick(cat: MaCatalog, cfg: MaConfig, mut rng: prim.SplitMix64, dim: i32, cx: i32, cy: i32, cz: i32) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     let ids = block_identities()
-    let crops_tag: u64 = mc_hash("crops")
+    if cat.growth_blocks.is_empty() { return }
+    let happy = mc_hash("happy_villager")
+    let zero = marrow.Vec3d { x: 0.0, y: 0.0, z: 0.0 }
     let dy: i32 = -GROWTH_CUBE_RANGE
     while dy <= GROWTH_CUBE_RANGE {
         let dz: i32 = -GROWTH_CUBE_RANGE
@@ -346,14 +349,16 @@ pub fn growth_cube_tick(cat: MaCatalog, cfg: MaConfig, mut rng: prim.SplitMix64,
                     let sid: u32 = marrow.WorldRead.get_block(dim, p.x, p.y, p.z)
                     if sid != 0u32 {
                         let bh = scan_block_hash(mut ids, sid)
-                        if bh != 0u64 {
+                        if cat.growth_blocks.contains(bh) {
                             if cat_find_crop_by_block(cat, bh) is .Some(ci) {
                                 let rng_sb: prim.SplitMix64 = rng
                                 let _: bool = try_random_tick_ma_crop(cat, cfg, mut rng_sb, ci, p, sid)
                                 rng = rng_sb
-                            } else if marrow.Data.tag_has(crops_tag, resource.key_from_bits(bh)) {
-                                let _: bool = marrow.WorldWrite.random_tick_block(dim, p.x, p.y, p.z)
+                            } else {
+                                let _ = marrow.WorldWrite.random_tick_block(dim, p.x, p.y, p.z)
                             }
+                            let at = marrow.Vec3d { x: p.x.to_f64() + rng.next_f64(), y: p.y.to_f64(), z: p.z.to_f64() + rng.next_f64() }
+                            let _ = marrow.WorldWrite.spawn_particle(dim, happy, at, zero, 0.1f32, 1u32, 0u64, 0u32)
                         }
                     }
                 }

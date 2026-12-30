@@ -104,8 +104,8 @@ test "crop availability, reprocessing and ore material resolution are independen
 
 test "secondary drops use matching farmland or awakened supremium, not a higher ordinary tier" {
     let cfg = MaConfig.default()
-    assert roll_crop_drops(false, 2u8, 3u8, cfg, 1000u32, 1000u32, 9999u32) == (1u32, 1u32, 0u32)
-    assert roll_crop_drops(false, 2u8, 6u8, cfg, 1999u32, 1999u32, 9999u32) == (2u32, 2u32, 0u32)
+    assert roll_crop_drops(false, 2u8, default_soil(3u8), cfg, 1000u32, 1000u32, 9999u32) == (1u32, 1u32, 0u32)
+    assert roll_crop_drops(false, 2u8, default_soil(6u8), cfg, 1999u32, 1999u32, 9999u32) == (2u32, 2u32, 0u32)
 }
 
 test "accelerators removed outside block break cannot tick a stale column" {
@@ -142,7 +142,7 @@ test "accelerator variance rounds whole seconds before ticks and never stalls" {
     assert early > 0u32 && early < i
 }
 
-priv fn use_can(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, item: u64, meta: u32) -> bool needs {
+priv fn use_can(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, item: u64, meta: u32, flags: u32) -> bool needs {
     marrow.Core, marrow.WorldRead, marrow.WorldWrite
 } {
     let ev: marrow.EventContext = marrow.event_context_empty()
@@ -152,6 +152,7 @@ priv fn use_can(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32,
     ev.y = 64i32
     ev.face = 1u8
     ev.hook_id = 35u16
+    ev.flags = flags
     marrow.sim_set_event_context(sim, ev)
     marrow.sim_set_event_cancelled(sim, false)
     on_item_action()
@@ -174,15 +175,15 @@ test "watering cooldown applies to listed players even with automation disabled"
         let item = ma_hash("watering_can")
         let meta = write_watering_can(0u32, true, false)
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(stack_new(item, 1u32, meta)))
-        assert use_can(sim, 1u32, item, meta)
+        assert use_can(sim, 1u32, item, meta, 0u32)
         assert marrow.WorldRead.player_item_cooldown(1u32, item) > 0.0f32
-        assert !use_can(sim, 1u32, item, meta)
+        assert !use_can(sim, 1u32, item, meta, 0u32)
         assert marrow.WorldWrite.player_set_item_cooldown(1u32, item, 0i32)
-        assert use_can(sim, 1u32, item, meta)
+        assert use_can(sim, 1u32, item, meta, 0u32)
     }
 }
 
-test "unmirrored host watering needs permission, filled metadata and ten ticks between pulses" {
+test "synthetic watering needs permission, filled metadata and ten ticks between pulses" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
     marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
@@ -192,16 +193,19 @@ test "unmirrored host watering needs permission, filled metadata and ten ticks b
         on_world_load()
         let item = ma_hash("watering_can")
         let meta = write_watering_can(0u32, true, false)
-        assert !use_can(sim, 37u32, item, meta)
+        assert !use_can(sim, 37u32, item, meta, marrow.EV_FLAG_SYNTHETIC)
         marrow.Save.cfg_set("ma.fakePlayerWatering", "true")
         on_config_reload()
-        assert !use_can(sim, 37u32, item, 0u32)
-        assert use_can(sim, 37u32, item, meta)
+        assert !use_can(sim, 37u32, item, 0u32, marrow.EV_FLAG_SYNTHETIC)
+        // Missing player mirrors alone must never grant automation privileges.
+        assert !use_can(sim, 37u32, item, meta, 0u32)
+        assert !use_can(sim, 37u32, item, write_watering_can(0u32, true, true), marrow.EV_FLAG_SYNTHETIC)
+        assert use_can(sim, 37u32, item, meta, marrow.EV_FLAG_SYNTHETIC)
         let i: u32 = 0u32
         while i < 9u32 { on_server_tick(); i += 1u32 }
-        assert !use_can(sim, 37u32, item, meta)
+        assert !use_can(sim, 37u32, item, meta, marrow.EV_FLAG_SYNTHETIC)
         on_server_tick()
-        assert use_can(sim, 37u32, item, meta)
+        assert use_can(sim, 37u32, item, meta, marrow.EV_FLAG_SYNTHETIC)
     }
 }
 
