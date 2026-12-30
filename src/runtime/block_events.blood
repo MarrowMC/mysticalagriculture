@@ -20,14 +20,14 @@ pub fn on_block_place() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
         let f: u8 = state_facing(ev.block_state_id)
         let _ = world_upsert_node(mut sl[0u64].world, pos, kind, f)
         register_node_ports(pos, kind)
-        mark_world_changed(mut sl[0u64])
+        mark_world_changed(mut sl[0u64].journal)
         return
     }
     let at: u8 = cat_accelerator_tier(sl[0u64].cat, bh)
     if at > 0u8 {
-        let delay: u32 = accelerator_delay(sl[0u64].cfg.growth_accelerator_cooldown, mut sl[0u64].rng)
+        let delay: u32 = accelerator_delay(sl[0u64].settings.active.growth_accelerator_cooldown, mut sl[0u64].rng)
         world_upsert_accel(mut sl[0u64].world, pos, at, delay)
-        mark_world_changed(mut sl[0u64])
+        mark_world_changed(mut sl[0u64].journal)
     }
 }
 
@@ -49,24 +49,24 @@ pub fn on_block_break() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
             if world_remove_node(mut sl[0u64].world, pos) is .Some(n) {
                 unregister_node_ports(pos, n.kind)
                 drop_node_contents(mut sl[0u64], pos, n)
-                mark_world_changed(mut sl[0u64])
+                mark_world_changed(mut sl[0u64].journal)
             }
         } else {
             let n: MaNode = sl[0u64].world.nodes[ni]
-            if !release_node_contents(sl[0u64], mut n) {
+            if !release_node_contents(sl[0u64].journal, mut n) {
                 sl[0u64].world.nodes[ni] = n
-                mark_world_changed(mut sl[0u64])
+                mark_world_changed(mut sl[0u64].journal)
                 marrow.Core.cancel_event()
                 return
             }
             let _ = world_remove_node(mut sl[0u64].world, pos)
             unregister_node_ports(pos, n.kind)
-            mark_world_changed(mut sl[0u64])
+            mark_world_changed(mut sl[0u64].journal)
         }
     }
     if cat_accelerator_tier(sl[0u64].cat, bh) > 0u8 {
         world_remove_accel(mut sl[0u64].world, pos)
-        mark_world_changed(mut sl[0u64])
+        mark_world_changed(mut sl[0u64].journal)
     }
 
     let pid: u32 = ev.player_id
@@ -142,13 +142,13 @@ pub fn on_block_interact() needs { marrow.Core, marrow.WorldRead, marrow.WorldWr
 
 priv fn commit_interaction(mut st: MaLiveState, index: u64, node: MaNode) needs { marrow.Core, marrow.Save } {
     st.world.nodes[index] = node
-    mark_world_changed(mut st)
+    mark_world_changed(mut st.journal)
     marrow.Core.cancel_event()
 }
 
 priv fn install_upgrade(mut st: MaLiveState, index: u64, action: ItemUse) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
     let previous = st.world.nodes[index].upgrade
-    if !stack_is_empty(previous) && meta_is_unmirrored(st, previous.meta_id) {
+    if !stack_is_empty(previous) && meta_is_unmirrored(st.journal, previous.meta_id) {
         marrow.Core.cancel_event()
         return
     }
@@ -158,7 +158,7 @@ priv fn install_upgrade(mut st: MaLiveState, index: u64, action: ItemUse) needs 
     hk_cache_meta(mut st, held.meta_id)
     let pos = st.world.nodes[index].pos
     if !stack_is_empty(previous) { hk_give_or_queue(mut st, action.player, pos, previous) }
-    mark_world_changed(mut st)
+    mark_world_changed(mut st.journal)
     marrow.Core.cancel_event()
 }
 
@@ -177,7 +177,7 @@ priv fn use_altar_slot(mut st: MaLiveState, index: u64, kind: u8, action: ItemUs
         node.active = true
         let _ = marrow.WorldWrite.player_swing(action.player, 0u8)
     } else {
-        if meta_is_unmirrored(st, previous.meta_id) { marrow.Core.cancel_event(); return }
+        if meta_is_unmirrored(st.journal, previous.meta_id) { marrow.Core.cancel_event(); return }
         let left = give_or_drop_player(st.cat, action.player, previous)
         node.slots[slot] = stack_new(previous.item_hash, left, previous.meta_id)
         if altar && left == 0u32 {
@@ -195,7 +195,7 @@ priv fn use_essence_vessel(mut st: MaLiveState, index: u64, action: ItemUse) nee
     let held = action.stack
     if stack_is_empty(held) {
         if stack_is_empty(current) { return }
-        if meta_is_unmirrored(st, current.meta_id) { marrow.Core.cancel_event(); return }
+        if meta_is_unmirrored(st.journal, current.meta_id) { marrow.Core.cancel_event(); return }
         let left = give_or_drop_player(st.cat, action.player, current)
         node.slots[0u64] = stack_new(current.item_hash, left, current.meta_id)
     } else {

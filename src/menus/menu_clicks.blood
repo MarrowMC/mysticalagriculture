@@ -38,9 +38,9 @@ pub fn handle_menu_click(mut st: MaLiveState, pid: u32, screen: u16, click: Menu
         return
     }
     let (_, creative) = hk_player_alive_creative(pid)
-    if !st.unmirrored_meta.is_empty() {
+    if !st.journal.unmirrored.is_empty() {
         retry_component_mirror(mut st)
-        if node_has_unmirrored_meta(st, st.world.nodes[ni]) || meta_is_unmirrored(st, st.menus[mi].carried.meta_id) { return }
+        if node_has_unmirrored_meta(st.journal, st.world.nodes[ni]) || meta_is_unmirrored(st.journal, st.menus[mi].carried.meta_id) { return }
     }
     let menu = st.menus[mi]
     menu_sync_inventory(mut menu, st.server_tick, false)
@@ -106,7 +106,7 @@ priv fn transact_click(mut st: MaLiveState, mut menu: ServerMenu, ni: u64, click
     st.world.nodes[ni] = node
     if !enchanting { hk_cache_node_metas(mut st, node) }
     if !stack_is_empty(cursor) { hk_cache_meta(mut st, cursor.meta_id) }
-    mark_world_changed(mut st)
+    mark_world_changed(mut st.journal)
     if !stack_is_empty(dropped) { drop_or_queue(mut st, menu.pos, dropped) }
     if node.kind == BE_ENCHANTER { menu_refresh_preview(st, mut menu, node) }
     if enchanting {

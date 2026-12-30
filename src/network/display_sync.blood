@@ -31,45 +31,6 @@ pub struct DisplayNode {
     pub preview_hash: u64
 }
 
-/// Client-side render-only display world. Never shared with the server `MaWorld`.
-pub struct MaDisplayClient {
-    /// Separate client-only world holding only synced display nodes.
-    pub world: MaWorld
-    /// Serial of the last applied snapshot (`0` = none).
-    pub serial: u32
-}
-
-/// Creates an empty `MaDisplayClient`.
-pub fn MaDisplayClient.new() -> MaDisplayClient {
-    MaDisplayClient { world: MaWorld.new(), serial: 0u32 }
-}
-
-/// Per-player server-side snapshot state (never persisted).
-@derive(Copy, Eq)
-pub struct DisplayPeer {
-    /// Player ID owning this cache entry.
-    pub pid: u32
-    /// Earliest server tick when the next snapshot may be sent.
-    pub next_tick: u64
-    /// Hash of the last sent node-content bytes (excluding tag/serial).
-    pub last_hash: u64
-    /// Whether at least one snapshot has been sent to this player.
-    pub has_sent: bool
-}
-
-/// Server-side display sync state stored in `MaLiveState`.
-pub struct MaDisplaySync {
-    /// Bounded per-online-player snapshot caches (pruned when players leave).
-    pub peers: Vec<DisplayPeer>
-    /// Last serial assigned to a display snapshot (`1..=u32::MAX`, `0` unused).
-    pub serial: u32
-}
-
-/// Creates an empty `MaDisplaySync`.
-pub fn MaDisplaySync.new() -> MaDisplaySync {
-    MaDisplaySync { peers: Vec.new<DisplayPeer>(), serial: 0u32 }
-}
-
 /// Returns `true` for block entity kinds whose render state is display-synced.
 @budget(max_heap_allocs: 0)
 pub fn be_is_display_kind(kind: u8) -> bool {
@@ -211,45 +172,6 @@ priv fn display_serial_newer(inc: u32, cur: u32) -> bool {
     d > 0i64 && d < 2147483648i64
 }
 
-@budget(max_heap_allocs: 0)
-priv fn display_pid_online(pids: [u32], pid: u32) -> bool {
-    let i: u64 = 0u64
-    while i < pids.len() {
-        if pids[i] == pid { return true }
-        i += 1u64
-    }
-    false
-}
-
-priv fn display_peer_index(s: MaDisplaySync, pid: u32) -> Option<u64> {
-    let i: u64 = 0u64
-    while i < s.peers.len() {
-        if s.peers[i].pid == pid { return .Some(i) }
-        i += 1u64
-    }
-    .None
-}
-
-/// Clears all per-player caches while preserving the monotonic server serial
-/// (call on world load instead of constructing a fresh `MaDisplaySync`).
-pub fn display_sync_reset_peers(mut s: MaDisplaySync) {
-    s.peers.clear()
-}
-
-/// Drops a player's server cache entry (optional explicit call on player leave).
-pub fn display_sync_forget(mut s: MaDisplaySync, pid: u32) {
-    let i: u64 = 0u64
-    while i < s.peers.len() {
-        if s.peers[i].pid == pid {
-            let last: u64 = s.peers.len() - 1u64
-            if i != last { s.peers[i] = s.peers[last] }
-            let _ = try s.peers.pop()
-            return
-        }
-        i += 1u64
-    }
-}
-
 // Collects at most `DISPLAY_MAX_NODES` public visible display nodes for `pid`: same
 // dimension, node chunk loaded, chunk tracked by the player, and within 64 blocks.
 priv fn display_collect(w: MaWorld, pid: u32, mut out: Vec<DisplayNode>) needs { marrow.WorldRead } {
@@ -288,69 +210,43 @@ priv fn display_collect(w: MaWorld, pid: u32, mut out: Vec<DisplayNode>) needs {
     }
 }
 
-/// Server tick entry: sends changed complete snapshots to online players at most once per
-/// `DISPLAY_SYNC_PERIOD` ticks. Empty snapshots clear removed/unloaded nodes on the client.
-pub fn display_sync_tick(mut sync: MaDisplaySync, w: MaWorld, tick: u64, chan_s2c: u64, pids: [u32]) needs { marrow.WorldRead, marrow.Net } {
-    let count = pids.len()
-    // Prune caches for players no longer online.
-    let qi: u64 = 0u64
-    while qi < sync.peers.len() {
-        if !display_pid_online(pids, sync.peers[qi].pid) {
-            let last: u64 = sync.peers.len() - 1u64
-            if qi != last { sync.peers[qi] = sync.peers[last] }
-            let _ = try sync.peers.pop()
-        } else {
-            qi += 1u64
-        }
+// Suppress an initial empty view, but send an empty one to clear an old view.
+// A failed send advances neither the serial nor the recipient's content hash.
+priv fn publish_display(mut sync: MaDisplaySync, index: u64, nodes: [DisplayNode], channel: u64, tick: u64) needs { marrow.WorldRead, marrow.Net } {
+    let peer = sync.peers[index]
+    sync.peers[index].next_tick = tick + DISPLAY_SYNC_PERIOD
+    if nodes.is_empty() && peer.last_sent.is_none() { return }
+    let serial = if sync.serial == 4294967295u32 { 1u32 } else { sync.serial + 1u32 }
+    let bytes = encode_display_snapshot(serial, nodes)
+    if bytes.len() < 5u64 || bytes.len() > DISPLAY_PACKET_LIMIT { return }
+    // The tag and serial are transport metadata, not part of the visible state.
+    let hash = std.hash.xxh64(bytes.view_of()[5u64..bytes.len()], 0u64)
+    if peer.last_sent == .Some(hash) { return }
+    if !marrow.Net.send_player(peer.pid, channel, bytes.view_of()) {
+        sync.peers[index].next_tick = tick + 1u64
+        return
     }
+    sync.serial = serial
+    sync.peers[index].last_sent = .Some(hash)
+}
+
+pub fn display_sync_tick(mut sync: MaDisplaySync, w: MaWorld, tick: u64, chan_s2c: u64, pids: [u32]) needs { marrow.WorldRead, marrow.Net } {
+    retain_online_peers(mut sync, pids)
     let nodes = Vec.new<DisplayNode>()
-    let pi: u64 = 0u64
-    while pi < count {
-        let pid: u32 = pids[pi]
-        if pid != 0u32 {
-            let idx: u64 = if display_peer_index(sync, pid) is .Some(k) {
-                k
-            } else {
-                sync.peers.push(DisplayPeer { pid, next_tick: 0u64, last_hash: 0u64, has_sent: false })
-                sync.peers.len() - 1u64
-            }
-            let peer: DisplayPeer = sync.peers[idx]
-            if tick >= peer.next_tick {
-                nodes.clear()
-                display_collect(w, pid, mut nodes)
-                if nodes.is_empty() && !peer.has_sent {
-                    peer.next_tick = tick + DISPLAY_SYNC_PERIOD
-                } else {
-                    let next_serial: u32 = if sync.serial == 4294967295u32 { 1u32 } else { sync.serial + 1u32 }
-                    let bytes: Vec<u8> = encode_display_snapshot(next_serial, nodes.view_of())
-                    if bytes.len() == 0u64 || bytes.len() > DISPLAY_PACKET_LIMIT {
-                        peer.next_tick = tick + DISPLAY_SYNC_PERIOD
-                    } else {
-                        let sig: u64 = std.hash.xxh64(bytes.view_of()[5u64..bytes.len()], 0u64)
-                        if peer.has_sent && sig == peer.last_hash {
-                            peer.next_tick = tick + DISPLAY_SYNC_PERIOD
-                        } else if marrow.Net.send_player(pid, chan_s2c, bytes.view_of()) {
-                            sync.serial = next_serial
-                            peer.last_hash = sig
-                            peer.has_sent = true
-                            peer.next_tick = tick + DISPLAY_SYNC_PERIOD
-                        } else {
-                            peer.next_tick = tick + 1u64
-                        }
-                    }
-                }
-                sync.peers[idx] = peer
-            }
-        }
-        pi += 1u64
+    let i = 0u64
+    while i < pids.len() {
+        let pid = pids[i]
+        i += 1u64
+        let .Some(index) = due_display_peer(mut sync, pid, tick) else { continue }
+        nodes.clear()
+        display_collect(w, pid, mut nodes)
+        publish_display(mut sync, index, nodes.view_of(), chan_s2c, tick)
     }
 }
 
 /// Use the same tick roster as player effects. A lone integrated viewer can
 /// already see the world; keep visiting old peers until they are pruned.
 pub fn sync_player_displays(mut st: MaLiveState, players: [u32]) needs { marrow.WorldRead, marrow.Net } {
-    if players.len() <= 1u64 && st.client_pid != 0u32 && st.display_sync.peers.is_empty() { return }
-    let sync = std.mem.replace<MaDisplaySync>(mut st.display_sync, MaDisplaySync.new())
-    display_sync_tick(mut sync, st.world, st.server_tick, st.cat.chan_s2c, players)
-    st.display_sync = move sync
+    if players.len() <= 1u64 && st.viewer.pid != 0u32 && st.display_sync.peers.is_empty() { return }
+    display_sync_tick(mut st.display_sync, st.world, st.server_tick, st.cat.chan_s2c, players)
 }

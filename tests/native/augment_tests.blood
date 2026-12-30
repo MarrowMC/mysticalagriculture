@@ -218,7 +218,7 @@ test "awakened growth emits one happy particle per selected crop and respects ta
         let rng = prim.SplitMix64.new(1u64)
         let check = rng
         assert rng_u32(mut check, 100u32) >= 50u32
-        growth_cube_tick(sl[0u64].cat, sl[0u64].cfg, mut rng, 0i32, 8i32, 64i32, 8i32)
+        growth_cube_tick(sl[0u64].cat, sl[0u64].settings.active, mut rng, 0i32, 8i32, 64i32, 8i32)
     }
     let particles = marrow.sim_spawned_particles(sim)
     assert particles.len() == 1u64

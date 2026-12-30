@@ -396,3 +396,38 @@ test "display queries skip distant chunks and recheck tracking separately for ea
         }
     }
 }
+
+priv layer RejectDisplaySend: marrow.Net needs { marrow.Net } {
+    fn send_player(_pid: u32, _channel: u64, _bytes: [u8]) -> bool { false }
+    ..
+}
+
+test "a refused display update retries next tick without consuming the next serial" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    add_test_player(sim, 1u32, marrow.GAME_MODE_SURVIVAL)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_set_player_tracks_chunk(sim, 1u32, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        let channel = MaCatalog.new().chan_s2c
+        let world = MaWorld.new()
+        let index = world_upsert_node(mut world, pos_key(0i32, 1i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
+        world.nodes[index].slots[0u64] = stack_new(mc_hash("stone"), 1u32, 0u32)
+        let sync = MaDisplaySync.new()
+        ds_tick(mut sync, world, 1u64, channel)
+        assert sync.serial == 1u32 && ds_packet_count(sim, 1u32, channel) == 1u64
+        world.nodes[index].slots[0u64] = stack_new(mc_hash("diamond"), 1u32, 0u32)
+        provide { RejectDisplaySend } { ds_tick(mut sync, world, 11u64, channel) }
+        assert sync.serial == 1u32
+        ds_tick(mut sync, world, 12u64, channel)
+        assert ds_packet_count(sim, 1u32, channel) == 2u64
+        let bytes = ds_last_packet(sim, 1u32, channel)
+        let .Some((serial, nodes)) = decode_display_packet(bytes.view_of()) else { assert false; return }
+        assert serial == 2u32 && nodes.len() == 1u64
+        assert nodes[0u64].stack == stack_new(mc_hash("diamond"), 1u32, 0u32)
+        display_sync_tick(mut sync, world, 13u64, channel, [])
+        assert sync.peers.is_empty()
+        ds_tick(mut sync, world, 14u64, channel)
+        assert ds_packet_count(sim, 1u32, channel) == 3u64 && sync.serial == 3u32
+    }
+}

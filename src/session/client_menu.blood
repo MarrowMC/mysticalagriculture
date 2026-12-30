@@ -17,12 +17,8 @@ priv fn client_menu_serial(menu: ClientMenu) -> u32 {
     }
 }
 
-pub fn reset_client_menu(mut st: MaLiveState) {
-    st.client_menu = .Closed
-}
-
-pub fn show_menu(mut st: MaLiveState, next: MenuView) {
-    let shown = match st.client_menu {
+pub fn show_menu(mut menu: ClientMenu, next: MenuView) {
+    let shown = match menu {
         .Closed => false,
         .Closing { serial } => {
             if serial == next.serial { return }
@@ -30,11 +26,11 @@ pub fn show_menu(mut st: MaLiveState, next: MenuView) {
         },
         .Open { snapshot, visible } => visible && snapshot.serial == next.serial,
     }
-    st.client_menu = .Open { snapshot: next, visible: shown }
+    menu = .Open { snapshot: next, visible: shown }
 }
 
-pub fn client_menu_interactive(st: MaLiveState) -> bool {
-    st.client_menu is .Open { .. }
+pub fn client_menu_interactive(menu: ClientMenu) -> bool {
+    menu is .Open { .. }
 }
 
 priv fn begin_menu_close(mut menu: ClientMenu) -> bool {

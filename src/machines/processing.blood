@@ -52,28 +52,6 @@ pub fn machine_quick_input_valid(cat: MaCatalog, rb: MaRecipeBook, kind: u8, dim
     matches_machine_input(cat, rb, kind, input)
 }
 
-/// A player can remove a partial jar manually; automation must wait for a full jar.
-pub fn machine_extract(cat: MaCatalog, mut n: MaNode, face: u8, item: u64, meta: u32, amount: u32, simulate: bool) -> u32 needs { marrow.WorldRead } {
-    if face > 5u8 || amount == 0u32 { return 0u32 }
-    if be_is_powered(n.kind) {
-        let slot = machine_fuel_slot(n.kind)
-        let fuel = n.slots[slot]
-        if !stack_is_empty(fuel) && (item == 0u64 || (item == fuel.item_hash && meta == fuel.meta_id)) && lookup_fuel(n.pos.dim, fuel.item_hash, fuel.meta_id).0 <= 0i32 {
-            let moved = std.num.min(amount, fuel.count)
-            if !simulate { n.slots[slot] = stack_new(fuel.item_hash, fuel.count - moved, fuel.meta_id) }
-            return moved
-        }
-    }
-    if n.kind == BE_SOUL_EXTRACTOR {
-        let jar = n.slots[2u64]
-        if jar.item_hash != cat.h_soul_jar { return 0u32 }
-        let souls = read_soul_jar(cat, jar.meta_id)
-        let idx = souls.soul_idx.to_u64()
-        if idx >= cat.souls.len() || souls.milli < cat.souls[idx].req_milli { return 0u32 }
-    }
-    node_port_extract_item(mut n, face, item, meta, amount, simulate)
-}
-
 // These three machines consume one or two inputs and append to a single output.
 // Keep the recipe, cost and duration together so a datapack result cannot be
 // processed with the default furnace time or lose its component patch.

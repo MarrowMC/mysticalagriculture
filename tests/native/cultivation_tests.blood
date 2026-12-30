@@ -121,7 +121,7 @@ test "accelerators removed outside block break cannot tick a stale column" {
         world_upsert_accel(mut st[0u64].world, pos_key(0i32, 2i32, 64i32, 2i32), 1u8, 1u32)
         world_upsert_accel(mut st[0u64].world, pos_key(0i32, 3i32, 64i32, 2i32), 1u8, 1u32)
         tick_accelerators(mut st[0u64])
-        assert st[0u64].world.accels.is_empty() && st[0u64].dirty
+        assert st[0u64].world.accels.is_empty() && st[0u64].journal.dirty
     }
 }
 
@@ -256,7 +256,7 @@ test "a stale accelerator revisits its replacement without advancing an unloaded
         world_upsert_accel(mut sl[0u64].world, live, 1u8, 1u32)
         marrow.WorldWrite.set_block(0i32, 3i32, 64i32, 1i32, 402u32)
         marrow.WorldWrite.set_block(0i32, 4i32, 64i32, 1i32, 401u32)
-        sl[0u64].cfg.growth_accelerator_cooldown = 100u32
+        sl[0u64].settings.active.growth_accelerator_cooldown = 100u32
         let expected = prim.SplitMix64.new(71u64)
         sl[0u64].rng = expected
         tick_accelerators(mut sl[0u64])

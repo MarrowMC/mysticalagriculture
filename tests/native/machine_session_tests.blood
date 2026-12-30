@@ -193,7 +193,7 @@ test "harvester replants a mature essence crop and reserves its only seed" {
         let .Some(lease) = claim_live_state() else { assert false; return }
         defer marrow.state_release<MaStateAnchor>(move lease)
         let state = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-        state[0u64].cfg.fertilized_essence_bps = 10000u32
+        state[0u64].settings.active.fertilized_essence_bps = 10000u32
         let node = MaNode.new(pos_key(0i32, 2i32, 64i32, 4i32), BE_HARVESTER, 2u8)
         let pos = pos_key(0i32, 1i32, 64i32, 3i32)
         node.energy = 40i32

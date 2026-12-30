@@ -162,7 +162,7 @@ pub fn on_block_event() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     if ev.kind == marrow.BEV_RANDOM_TICK {
         if cat_find_crop_by_block(sl[0u64].cat, ev.block_hash) is .Some(ci) {
             let rng_b: prim.SplitMix64 = sl[0u64].rng
-            let _: bool = try_random_tick_ma_crop(sl[0u64].cat, sl[0u64].cfg, mut rng_b, ci, pos, ev.state)
+            let _: bool = try_random_tick_ma_crop(sl[0u64].cat, sl[0u64].settings.active, mut rng_b, ci, pos, ev.state)
             sl[0u64].rng = rng_b
             return
         }

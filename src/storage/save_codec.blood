@@ -17,17 +17,17 @@ pub const MAX_SAVE_META_BYTES: u64 = 8_388_608u64
 
 // ---- Binary `.msav` persistence (fail-closed) ----
 
-priv fn push_i32_le(mut b: std.bytes.Bytes, v: i32) {
+priv fn append_saved_i32(mut b: std.bytes.Bytes, v: i32) {
     let tmp: [u8; 4] = [0u8; 4]
     wire.put_i32_le(mut tmp, 0u64, v)
     b.push_bytes(tmp)
 }
 
 priv fn push_saved_position(mut b: std.bytes.Bytes, pos: PosKey) {
-    push_i32_le(mut b, pos.dim)
-    push_i32_le(mut b, pos.x)
-    push_i32_le(mut b, pos.y)
-    push_i32_le(mut b, pos.z)
+    append_saved_i32(mut b, pos.dim)
+    append_saved_i32(mut b, pos.x)
+    append_saved_i32(mut b, pos.y)
+    append_saved_i32(mut b, pos.z)
 }
 
 // MAPD and MAS1 v2 cover the entire body, including any component table.
@@ -155,11 +155,11 @@ priv fn write_world_body(mut b: std.bytes.Bytes, w: MaWorld, version: u16, nc: u
         b.push_byte(n.facing)
         b.push_byte(if n.active { 1u8 } else { 0u8 })
         b.push_byte(sc.to_u8())
-        push_i32_le(mut b, n.progress)
-        push_i32_le(mut b, n.energy)
-        push_i32_le(mut b, n.fuel_left)
-        push_i32_le(mut b, n.fuel_item_value)
-        push_i32_le(mut b, n.scan_index)
+        append_saved_i32(mut b, n.progress)
+        append_saved_i32(mut b, n.energy)
+        append_saved_i32(mut b, n.fuel_left)
+        append_saved_i32(mut b, n.fuel_item_value)
+        append_saved_i32(mut b, n.scan_index)
         push_stack_bytes(mut b, n.upgrade)
         let s: u64 = 0u64
         while s < sc {
@@ -342,33 +342,6 @@ pub fn world_decode(src: [u8]) -> Option<MaWorld> {
     match world_decode_with_meta(src) {
         .Some(saved) => .Some(saved.world),
         .None => .None,
-    }
-}
-
-/// Deferred world item drop persisted across save/reload when `WorldWrite.drop_item_ex` fails.
-@derive(Copy, Eq)
-pub struct PendingDrop {
-    /// Target block position for the retry drop.
-    pub pos: PosKey
-    /// Remaining undropped stack (`count >= 1`, `meta_id != META_ID_INVALID`).
-    pub stack: MaStack
-}
-
-/// Appends or merges an undropped stack into the bounded `PendingDrop` FIFO queue.
-pub fn pending_drops_push(mut q: Vec<PendingDrop>, pos: PosKey, s: MaStack) {
-    if stack_is_empty(s) || s.meta_id == META_ID_INVALID { return }
-    let rem: u32 = s.count
-    let i: u64 = 0u64
-    while i < q.len() && rem > 0u32 {
-        if q[i].pos == pos && stack_same(q[i].stack, s) && q[i].stack.count < 1_000_000u32 {
-            let take: u32 = std.num.min(rem, 1_000_000u32 - q[i].stack.count)
-            q[i].stack = stack_new(s.item_hash, q[i].stack.count + take, s.meta_id)
-            rem -= take
-        }
-        i += 1u64
-    }
-    if rem > 0u32 && q.len() < MAX_PENDING_DROPS.to_u64() {
-        q.push(PendingDrop { pos, stack: stack_new(s.item_hash, rem, s.meta_id) })
     }
 }
 

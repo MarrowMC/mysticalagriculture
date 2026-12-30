@@ -1,0 +1,46 @@
+namespace mysticalagriculture
+
+// The two blob writes can succeed independently. Only bytes written in this
+// session are safe sources for backfilling process-local component IDs.
+@derive(Copy, Eq)
+pub struct SaveSession {
+    pub world_written: bool
+    pub pending_written: bool
+    pub pending_nonempty: bool
+}
+
+priv fn fresh_save_session(pending_nonempty: bool) -> SaveSession {
+    SaveSession { world_written: false, pending_written: false, pending_nonempty }
+}
+
+// Component IDs are local to one loaded world. Reset the mirror and the
+// retry queue with write access closed until both save records decode.
+pub struct WorldJournal {
+    pub session: Option<SaveSession>
+    pub dirty: bool
+    pub pending: Vec<PendingDrop>
+    pub cache: MaMetaCache
+    pub unmirrored: Set<u32>
+}
+
+pub fn WorldJournal.new() -> WorldJournal {
+    WorldJournal {
+        session: .Some(fresh_save_session(false)), dirty: false,
+        pending: Vec.new<PendingDrop>(), cache: MaMetaCache.new(), unmirrored: Set.new<u32>(),
+    }
+}
+
+priv fn begin_world_restore(mut journal: WorldJournal) {
+    journal.session = .None
+    journal.pending.clear()
+    MaMetaCache.clear(mut journal.cache)
+    journal.unmirrored = Set.new<u32>()
+    journal.dirty = false
+}
+
+// Most event handlers publish immediately. Machine batches coalesce this signal
+// separately and queued refunds may run without the Save capability.
+priv fn mark_world_changed(mut journal: WorldJournal) needs { marrow.Save } {
+    journal.dirty = true
+    marrow.Save.mark_dirty()
+}

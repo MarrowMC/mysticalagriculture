@@ -40,7 +40,7 @@ priv fn replanted_crop_drops(mut st: MaLiveState, pos: PosKey, crop: u64) -> [Ma
     let soil = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y - 1i32, pos.z)
     let farmland = crop_soil(st.cat, state_block_hash(soil))
     let spec: view CropSpec = st.cat.crops[crop]
-    let (essence, seeds, fertilizer) = roll_crop_drops(spec.id == "inferium", spec.tier_val, farmland, st.cfg,
+    let (essence, seeds, fertilizer) = roll_crop_drops(spec.id == "inferium", spec.tier_val, farmland, st.settings.active,
         rng_u32(mut st.rng, 10000u32), rng_u32(mut st.rng, 10000u32), rng_u32(mut st.rng, 10000u32))
     [stack_new(spec.essence_hash, essence, 0u32), stack_new(spec.seed_hash, seeds - 1u32, 0u32),
         stack_new(st.cat.h_fert_essence, fertilizer, 0u32)]

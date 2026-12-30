@@ -376,11 +376,11 @@ test "powered tick spends freshly generated energy and stops without resetting a
         assert running.active && running.progress == 1i32 && running.energy == 20i32
         assert running.fuel_left == 0i32 && running.fuel_item_value == 0i32
         sl[0u64].world.nodes[0u64].slots[2u64] = stack_new(ingot, 64u32, 0u32)
-        sl[0u64].dirty = false
+        sl[0u64].journal.dirty = false
         tick_machine(mut sl[0u64], 0u64, mut ProcessingTick.new())
         let paused = sl[0u64].world.nodes[0u64]
         assert !paused.active && paused.progress == 1i32 && paused.energy == 20i32
-        assert sl[0u64].dirty && paused.slots[0u64] == n.slots[0u64]
+        assert sl[0u64].journal.dirty && paused.slots[0u64] == n.slots[0u64]
         sl[0u64].world.nodes[0u64].slots[2u64] = stack_empty()
         tick_machine(mut sl[0u64], 0u64, mut ProcessingTick.new())
         let finished = sl[0u64].world.nodes[0u64]
@@ -534,7 +534,7 @@ test "machines notify the host once per save tick without skipping any work" {
         sl[0u64].world.nodes.push(burner)
         sl[0u64].server_tick = 19u64
         tick_machine(mut sl[0u64], 1u64, mut ProcessingTick.new())
-        assert sl[0u64].dirty
+        assert sl[0u64].journal.dirty
         assert !take_save_notification(sim)
         sl[0u64].server_tick = 20u64
         let batch = ProcessingTick.new()

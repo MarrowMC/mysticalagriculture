@@ -7,18 +7,32 @@
 | Owner | Entry point | Decision |
 |---|---|---|
 | Model | [world](src/model/world.blood), [IDs](src/model/ids.blood), [stacks](src/model/stacks.blood), [slot rules](src/model/slot_rules.blood) | Shared records, identity and limits. No live session, I/O or host effects. |
-| Runtime | [hooks](src/runtime/hooks.blood), [state](src/runtime/state.blood), [node ticks](src/runtime/node_ticks.blood) | Connect host callbacks to gameplay in tick and shutdown order. |
+| Runtime | [hooks](src/runtime/hooks.blood), [content events](src/runtime/content_events.blood), [node ticks](src/runtime/node_ticks.blood) | Connect host callbacks to gameplay in tick and shutdown order. |
+| Session | [state](src/session/state.blood), [viewer](src/session/viewer.blood), [settings](src/session/settings.blood), [save state](src/session/save_state.blood) | Own data that lives across calls. World loads replace viewer data, not persistent GPU handles, input history or serial counters. |
+| World access | [host queries](src/world/access.blood) | Read the loaded world and translate host block, player and position data. |
 | Catalog | [defs](src/catalog/defs.blood), [crop registration](src/catalog/crop_registration.blood), [crop registry](src/catalog/crop_registry.blood) | What must exist before Minecraft starts versus the block, seed and essence lookups used in a world. |
 | Compatibility | [datapacks](src/compat/datapacks.blood), [crop packs](src/compat/crop_packs.blood) | Which server definitions are valid for this revision. No JSON parsing while matching a recipe or scanning a farm. |
 | Crops | [growth](src/crops/growth.blood), [plants](src/crops/plants.blood), [harvest](src/crops/harvest.blood) | Growth rolls, external plant behavior, harvest rewards. Watering, accelerators, hydration and fertilizer have separate entry points here. |
-| Recipes | [recipe book](src/recipes/data_recipes.blood), [crop recipes](src/recipes/crop_recipes.blood), [altar matching](src/recipes/altar_recipes.blood) | Recipe inputs, outputs and eligibility. Ordered crafting grids and unordered pedestal rings share definitions, not spatial rules. |
+| Recipes | [recipe book](src/recipes/recipe_book.blood), [crop recipes](src/recipes/crop_recipes.blood), [altar matching](src/recipes/altar_recipes.blood) | Recipe inputs, outputs and eligibility. Ordered crafting grids and unordered pedestal rings share definitions, not spatial rules. |
 | Altars and machines | [altars](src/altars/altars.blood), [machine ticks](src/machines/machines.blood), [ports](src/machines/ports.blood) | World participants, progress, energy, slot access and when a result can commit. |
 | Items and equipment | [host stack adapters](src/items/stacks.blood), [components](src/items/components.blood), [item actions](src/equipment/item_actions.blood) | Item identity and component bytes versus what happens when a player uses or wears the stack. |
-| Menus | [server menus](src/menus/menus.blood), [clicks](src/menus/menu_clicks.blood), [client phase](src/menus/client_menu.blood) | Ownership, rollback, cursor refunds and close transitions. |
+| Menus | [session guards](src/session/server_menu.blood), [server menus](src/menus/menus.blood), [clicks](src/menus/menu_clicks.blood), [client phase](src/session/client_menu.blood) | Ownership, rollback, cursor refunds and close transitions. |
 | Transport | [packet IDs](src/protocol/packet_ids.blood), [dispatch](src/network/network.blood), [stack codec](src/protocol/stack_wire.blood), [actions](src/protocol/client_actions.blood) | Stable tags, sender identity, serial checks and bounded replication. |
 | Client | [client callbacks](src/client/client.blood), [GUI](src/client/gui.blood), [rendering](src/client/render.blood) | Local input, presentation and visual snapshots. Speed uses the wearer's local movement input. |
 | Config and storage | [commands](src/runtime/config_events.blood), [config](src/config/config.blood), [persistence](src/storage/persistence.blood), [save codec](src/storage/save_codec.blood) | Settings, durable records and recovery. Keep old worlds readable and do not overwrite failed loads. |
 | World generation | [features](src/worldgen/worldgen.blood), [randomness](src/worldgen/worldgen_random.blood) | Placement, origin-chunk boundaries and deterministic random streams. |
+
+## Ownership and dependencies
+
+Keep new rules in the module that can decide them with the least state. For example, resolving a component for saving needs only the world journal and the save mode. It cannot touch a viewer or a player inventory. Closing menus before the shutdown save belongs to the runtime hook: storage never calls back into menu handling. The renderer uses the authoritative world on an integrated server and the replicated display world on a remote client.
+
+The [recipe records](src/recipes/data_recipes.blood) do not build the tables that use them. The [recipe book](src/recipes/recipe_book.blood) assembles those tables. Likewise, [pack resource reading](src/compat/resources.blood) does not know about crop or palette schemas, and [save sources](src/storage/save_source.blood) read existing blobs without depending on the write path.
+
+Run `python3 -B -m unittest discover -s host` before moving definitions. The [layout test](host/test_source_layout.py) looks for cycles between source files and domains using direct calls, constants and named types. It is a source-level check, not a compiler import graph. It cannot resolve receiver methods or dynamic dispatch. Keep the real build and gameplay checks.
+
+Marrow omits `tests.blood`, `*_tests.blood`, `*_test.blood` and `*_spec.blood` from release fusion. Keep production types in ordinary source files, even when a native test can resolve them.
+
+Session data is grouped by lifetime. The [world journal](src/session/save_state.blood) keeps pending drops, component bytes and permission to write together. The [viewer](src/session/viewer.blood) is replaced at world load, but key history and render resources survive. [Display peers](src/session/display_peers.blood) keep the last **successfully sent** content hash per recipient. A failed send consumes no serial and retries on the next tick.
 
 ## Follow one crop
 
@@ -30,9 +44,9 @@
 
 ## Boundaries to preserve
 
-- [Server tick](src/runtime/hooks.blood#L108): refresh data, retry pending writes, drain local actions, tick nodes and accelerators, then update players and viewers. Do not persist client UI state or reuse a tick-local smelting answer across ticks.
+- [Server tick](src/runtime/hooks.blood#L92): refresh data, retry pending writes, drain local actions, tick nodes and accelerators, then update players and viewers. Do not persist client UI state or reuse a tick-local smelting answer across ticks.
 - [Click commit](src/menus/menu_clicks.blood#L104): inventories and cursors belong to players, machine contents to the world. Stage changes before flushing slots. A failed flush cannot charge ingredients or publish output.
-- [Client menu](src/menus/client_menu.blood): only an open session owns a renderable snapshot. Closing retains its serial so a late snapshot cannot reopen it. The server checks both queued and remote actions against the sender's current session.
+- [Client menu](src/session/client_menu.blood): only an open session owns a renderable snapshot. Closing retains its serial so a late snapshot cannot reopen it. The server checks both queued and remote actions against the sender's current session.
 - [Component identity](src/storage/patch_table.blood): byte equality, not the hash or the previous session's handle, determines whether two patches match. [Saving](src/storage/save_components.blood) prefers live IDs, then cached and unmirrored IDs. [Restoration](src/storage/restore_components.blood) keeps a separate old-to-new mapping for each blob.
 - [Save lifecycle](src/storage/persistence.blood): clearing write access before decoding protects both blobs after a failed load. A partial write keeps the session dirty. [Pending drops](src/storage/drops.blood) must persist the transition to empty so a restart cannot deliver them twice.
 - The host state lease and shared catalog still connect multiple domains. The folders do not enforce isolation at compile time. Keep packet formats in the codecs, never send process-local component handles, and test changes to saves and wire layouts against the existing fingerprints.

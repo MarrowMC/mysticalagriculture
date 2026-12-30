@@ -62,7 +62,7 @@ priv fn use_held_item(mut st: MaLiveState, ev: marrow.EventContext) needs { marr
     let pos = pos_key(ev.dim, ev.x, ev.y, ev.z)
     if held.item_hash == st.cat.h_fert_essence || held.item_hash == st.cat.h_myst_fert {
         let rng = st.rng
-        let grew = apply_ma_fertilizer(st.cat, st.cfg, mut rng, pos, held.item_hash == st.cat.h_myst_fert)
+        let grew = apply_ma_fertilizer(st.cat, st.settings.active, mut rng, pos, held.item_hash == st.cat.h_myst_fert)
         st.rng = rng
         if grew {
             let _ = consume_held(action, 1u32)
@@ -72,7 +72,7 @@ priv fn use_held_item(mut st: MaLiveState, ev: marrow.EventContext) needs { marr
         return
     }
     let tier = cat_essence_tier(st.cat, held.item_hash)
-    if tier >= 1u8 && tier <= 5u8 && st.cfg.essence_farmland_conversion {
+    if tier >= 1u8 && tier <= 5u8 && st.settings.active.essence_farmland_conversion {
         convert_farmland(mut st, action, pos, tier)
         return
     }

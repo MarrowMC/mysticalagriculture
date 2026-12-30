@@ -1,35 +1,5 @@
 namespace mysticalagriculture
 
-// ResourceManager lists one "namespace:path\tdepth\n" row per stack, in ID
-// order. Only load at a revision boundary; never parse JSON during a match.
-priv fn server_resource_rows(prefix: str, suffix: str) -> Option<Vec<str>> needs { marrow.Data } {
-    // The usual palette listing fits in one read. Retry at the reported size if needed.
-    let bytes = Vec.filled<u8>(1024u64, 0u8)
-    let size = marrow.Data.list_data_resources(marrow.DATA_DOMAIN_SERVER, prefix, suffix, mut bytes.view_of_mut())
-    if size == marrow.DATA_RES_ERR_CHANGED { return .None }
-    if size <= 0i64 || size > marrow.DATA_RESOURCE_MAX_BYTES.to_i64() { return .Some(Vec.new<str>()) }
-    if size.to_u64() > bytes.len() {
-        bytes = Vec.filled<u8>(size.to_u64(), 0u8)
-        if marrow.Data.list_data_resources(marrow.DATA_DOMAIN_SERVER, prefix, suffix, mut bytes.view_of_mut()) != size { return .None }
-    }
-    let .Ok { value } = try std.text.from_utf8_slice(bytes.view_of()[0u64..size.to_u64()]) else { return .None }
-    .Some(value.split("\n"))
-}
-
-priv fn server_resource(id: str, index: u32) -> Option<Vec<u8>> needs { marrow.Data } {
-    let raw = Vec.filled<u8>(1024u64, 0u8)
-    let size = marrow.Data.read_data_resource(marrow.DATA_DOMAIN_SERVER, id, index, mut raw.view_of_mut())
-    if size == marrow.DATA_RES_ERR_CHANGED { return .None }
-    if size <= 0i64 || size > marrow.DATA_RESOURCE_MAX_BYTES.to_i64() { return .Some(Vec.new<u8>()) }
-    if size.to_u64() > raw.len() {
-        raw = Vec.filled<u8>(size.to_u64(), 0u8)
-        if marrow.Data.read_data_resource(marrow.DATA_DOMAIN_SERVER, id, index, mut raw.view_of_mut()) != size { return .None }
-    } else {
-        raw.truncate(size.to_u64())
-    }
-    .Some(move raw)
-}
-
 // A single scan can test hundreds of blocks. Resolve the three sets once per
 // datapack revision, not once per cell, and never mix two revisions.
 priv fn block_tag_members(key: u64) -> Option<Set<u64>> needs { marrow.Data } {
@@ -66,44 +36,6 @@ priv fn refresh_datapacks(mut st: MaLiveState) -> bool needs { marrow.Data, marr
     let changed = colors != st.cat.vessel_colors
     st.cat.vessel_colors = colors
     changed
-}
-
-priv struct PackEntry {
-    id: str
-    owner: str
-    path: str
-    layer_index: u32
-}
-
-// Rows identify stacks, not individual layers. Never fall through a malformed
-// replacement to a lower pack that the server intended to replace.
-priv fn pack_entries(folder: str, suffix: str) -> Option<Vec<PackEntry>> needs { marrow.Data } {
-    let result = Vec.new<PackEntry>()
-    let .Some(rows) = server_resource_rows(folder, suffix) else { return .None }
-    let prefix = "${folder}/"
-    let i = 0u64
-    while i < rows.len() {
-        let fields = rows[i].split("\t")
-        i += 1u64
-        if fields.len() != 2u64 { continue }
-        let .Some(depth) = parse_u32_range(fields[1u64], 1u32, 0xFFFF_FFFFu32) else { continue }
-        let parts = fields[0u64].split(":")
-        if parts.len() != 2u64 { continue }
-        let path = parts[1u64]
-        if !path.starts_with(prefix) || !path.ends_with(".json") || path.len() <= prefix.len() + 5u64 { continue }
-        result.push(PackEntry { id: fields[0u64].clone(), owner: parts[0u64].clone(),
-            path: path[prefix.len()..path.len() - 5u64].clone(), layer_index: depth - 1u32 })
-    }
-    .Some(move result)
-}
-
-priv fn pack_object(raw: [u8]) -> bool {
-    let check = std.json.Cursor.new(raw)
-    try {
-        if check.kind()? != .Object { return false }
-        check.skip_value()?
-    } catch { std.json.Bad { .. } => return false }
-    check.at_end()
 }
 
 priv fn reset_datapacks(mut st: MaLiveState) {

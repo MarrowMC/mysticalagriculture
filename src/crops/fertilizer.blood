@@ -74,7 +74,7 @@ pub fn on_dispense(ev: marrow.DispenseEvent) needs { marrow.Core, marrow.WorldRe
     let tp: PosKey = pos_key(ev.dim, ev.x + dx, ev.y + dy, ev.z + dz)
     let instant: bool = ev.item_hash == sl[0u64].cat.h_myst_fert
     let rng_d: prim.SplitMix64 = sl[0u64].rng
-    let grew_d: bool = apply_ma_fertilizer(sl[0u64].cat, sl[0u64].cfg, mut rng_d, tp, instant)
+    let grew_d: bool = apply_ma_fertilizer(sl[0u64].cat, sl[0u64].settings.active, mut rng_d, tp, instant)
     sl[0u64].rng = rng_d
     if grew_d {
         let _: bool = marrow.WorldWrite.dispense_set_result(ev.item_hash, ev.meta_id, ev.count - 1u32)

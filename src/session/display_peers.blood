@@ -1,0 +1,77 @@
+namespace mysticalagriculture
+
+/// Per-player server-side snapshot state (never persisted).
+@derive(Copy, Eq)
+pub struct DisplayPeer {
+    /// Player ID owning this cache entry.
+    pub pid: u32
+    /// Earliest server tick when the next snapshot may be sent.
+    pub next_tick: u64
+    /// No hash until the first successful send; zero is a valid content hash.
+    pub last_sent: Option<u64>
+}
+
+/// Server-side display sync state stored in `MaLiveState`.
+pub struct MaDisplaySync {
+    /// Bounded per-online-player snapshot caches (pruned when players leave).
+    pub peers: Vec<DisplayPeer>
+    /// Last serial assigned to a display snapshot (`1..=u32::MAX`, `0` unused).
+    pub serial: u32
+}
+
+/// Creates an empty `MaDisplaySync`.
+pub fn MaDisplaySync.new() -> MaDisplaySync {
+    MaDisplaySync { peers: Vec.new<DisplayPeer>(), serial: 0u32 }
+}
+
+/// Clear delivery history without invalidating already issued serials.
+pub fn display_sync_reset_peers(mut s: MaDisplaySync) {
+    s.peers.clear()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn display_pid_online(pids: [u32], pid: u32) -> bool {
+    let i: u64 = 0u64
+    while i < pids.len() {
+        if pids[i] == pid { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn display_peer_index(s: MaDisplaySync, pid: u32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < s.peers.len() {
+        if s.peers[i].pid == pid { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn remove_display_peer(mut sync: MaDisplaySync, i: u64) {
+    let last = sync.peers.len() - 1u64
+    if i != last { sync.peers[i] = sync.peers[last] }
+    let _ = try sync.peers.pop()
+}
+
+pub fn display_sync_forget(mut sync: MaDisplaySync, pid: u32) {
+    if display_peer_index(sync, pid) is .Some(i) { remove_display_peer(mut sync, i) }
+}
+
+priv fn retain_online_peers(mut sync: MaDisplaySync, players: [u32]) {
+    let i = 0u64
+    while i < sync.peers.len() {
+        if display_pid_online(players, sync.peers[i].pid) { i += 1u64 }
+        else { remove_display_peer(mut sync, i) }
+    }
+}
+
+priv fn due_display_peer(mut sync: MaDisplaySync, pid: u32, tick: u64) -> Option<u64> {
+    if pid == 0u32 { return .None }
+    if display_peer_index(sync, pid) is .Some(i) {
+        if tick < sync.peers[i].next_tick { return .None }
+        return .Some(i)
+    }
+    sync.peers.push(DisplayPeer { pid, next_tick: 0u64, last_sent: .None })
+    .Some(sync.peers.len() - 1u64)
+}

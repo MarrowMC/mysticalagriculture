@@ -1,0 +1,48 @@
+namespace mysticalagriculture
+
+/// Per-player tracked augment ability state (server-only, never persisted).
+@derive(Copy, Eq)
+pub struct PlayerAbilityState {
+    /// Player entity ID.
+    pub player_id: u32
+    /// Whether this mod currently granted creative flight.
+    pub flight_granted: bool
+    /// Whether `step_assist_augment` modifier is currently applied.
+    pub step_applied: bool
+    /// Currently applied `health_boost_augment` amount (`0` = none).
+    pub health_boost: i32
+    /// Currently applied `strength_augment` amount (`0` = none).
+    pub strength_boost: i32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ability_state_new(pid: u32) -> PlayerAbilityState {
+    PlayerAbilityState {
+        player_id: pid, flight_granted: false, step_applied: false,
+        health_boost: 0i32, strength_boost: 0i32,
+    }
+}
+
+priv fn ability_index_for_player(mut abilities: Vec<PlayerAbilityState>, pid: u32) -> u64 {
+    let i: u64 = 0u64
+    while i < abilities.len() {
+        if abilities[i].player_id == pid { return i }
+        i += 1u64
+    }
+    let idx: u64 = abilities.len()
+    abilities.push(ability_state_new(pid))
+    idx
+}
+
+priv fn forget_player_abilities(mut abilities: Vec<PlayerAbilityState>, pid: u32) {
+    let i = 0u64
+    while i < abilities.len() {
+        if abilities[i].player_id == pid {
+            let last = abilities.len() - 1u64
+            if i != last { abilities[i] = abilities[last] }
+            let _ = try abilities.pop()
+            return
+        }
+        i += 1u64
+    }
+}

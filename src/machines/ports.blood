@@ -65,6 +65,28 @@ pub fn node_side_extract_allowed(kind: u8, face: u8, slot: u64) -> bool {
     }
 }
 
+/// A player can remove a partial jar manually; automation must wait for a full jar.
+pub fn machine_extract(cat: MaCatalog, mut n: MaNode, face: u8, item: u64, meta: u32, amount: u32, simulate: bool) -> u32 needs { marrow.WorldRead } {
+    if face > 5u8 || amount == 0u32 { return 0u32 }
+    if be_is_powered(n.kind) {
+        let slot = machine_fuel_slot(n.kind)
+        let fuel = n.slots[slot]
+        if !stack_is_empty(fuel) && (item == 0u64 || (item == fuel.item_hash && meta == fuel.meta_id)) && lookup_fuel(n.pos.dim, fuel.item_hash, fuel.meta_id).0 <= 0i32 {
+            let moved = std.num.min(amount, fuel.count)
+            if !simulate { n.slots[slot] = stack_new(fuel.item_hash, fuel.count - moved, fuel.meta_id) }
+            return moved
+        }
+    }
+    if n.kind == BE_SOUL_EXTRACTOR {
+        let jar = n.slots[2u64]
+        if jar.item_hash != cat.h_soul_jar { return 0u32 }
+        let souls = read_soul_jar(cat, jar.meta_id)
+        let idx = souls.soul_idx.to_u64()
+        if idx >= cat.souls.len() || souls.milli < cat.souls[idx].req_milli { return 0u32 }
+    }
+    node_port_extract_item(mut n, face, item, meta, amount, simulate)
+}
+
 /// Sided `PortBus` item extraction (returns moved count).
 @budget(max_heap_allocs: 0)
 pub fn node_port_extract_item(mut n: MaNode, face: u8, want_hash: u64, want_meta: u32, max_amt: u32, simulate: bool) -> u32 {
@@ -166,7 +188,7 @@ pub fn on_port_io() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, ma
             let moved: i64 = node_insert_energy(sl[0u64].cat, mut n, req.amount, req.simulate)
             if moved > 0i64 && !req.simulate {
                 sl[0u64].world.nodes[ni] = n
-                mark_world_changed(mut sl[0u64])
+                mark_world_changed(mut sl[0u64].journal)
             }
             let _: bool = marrow.WorldWrite.port_io_reply(moved, empty_slots)
         } else if req.op == marrow.PORT_IO_OP_QUERY {
@@ -180,7 +202,7 @@ pub fn on_port_io() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, ma
     }
 
     // Item domain
-    if !sl[0u64].unmirrored_meta.is_empty() {
+    if !sl[0u64].journal.unmirrored.is_empty() {
         retry_component_mirror(mut sl[0u64])
         n = sl[0u64].world.nodes[ni]
     }
@@ -211,18 +233,18 @@ pub fn on_port_io() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, ma
         if moved > 0u32 && !req.simulate {
             sl[0u64].world.nodes[ni] = n
             hk_cache_meta(mut sl[0u64], req.meta_id)
-            mark_world_changed(mut sl[0u64])
+            mark_world_changed(mut sl[0u64].journal)
         }
         let _: bool = marrow.WorldWrite.port_io_reply(moved.to_i64(), empty_slots)
     } else if req.op == marrow.PORT_IO_OP_EXTRACT {
-        if node_has_unmirrored_meta(sl[0u64], n) {
+        if node_has_unmirrored_meta(sl[0u64].journal, n) {
             let _: bool = marrow.WorldWrite.port_io_reply(0i64, empty_slots)
             return
         }
         let moved: u32 = machine_extract(sl[0u64].cat, mut n, req.face, req.resource_hash, req.meta_id, amt, req.simulate)
         if moved > 0u32 && !req.simulate {
             sl[0u64].world.nodes[ni] = n
-            mark_world_changed(mut sl[0u64])
+            mark_world_changed(mut sl[0u64].journal)
         }
         let _: bool = marrow.WorldWrite.port_io_reply(moved.to_i64(), empty_slots)
     }

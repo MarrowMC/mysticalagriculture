@@ -16,7 +16,7 @@ priv fn accelerate_column(mut st: MaLiveState, a: GrowthAccel, mut ids: BlockIde
         let sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z)
         if sid != 0u32 {
             let hash = scan_block_hash(mut ids, sid)
-            if pulse_plant(st.cat, st.cfg, mut st.rng, pos, sid, hash, false) { return }
+            if pulse_plant(st.cat, st.settings.active, mut st.rng, pos, sid, hash, false) { return }
         }
         dy += 1i32
     }
@@ -40,13 +40,13 @@ pub fn tick_accelerators(mut st: MaLiveState) needs { marrow.WorldRead, marrow.W
                 if tier == 0u8 { remove_accelerator_at(mut st.world, i) }
                 else { st.world.accels[i].tier = tier }
                 if !repaired {
-                    mark_world_changed(mut st)
+                    mark_world_changed(mut st.journal)
                     repaired = true
                 }
                 continue
             }
             accelerate_column(mut st, a, mut ids)
-            let delay: u32 = accelerator_delay(st.cfg.growth_accelerator_cooldown, mut st.rng)
+            let delay: u32 = accelerator_delay(st.settings.active.growth_accelerator_cooldown, mut st.rng)
             st.world.accels[i].cooldown = delay
         }
         i += 1u64

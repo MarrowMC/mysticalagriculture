@@ -3,7 +3,7 @@ namespace mysticalagriculture
 // Both manual and active cans use the same vanilla item cooldown group.
 priv fn pulse(mut st: MaLiveState, pos: PosKey, can: WateringCanSpec) needs { marrow.WorldRead, marrow.WorldWrite } {
     let rng: prim.SplitMix64 = st.rng
-    do_water_area(st.cat, st.cfg, mut rng, pos, can.range, can.chance_pct)
+    do_water_area(st.cat, st.settings.active, mut rng, pos, can.range, can.chance_pct)
     st.rng = rng
 }
 
@@ -17,7 +17,7 @@ priv fn water_as_player(mut st: MaLiveState, pid: u32, pos: PosKey, can: Waterin
 // Deferred synthetic uses have no player inventory. Only pulse the supplied
 // stack; never fill, toggle, or write a real player's slot.
 priv fn water_synthetic(mut st: MaLiveState, ev: marrow.EventContext) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
-    if !st.cfg.fake_player_watering || ev.face > 5u8 || !meta_id_is_valid(ev.meta_id) { return }
+    if !st.settings.active.fake_player_watering || ev.face > 5u8 || !meta_id_is_valid(ev.meta_id) { return }
     let .Some(can) = cat_find_watering_can(st.cat, ev.item_hash) else { return }
     let (filled, active) = read_watering_can(st.cat, ev.meta_id)
     if !filled || active || !marrow.WorldRead.is_loaded(ev.dim, ev.x >> 4i32, ev.z >> 4i32) { return }

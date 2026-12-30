@@ -25,7 +25,7 @@ priv fn check_machine_frame(
             m.screen = screen
             m.node = n
             m.serial = 1u32
-            show_menu(mut sl[0u64], m)
+            show_menu(mut sl[0u64].viewer.menu, m)
         }
         on_hud_2d()
     }

@@ -164,7 +164,7 @@ test "remote menus re-intern component patches and reject partial state" {
         let .Some(lease) = claim_live_state() else { assert false; return }
         defer marrow.state_release<MaStateAnchor>(move lease)
         let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-        let .Open { snapshot: m, .. } = sl[0u64].client_menu else { assert false; return }
+        let .Open { snapshot: m, .. } = sl[0u64].viewer.menu else { assert false; return }
         assert m.serial == 92u32 && m.screen == SCREEN_HARVESTER
         assert m.node.energy == 5700i32 && m.node.slots[15u64].count == 64u32
         assert read_watering_can(cat, m.carried.meta_id) == (true, true)
@@ -295,15 +295,15 @@ test "only a different serial can reopen a closing client menu" {
         let m = MenuView.empty()
         m.screen = SCREEN_FURNACE
         m.serial = 11u32
-        show_menu(mut sl[0u64], m)
+        show_menu(mut sl[0u64].viewer.menu, m)
         request_menu_close(mut sl[0u64])
-        show_menu(mut sl[0u64], m)
-        let .Closing { serial } = sl[0u64].client_menu else { assert false; return }
-        assert serial == 11u32 && !client_menu_interactive(sl[0u64])
+        show_menu(mut sl[0u64].viewer.menu, m)
+        let .Closing { serial } = sl[0u64].viewer.menu else { assert false; return }
+        assert serial == 11u32 && !client_menu_interactive(sl[0u64].viewer.menu)
         m.serial = 12u32
-        show_menu(mut sl[0u64], m)
-        let .Open { snapshot, visible } = sl[0u64].client_menu else { assert false; return }
-        assert !visible && snapshot.serial == 12u32 && client_menu_interactive(sl[0u64])
+        show_menu(mut sl[0u64].viewer.menu, m)
+        let .Open { snapshot, visible } = sl[0u64].viewer.menu else { assert false; return }
+        assert !visible && snapshot.serial == 12u32 && client_menu_interactive(sl[0u64].viewer.menu)
     }
 }
 

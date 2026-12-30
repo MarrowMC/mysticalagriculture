@@ -5,25 +5,6 @@ namespace mysticalagriculture
 // snapping, tactile 9-slice stone bevels, recessed inset wells, zero bundled
 // vanilla-derived GUI PNG sheets).
 
-/// Session-only state for the native configuration screen.
-@derive(Copy, Eq)
-pub struct ConfigScreenUi {
-    /// Whether the config screen is currently open.
-    pub open: bool
-    /// Editable draft copy of `MaConfig`.
-    pub draft: MaConfig
-    /// Current vertical scroll offset in logical pixels.
-    pub scroll_y: f32
-    /// Whether closing should return to a parent menu (e.g. Mod Menu).
-    pub return_parent: bool
-}
-
-/// Returns a fresh closed `ConfigScreenUi`.
-@budget(max_heap_allocs: 0)
-pub fn ConfigScreenUi.new() -> ConfigScreenUi {
-    ConfigScreenUi { open: false, draft: MaConfig.default(), scroll_y: 0.0f32, return_parent: false }
-}
-
 /// Outcome of rendering one frame of the config screen.
 @derive(Copy, Eq)
 pub struct ConfigScreenAction {

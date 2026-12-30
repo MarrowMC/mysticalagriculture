@@ -41,6 +41,8 @@ Start with [the module map](ARCHITECTURE.md). Gameplay lives under `src/`, nativ
 
 ## Build, Test & Verify
 
+Run `python3 -B -m unittest discover -s host` for the addon generator and source boundary tests. The [architecture guide](ARCHITECTURE.md#ownership-and-dependencies) explains what the source checks cover.
+
 ```powershell
 marrow check . --strict-wiring
 marrow test . --sdk <marrow-sdk-dir> --db <private-temp-db>
@@ -48,7 +50,7 @@ marrow fuse --compile . -o mysticalagriculture.clot --mc 26.4.1 --sdk <marrow-sd
 marrow fuzz --clot mysticalagriculture.clot --dll <marrow.dll> --seed 0x6D6172726F77 --runs 200 --steps 100 --fault-rate 0.05 --timeout-sec 300 --out-dir <fuzz-dir> --json
 ```
 
-**[26.1 standalone gameplay parity](PARITY.md#261-standalone-gameplay-parity) accepted** on the Marrow preview. Verification with Marrow [f9fd9eceb](https://github.com/MarrowMC/marrow/commit/f9fd9ecebbf1cda15d84dbb2fde575c7d401565a) on Linux ARM64: 240 native tests (including 17 historical regression cases), 103,000 fuzz steps and 1,681 live single-player checks across five scenarios, including a relaunch. Two clients on a dedicated server verified shared furnace access and cursor refunds on reconnect. See [the verification notes](PARITY.md#verification-and-open-comparisons) for scope and remaining differences.
+**[26.1 standalone gameplay parity](PARITY.md#261-standalone-gameplay-parity) accepted** on the Marrow preview. Verification with Marrow [f9fd9eceb](https://github.com/MarrowMC/marrow/commit/f9fd9ecebbf1cda15d84dbb2fde575c7d401565a) on Linux ARM64: 244 native tests (including 17 historical regression cases), 103,000 fuzz steps and 1,681 live single-player checks across five scenarios, including a relaunch. Two clients on a dedicated server verified shared furnace access and cursor refunds on reconnect. See [the verification notes](PARITY.md#verification-and-open-comparisons) for scope and remaining differences.
 
 ## License & Credits
 

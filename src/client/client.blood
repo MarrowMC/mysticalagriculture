@@ -14,16 +14,16 @@ priv fn enabled_soul_mask(cat: MaCatalog) -> u32 needs { marrow.Core } {
 }
 
 priv fn refresh_creative_tab(mut st: MaLiveState) needs { marrow.Core, marrow.Ui } {
-    let .Some(due) = st.creative_tab_due else { return }
+    let .Some(due) = st.settings.creative_tab_due else { return }
     if st.client_tick < due { return }
     let shown = populate_creative_tab_soul_jars(st.cat, enabled_soul_mask(st.cat))
-    st.creative_tab_due = if shown { .None } else { .Some(st.client_tick + 10u64) }
+    st.settings.creative_tab_due = if shown { .None } else { .Some(st.client_tick + 10u64) }
 }
 
 priv fn tick_config_open(mut st: MaLiveState) needs { marrow.Ui } {
-    if st.pending_cfg_open == 0u8 { return }
-    st.pending_cfg_open -= 1u8
-    if st.pending_cfg_open == 0u8 { open_config_screen(mut st, false) }
+    if st.viewer.open_config_in == 0u8 { return }
+    st.viewer.open_config_in -= 1u8
+    if st.viewer.open_config_in == 0u8 { open_config_screen(mut st, false) }
 }
 
 priv fn open_config_screen(mut st: MaLiveState, return_parent: bool) needs { marrow.Ui } {
@@ -32,8 +32,13 @@ priv fn open_config_screen(mut st: MaLiveState, return_parent: bool) needs { mar
         marrow.Ui.open_local_screen_ex(SCREEN_CONFIG, flags)
     } else { marrow.Ui.open_local_screen(SCREEN_CONFIG) }
     if opened {
-        st.cfg_ui = ConfigScreenUi { open: true, draft: st.cfg, scroll_y: 0.0f32, return_parent }
+        st.viewer.config = ConfigScreenUi { open: true, draft: st.settings.active, scroll_y: 0.0f32, return_parent }
     }
+}
+
+// Remote clients only render published display slots, never the server inventory.
+priv fn visible_world(local: bool, world: MaWorld, viewer: ViewerSession) -> view MaWorld {
+    if local { world } else { viewer.display.world }
 }
 
 priv fn altar_preview(world: MaWorld, pos: PosKey) -> u64 {
@@ -43,13 +48,13 @@ priv fn altar_preview(world: MaWorld, pos: PosKey) -> u64 {
 }
 
 pub fn request_menu_close(mut st: MaLiveState) needs { marrow.Net } {
-    if begin_menu_close(mut st.client_menu) { send_client_action(mut st, .Close) }
+    if begin_menu_close(mut st.viewer.menu) { send_client_action(mut st, .Close) }
 }
 
 priv fn observe_client_screen(mut st: MaLiveState) needs { marrow.Ui, marrow.Net } {
-    let .Open { snapshot, visible } = st.client_menu else { return }
+    let .Open { snapshot, visible } = st.viewer.menu else { return }
     if marrow.Ui.gui_screen_id() == snapshot.screen.to_u32() {
-        if !visible { st.client_menu = .Open { snapshot, visible: true } }
+        if !visible { st.viewer.menu = .Open { snapshot, visible: true } }
     } else if visible {
         request_menu_close(mut st)
     }
@@ -58,17 +63,17 @@ priv fn observe_client_screen(mut st: MaLiveState) needs { marrow.Ui, marrow.Net
 priv fn poll_client_keys(mut st: MaLiveState) needs { marrow.Input, marrow.Ui, marrow.Net } {
     let esc: bool = marrow.Input.key_down(marrow.KEY_ESCAPE)
     let ekey: bool = marrow.Input.key_down(marrow.KEY_E)
-    let esc_edge: bool = esc && !st.prev_esc
-    let e_edge: bool = ekey && !st.prev_e
-    st.prev_esc = esc
-    st.prev_e = ekey
+    let esc_edge: bool = esc && !st.keys.esc
+    let e_edge: bool = ekey && !st.keys.inventory
+    st.keys.esc = esc
+    st.keys.inventory = ekey
 
-    if st.cfg_ui.open && esc_edge {
-        st.cfg_ui.open = false
+    if st.viewer.config.open && esc_edge {
+        st.viewer.config.open = false
         let _: bool = marrow.Ui.close_local_screen()
         return
     }
-    if client_menu_interactive(st) && (esc_edge || e_edge) {
+    if client_menu_interactive(st.viewer.menu) && (esc_edge || e_edge) {
         request_menu_close(mut st)
         return
     }
@@ -79,8 +84,8 @@ priv fn poll_client_keys(mut st: MaLiveState) needs { marrow.Input, marrow.Ui, m
             | (if marrow.Input.key_down(marrow.KEY_RIGHT) { 2u8 } else { 0u8 })
             | (if marrow.Input.key_down(marrow.KEY_DOWN) { 4u8 } else { 0u8 })
             | (if marrow.Input.key_down(marrow.KEY_UP) { 8u8 } else { 0u8 })
-        let edge: u8 = mask & (~st.prev_arrows)
-        st.prev_arrows = mask
+        let edge: u8 = mask & (~st.keys.arrows)
+        st.keys.arrows = mask
         if ctrl && edge != 0u8 {
             let dh: i8 = if (edge & 1u8) != 0u8 { -1i8 } else if (edge & 2u8) != 0u8 { 1i8 } else { 0i8 }
             let dv: i8 = if (edge & 4u8) != 0u8 { -1i8 } else if (edge & 8u8) != 0u8 { 1i8 } else { 0i8 }
@@ -97,15 +102,15 @@ pub fn on_client_tick() needs { marrow.Core, marrow.WorldRead, marrow.Input, mar
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     let player = marrow.WorldRead.local_player_entity()
-    sl[0u64].client_pid = marrow.entity_network_id(player) ?? 0u32
+    sl[0u64].viewer.pid = marrow.entity_network_id(player) ?? 0u32
     speed_tick(sl[0u64].cat, player)
     sl[0u64].client_tick += 1u64
     refresh_creative_tab(mut sl[0u64])
     tick_config_open(mut sl[0u64])
     poll_client_keys(mut sl[0u64])
     observe_client_screen(mut sl[0u64])
-    if sl[0u64].cfg_ui.open && !marrow.Ui.gui_screen_open() {
-        sl[0u64].cfg_ui.open = false
+    if sl[0u64].viewer.config.open && !marrow.Ui.gui_screen_open() {
+        sl[0u64].viewer.config.open = false
     }
 }
 
@@ -136,31 +141,31 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.Ui, marrow.Assets, marrow.Input, 
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
 
-    if sl[0u64].cfg_ui.open && marrow.Ui.gui_screen_open() {
+    if sl[0u64].viewer.config.open && marrow.Ui.gui_screen_open() {
         let sd: f32 = marrow.Input.scroll_delta()
-        let cui: ConfigScreenUi = sl[0u64].cfg_ui
+        let cui: ConfigScreenUi = sl[0u64].viewer.config
         let res: ConfigScreenAction = render_config_screen(mut cui, sd)
-        sl[0u64].cfg_ui = cui
+        sl[0u64].viewer.config = cui
         if res.save {
             if sl[0u64].has_local_server || marrow.world_identity_is_connected(marrow.WorldRead.world_identity()) {
                 send_client_action(mut sl[0u64], .SaveConfig { cfg: cui.draft })
             } else {
                 // Mod Menu can also open at the title screen, with no server to receive a request.
-                persist_config(mut sl[0u64], cui.draft)
+                persist_config(mut sl[0u64].settings, cui.draft)
             }
         }
         if res.close {
-            sl[0u64].cfg_ui.open = false
+            sl[0u64].viewer.config.open = false
             let _: bool = marrow.Ui.close_local_screen()
         }
         return
     }
 
-    if sl[0u64].client_menu is .Open { snapshot: m, .. } {
+    if sl[0u64].viewer.menu is .Open { snapshot: m, .. } {
         let sid = m.screen
         if marrow.Ui.gui_screen_id() == sid.to_u32() {
             let (mx, my) = marrow.Input.mouse_pos()
-            let act = render_node_screen(sl[0u64].cat, sl[0u64].rb, sl[0u64].cfg, m.node, m.preview, m.pinv, m.carried, mx, my)
+            let act = render_node_screen(sl[0u64].cat, sl[0u64].rb, sl[0u64].settings.active, m.node, m.preview, m.pinv, m.carried, mx, my)
             if act.act != ACT_NONE {
                 send_client_action(mut sl[0u64], .Click { screen_id: sid, vslot: act.vslot, act: act.act, arg: act.arg })
             }
@@ -168,24 +173,14 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.Ui, marrow.Assets, marrow.Input, 
         return
     }
 
-    // Crosshair HUD preview when looking at an Infusion/Awakening Altar with a matched recipe.
-    if !marrow.Ui.gui_screen_open() {
-        let pid = sl[0u64].client_pid
-        if pid != 0u32 {
-            if marrow.WorldRead.player_vitals(pid) is .Some(v) {
-                if v.target_kind == 1u8 {
-                    let dim: i32 = marrow.WorldRead.player_dim(pid)
-                    let tp: PosKey = pos_key(dim, v.target_bx, v.target_by, v.target_bz)
-                    let preview = if sl[0u64].has_local_server {
-                        altar_preview(sl[0u64].world, tp)
-                    } else {
-                        altar_preview(sl[0u64].display.world, tp)
-                    }
-                    if preview != 0u64 { render_altar_hud_preview(preview) }
-                }
-            }
-        }
-    }
+    if marrow.Ui.gui_screen_open() { return }
+    let pid = sl[0u64].viewer.pid
+    if pid == 0u32 { return }
+    let .Some(v) = marrow.WorldRead.player_vitals(pid) else { return }
+    if v.target_kind != 1u8 { return }
+    let target = pos_key(marrow.WorldRead.player_dim(pid), v.target_bx, v.target_by, v.target_bz)
+    let preview = altar_preview(visible_world(sl[0u64].has_local_server, sl[0u64].world, sl[0u64].viewer), target)
+    if preview != 0u64 { render_altar_hud_preview(preview) }
 }
 
 /// 3D world-space rendering hook (`HOOK_WORLD_RENDER_INSTANCED`).
@@ -194,13 +189,12 @@ pub fn on_world_render_instanced() needs { marrow.Core, marrow.Gpu, marrow.Asset
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     let now: u64 = marrow.Core.monotonic_ns()
-    let rc: MaRenderCache = std.mem.replace<MaRenderCache>(mut sl[0u64].rc, MaRenderCache.new())
-    if sl[0u64].has_local_server {
-        render_world_nodes(mut rc, sl[0u64].cat, sl[0u64].rb, sl[0u64].world, now)
-    } else {
-        render_world_nodes(mut rc, sl[0u64].cat, sl[0u64].rb, sl[0u64].display.world, now)
-    }
-    sl[0u64].rc = move rc
+    render_session(mut sl[0u64], now)
+}
+
+priv fn render_session(mut st: MaLiveState, now: u64) needs { marrow.Gpu, marrow.Assets, marrow.WorldRead } {
+    let shown: view MaWorld = visible_world(st.has_local_server, st.world, st.viewer)
+    render_world_nodes(mut st.rc, st.cat, st.rb, shown, now)
 }
 
 /// Item tooltip hook (`HOOK_ITEM_TOOLTIP`).
@@ -211,5 +205,5 @@ pub fn on_item_tooltip() needs { marrow.Core, marrow.Ui, marrow.Assets, marrow.W
     let .Ready { lease } = marrow.state_try_claim<MaStateAnchor>() else { return }
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-    emit_item_tooltip(sl[0u64].cat, sl[0u64].cfg, ctx)
+    emit_item_tooltip(sl[0u64].cat, sl[0u64].settings.active, ctx)
 }

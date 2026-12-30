@@ -136,12 +136,3 @@ pub fn eval_custom_craft(cat: MaCatalog, rb: MaRecipeBook, cfg: MaConfig, ci: ma
         i += 1u64
     }
 }
-
-/// Extended `.CraftEval` hook for `marrow:custom_crafting` recipes.
-pub fn on_craft_eval() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
-    let .Some(ci) = marrow.WorldWrite.craft_input() else { return }
-    let .Some(lease) = claim_live_state() else { return }
-    defer marrow.state_release<MaStateAnchor>(move lease)
-    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-    eval_custom_craft(sl[0u64].cat, sl[0u64].rb, sl[0u64].cfg, ci)
-}

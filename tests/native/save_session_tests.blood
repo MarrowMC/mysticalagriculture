@@ -13,7 +13,7 @@ test "a failed world write does not skip pending drops and both blobs recover on
             let .Some(lease) = claim_live_state() else { assert false; return }
             defer marrow.state_release<MaStateAnchor>(move lease)
             let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-            pending_drops_push(mut sl[0u64].pending_drops, pos, stack)
+            pending_drops_push(mut sl[0u64].journal.pending, pos, stack)
         }
         marrow.sim_set_faults(sim, marrow.SimFaultConfig.fail_next(marrow.SIM_FAULT_SAVE_BLOB, 1u16))
         on_world_save()
@@ -52,7 +52,7 @@ test "a live patch outranks a lower cached ID and remaps both pedestal and viewe
             let .Some(lease) = claim_live_state() else { assert false; return }
             defer marrow.state_release<MaStateAnchor>(move lease)
             let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-            assert MaMetaCache.put(mut sl[0u64].meta_cache, 51u32, patch.view_of())
+            assert MaMetaCache.put(mut sl[0u64].journal.cache, 51u32, patch.view_of())
             sl[0u64].world.nodes[0u64].slots[0u64] = stack_new(tool, 1u32, 51u32)
             let second = world_upsert_node(mut sl[0u64].world, pos_key(0i32, 2i32, 63i32, 2i32), BE_INFUSION_PEDESTAL, 2u8)
             sl[0u64].world.nodes[second].slots[0u64] = stack_new(tool, 1u32, live)

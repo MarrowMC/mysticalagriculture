@@ -267,9 +267,9 @@ test "simhost_rejoin_all_13_block_entities_upgrades_pending_drops_and_dedup" {
         // Pending drops including a > 64 KiB patch (exceeds legacy MAX_PENDING_DROPS_V1_BYTES).
         let dm1: u32 = marrow.WorldWrite.component_merge(0u32, drop_patch_a.view_of())
         let dm2: u32 = marrow.WorldWrite.component_merge(0u32, heavy_patch.view_of())
-        pending_drops_push(mut sl[0u64].pending_drops, pos_key(0i32, 0i32, 64i32, 5i32), stack_new(h_item, 1u32, dm1))
-        pending_drops_push(mut sl[0u64].pending_drops, pos_key(0i32, 1i32, 64i32, 5i32), stack_new(h_item, 1u32, dm2))
-        sl[0u64].dirty = true
+        pending_drops_push(mut sl[0u64].journal.pending, pos_key(0i32, 0i32, 64i32, 5i32), stack_new(h_item, 1u32, dm1))
+        pending_drops_push(mut sl[0u64].journal.pending, pos_key(0i32, 1i32, 64i32, 5i32), stack_new(h_item, 1u32, dm2))
+        sl[0u64].journal.dirty = true
         marrow.state_release<MaStateAnchor>(move lease)
 
         on_world_save()
@@ -298,7 +298,7 @@ test "simhost_rejoin_all_13_block_entities_upgrades_pending_drops_and_dedup" {
 
         let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-        assert sl[0u64].save_session.is_some() && sl[0u64].unmirrored_meta.is_empty()
+        assert sl[0u64].journal.session.is_some() && sl[0u64].journal.unmirrored.is_empty()
         let ei: u64 = 0u64
         let total_items_after: u32 = 0u32
         let kind: u8 = BE_INFUSION_PEDESTAL
@@ -379,7 +379,7 @@ test "simhost_rejoin_all_13_block_entities_upgrades_pending_drops_and_dedup" {
         let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         let wm: u32 = sl[0u64].world.nodes[0u64].slots[0u64].meta_id
-        let pm: u32 = sl[0u64].pending_drops[0u64].stack.meta_id
+        let pm: u32 = sl[0u64].journal.pending[0u64].stack.meta_id
         marrow.state_release<MaStateAnchor>(move lease)
         assert wm != pm
         assert_component_bytes(wm, drop_patch_a.view_of())
@@ -425,9 +425,9 @@ test "simhost_rejoin_legacy_v1_compat_and_corrupt_load_blocks_overwrite" {
         on_world_load()
         let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-        assert sl[0u64].save_session.is_none()
-        assert sl[0u64].world.nodes.is_empty() && sl[0u64].pending_drops.is_empty()
-        sl[0u64].dirty = true
+        assert sl[0u64].journal.session.is_none()
+        assert sl[0u64].world.nodes.is_empty() && sl[0u64].journal.pending.is_empty()
+        sl[0u64].journal.dirty = true
         marrow.state_release<MaStateAnchor>(move lease)
         on_server_tick()
         assert marrow.sim_dropped_items_ex(sim).len() == 1u64
@@ -446,8 +446,8 @@ test "simhost_rejoin_legacy_v1_compat_and_corrupt_load_blocks_overwrite" {
         on_world_load()
         let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-        assert sl[0u64].save_session.is_none() && sl[0u64].world.nodes.is_empty()
-        sl[0u64].dirty = true
+        assert sl[0u64].journal.session.is_none() && sl[0u64].world.nodes.is_empty()
+        sl[0u64].journal.dirty = true
         marrow.state_release<MaStateAnchor>(move lease)
         on_world_save()
     }
@@ -492,8 +492,8 @@ test "simhost_shutdown_after_host_teardown_preserves_components" {
     provide { marrow.SimHost(sim) } {
         let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-        assert !sl[0u64].dirty
-        assert MaMetaCache.put(mut sl[0u64].meta_cache, id_b, pb.view_of())
+        assert !sl[0u64].journal.dirty
+        assert MaMetaCache.put(mut sl[0u64].journal.cache, id_b, pb.view_of())
         let menu = ServerMenu.new(1u32, SCREEN_FURNACE, pos_key(0i32, 1i32, 64i32, 0i32), 1u32)
         menu.carried = stack_new(h_pick, 1u32, id_b)
         sl[0u64].menus.push(menu)
@@ -520,9 +520,9 @@ test "simhost_shutdown_after_host_teardown_preserves_components" {
     provide { marrow.SimHost(sim) } {
         let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-        MaMetaCache.clear(mut sl[0u64].meta_cache)
+        MaMetaCache.clear(mut sl[0u64].journal.cache)
         let _ = world_upsert_node(mut sl[0u64].world, pos_key(0i32, 9i32, 64i32, 0i32), BE_INFUSION_PEDESTAL, 2u8)
-        sl[0u64].dirty = true
+        sl[0u64].journal.dirty = true
         marrow.state_release<MaStateAnchor>(move lease)
         provide { StTeardownWorldRead } {
             on_world_save()
@@ -536,8 +536,8 @@ test "simhost_shutdown_after_host_teardown_preserves_components" {
         assert std.bytes.eq(pending.view_of(), after_b_p.view_of())
         let .Some(next) = claim_live_state() else { assert false; return }
         let current = std.Box.view_of_mut<MaLiveState>(mut next.value.inner)
-        MaMetaCache.clear(mut current[0u64].meta_cache)
-        current[0u64].dirty = true
+        MaMetaCache.clear(mut current[0u64].journal.cache)
+        current[0u64].journal.dirty = true
         marrow.state_release<MaStateAnchor>(move next)
         provide { StTeardownWorldRead } {
             on_shutdown()
@@ -553,8 +553,8 @@ test "simhost_shutdown_after_host_teardown_preserves_components" {
         let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         sl[0u64].world.nodes[1u64].slots[0u64] = stack_new(h_pick, 1u32, 999u32)
-        sl[0u64].pending_drops[0u64].stack.meta_id = 998u32
-        sl[0u64].dirty = true
+        sl[0u64].journal.pending[0u64].stack.meta_id = 998u32
+        sl[0u64].journal.dirty = true
         marrow.state_release<MaStateAnchor>(move lease)
         provide { StTeardownWorldRead } {
             on_world_save()
@@ -566,7 +566,7 @@ test "simhost_shutdown_after_host_teardown_preserves_components" {
         }
         let .Some(lease2) = claim_live_state() else { assert false; return }
         let sl2: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease2.value.inner)
-        assert sl2[0u64].dirty
+        assert sl2[0u64].journal.dirty
         marrow.state_release<MaStateAnchor>(move lease2)
     }
     let .Some(after_d_w) = read_test_save_blob(sim, MA_SAVE_KEY_WORLD) else { assert false; return }
@@ -604,11 +604,11 @@ test "simhost_shutdown_after_host_teardown_preserves_components" {
         // prior session's blob (where ID 1 meant pa, not this session's decoy) after teardown.
         let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-        let .Some(session) = sl[0u64].save_session else { assert false; return }
+        let .Some(session) = sl[0u64].journal.session else { assert false; return }
         assert !session.world_written
-        MaMetaCache.clear(mut sl[0u64].meta_cache)
+        MaMetaCache.clear(mut sl[0u64].journal.cache)
         sl[0u64].world.nodes[0u64].slots[0u64] = stack_new(h_pick, 1u32, 1u32)
-        sl[0u64].dirty = true
+        sl[0u64].journal.dirty = true
         marrow.state_release<MaStateAnchor>(move lease)
     }
     let .Some(before_f) = read_test_save_blob(sim_e2, MA_SAVE_KEY_WORLD) else { assert false; return }
@@ -617,8 +617,8 @@ test "simhost_shutdown_after_host_teardown_preserves_components" {
         provide { StTeardownWorldRead } { on_shutdown() }
         let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-        let .Some(session) = sl[0u64].save_session else { assert false; return }
-        assert sl[0u64].dirty && !session.world_written
+        let .Some(session) = sl[0u64].journal.session else { assert false; return }
+        assert sl[0u64].journal.dirty && !session.world_written
         marrow.state_release<MaStateAnchor>(move lease)
     }
     let .Some(after_f) = read_test_save_blob(sim_e2, MA_SAVE_KEY_WORLD) else { assert false; return }
@@ -671,7 +671,7 @@ test "simhost_rejoin_blood_fallback_collision_and_unmirrored_retry" {
         let mb: u32 = sl[0u64].world.nodes[1u64].slots[0u64].meta_id
         assert ma == b_seed
         assert meta_id_is_blood(mb) && mb != b_seed
-        assert sl[0u64].unmirrored_meta.contains(mb) && !sl[0u64].unmirrored_meta.contains(ma)
+        assert sl[0u64].journal.unmirrored.contains(mb) && !sl[0u64].journal.unmirrored.contains(ma)
         marrow.state_release<MaStateAnchor>(move lease)
 
         // While unmirrored: interact extract, cancellable break, PortIo extract, and pending drop all fail closed.
@@ -754,11 +754,11 @@ test "simhost_rejoin_blood_fallback_collision_and_unmirrored_retry" {
         on_server_tick()
         let .Some(lease) = claim_live_state() else { assert false; return }
         let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-        assert sl[0u64].unmirrored_meta.is_empty()
+        assert sl[0u64].journal.unmirrored.is_empty()
         let ma: u32 = sl[0u64].world.nodes[0u64].slots[0u64].meta_id
         let mb: u32 = sl[0u64].world.nodes[1u64].slots[0u64].meta_id
         assert !meta_id_is_blood(ma) && !meta_id_is_blood(mb) && ma != mb
-        assert !MaMetaCache.contains(sl[0u64].meta_cache, b_seed)
+        assert !MaMetaCache.contains(sl[0u64].journal.cache, b_seed)
         marrow.state_release<MaStateAnchor>(move lease)
         assert_component_bytes(ma, pa.view_of())
         assert_component_bytes(mb, pb.view_of())

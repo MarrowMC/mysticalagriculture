@@ -108,7 +108,7 @@ pub fn on_living_death() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrit
     let mob_drops: bool = marrow.WorldRead.game_rule_bool(ev.dim, mc_hash("mob_drops")) ?? true
     let vel: marrow.Vec3d = marrow.Vec3d { x: 0.0, y: 0.1, z: 0.0 }
     if mob_drops && inferium_drop_candidate(sl[0u64].cat, ev.entity_type_hash) {
-        if rng_u32(mut sl[0u64].rng, 10000u32) < sl[0u64].cfg.inferium_drop_bps {
+        if rng_u32(mut sl[0u64].rng, 10000u32) < sl[0u64].settings.active.inferium_drop_bps {
             let _: bool = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, stack_to_handle(stack_new(sl[0u64].cat.tier_essences[0u64], 1u32, 0u32)), 10i32)
         }
     }
@@ -170,7 +170,7 @@ priv fn drop_boss_rewards(mut st: MaLiveState, ev: marrow.LivingDeathEvent, play
     if !wither && !dragon { return }
     let .Some(gear) = cat_find_tinkerable(st.cat, held.item_hash) else { return }
     let velocity = marrow.Vec3d { x: 0.0, y: 0.1, z: 0.0 }
-    let essence = if wither { st.cfg.wither_drops_essence } else { st.cfg.dragon_drops_essence }
+    let essence = if wither { st.settings.active.wither_drops_essence } else { st.settings.active.dragon_drops_essence }
     if essence {
         let minimum = if wither { 1i32 } else { 2i32 }
         let count = rng_range(mut st.rng, minimum, minimum + 2i32).to_u32()
@@ -178,7 +178,7 @@ priv fn drop_boss_rewards(mut st: MaLiveState, ev: marrow.LivingDeathEvent, play
         let _ = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, velocity, stack_to_handle(drop), 10i32)
     }
     let level = enchantment_level(player, slot, st.cat.h_ench_enlightenment)
-    let dust = if wither { st.cfg.wither_drops_cognizant } else { st.cfg.dragon_drops_cognizant }
+    let dust = if wither { st.settings.active.wither_drops_cognizant } else { st.settings.active.dragon_drops_cognizant }
     if level > 0u32 && dust {
         let count = if wither { 4u32 + (level - 1u32) } else { 4u32 + level * 2u32 }
         let drop = stack_new(st.cat.h_cognizant, count, 0u32)

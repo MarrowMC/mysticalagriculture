@@ -189,6 +189,16 @@ pub struct FarmlandTillSpec {
     pub result_hash: u64
 }
 
+// Optional essence conversions share one custom crafting dispatch. Store the
+// trimmed upstream patterns as rows: E = essence, M/F = additional ingredient.
+pub struct EssenceConversion {
+    pub pattern: str
+    pub width: u8
+    pub essence: u64
+    pub extra: IngSpec
+    pub result: IngSpec
+    pub count: u32
+}
 
 /// Complete compiled recipe book stored on the heap inside `MaLiveState`.
 pub struct MaRecipeBook {
@@ -214,57 +224,4 @@ pub struct MaRecipeBook {
     pub conversions: Vec<EssenceConversion>
     /// Shapeless farmland-till recipes (7).
     pub farmland_till: Vec<FarmlandTillSpec>
-}
-
-// Both gear paths follow the upstream recipe order. The first tier has a
-// mix of vanilla and modded bases; subsequent tiers consume the previous item.
-priv fn gear_bases() -> [(str, u64); 16] {
-    [
-        ("axe", mc_hash("diamond_axe")),
-        ("boots", mc_hash("diamond_boots")),
-        ("bow", mc_hash("bow")),
-        ("chestplate", mc_hash("diamond_chestplate")),
-        ("crossbow", mc_hash("crossbow")),
-        ("fishing_rod", mc_hash("fishing_rod")),
-        ("helmet", mc_hash("diamond_helmet")),
-        ("hoe", mc_hash("diamond_hoe")),
-        ("leggings", mc_hash("diamond_leggings")),
-        ("pickaxe", mc_hash("diamond_pickaxe")),
-        ("scythe", ma_hash("diamond_scythe")),
-        ("shears", mc_hash("shears")),
-        ("shovel", mc_hash("diamond_shovel")),
-        ("sickle", ma_hash("diamond_sickle")),
-        ("spear", mc_hash("diamond_spear")),
-        ("sword", mc_hash("diamond_sword")),
-    ]
-}
-
-/// Builds the initial recipe book. Server reloads replace only the addon suffix.
-pub fn build_recipe_book(crops: [CropSpec]) -> MaRecipeBook {
-    let infusion: Vec<InfusionRecipe> = Vec.with_capacity<InfusionRecipe>(57u64 + crops.len())
-    push_static_infusions(mut infusion)
-
-    let gear = gear_bases()
-    let awakening: Vec<AwakeningRecipe> = Vec.with_capacity<AwakeningRecipe>(19u64)
-    push_awakening_recipes(mut awakening, gear)
-    let enchanter: Vec<EnchanterRecipe> = Vec.with_capacity<EnchanterRecipe>(43u64)
-    push_enchantments(mut enchanter)
-    let reprocessor = Vec.with_capacity<ReprocessorRecipe>(crops.len())
-    append_crop_recipes(mut infusion, mut reprocessor, crops, 0u64)
-    let soul_extraction: Vec<SoulExtractionRecipe> = Vec.with_capacity<SoulExtractionRecipe>(39u64)
-    push_soul_extractions(mut soul_extraction)
-    let spawn_pool: Vec<SpawnWeight> = Vec.with_capacity<SpawnWeight>(30u64)
-    let spawner: Vec<SpawnerRecipe> = Vec.with_capacity<SpawnerRecipe>(22u64)
-    push_spawn_recipes(mut spawner, mut spawn_pool)
-    let ore_infusion: Vec<OreInfusionRecipe> = Vec.with_capacity<OreInfusionRecipe>(39u64)
-    push_ore_infusions(mut ore_infusion)
-    let shaped_custom: Vec<ShapedCustomRecipe> = Vec.with_capacity<ShapedCustomRecipe>(94u64)
-    push_shaped_recipes(mut shaped_custom, gear)
-    let farmland_till: Vec<FarmlandTillSpec> = Vec.with_capacity<FarmlandTillSpec>(7u64)
-    push_farmland_recipes(mut farmland_till)
-    MaRecipeBook {
-        infusion, awakening, enchanter, reprocessor,
-        soul_extraction, spawn_pool, spawner, ore_infusion,
-        shaped_custom, farmland_till, conversions: Vec.new<EssenceConversion>(),
-    }
 }

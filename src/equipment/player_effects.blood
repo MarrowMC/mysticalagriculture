@@ -1,39 +1,5 @@
 namespace mysticalagriculture
 
-/// Per-player tracked augment ability state (server-only, never persisted).
-@derive(Copy, Eq)
-pub struct PlayerAbilityState {
-    /// Player entity ID.
-    pub player_id: u32
-    /// Whether this mod currently granted creative flight.
-    pub flight_granted: bool
-    /// Whether `step_assist_augment` modifier is currently applied.
-    pub step_applied: bool
-    /// Currently applied `health_boost_augment` amount (`0` = none).
-    pub health_boost: i32
-    /// Currently applied `strength_augment` amount (`0` = none).
-    pub strength_boost: i32
-}
-
-@budget(max_heap_allocs: 0)
-priv fn ability_state_new(pid: u32) -> PlayerAbilityState {
-    PlayerAbilityState {
-        player_id: pid, flight_granted: false, step_applied: false,
-        health_boost: 0i32, strength_boost: 0i32,
-    }
-}
-
-priv fn ability_index_for_player(mut st: MaLiveState, pid: u32) -> u64 {
-    let i: u64 = 0u64
-    while i < st.abilities.len() {
-        if st.abilities[i].player_id == pid { return i }
-        i += 1u64
-    }
-    let idx: u64 = st.abilities.len()
-    st.abilities.push(ability_state_new(pid))
-    idx
-}
-
 priv fn apply_player_effect(pid: u32, name: str, duration: i32, amplifier: u8) needs { marrow.WorldWrite } {
     let _: bool = marrow.WorldWrite.player_effect(pid.to_u64(), mc_hash(name), duration, amplifier, true, false)
 }
@@ -69,7 +35,7 @@ priv fn apply_set_bonus(mut st: MaLiveState, pid: u32) needs { marrow.WorldRead,
         let pp = marrow.WorldRead.player_pos(pid)
         let (cx, cy, cz) = growth_cube_center(pp.x, pp.y, pp.z)
         let rng = st.rng
-        growth_cube_tick(st.cat, st.cfg, mut rng, dim, cx, cy, cz)
+        growth_cube_tick(st.cat, st.settings.active, mut rng, dim, cx, cy, cz)
         st.rng = rng
     }
 }
@@ -157,7 +123,7 @@ priv fn collect_armor_effects(cat: MaCatalog, pid: u32, sneaking: bool, mut desi
 priv fn tick_player_augments(mut st: MaLiveState, pid: u32) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     let .Some(vitals) = marrow.WorldRead.player_vitals(pid) else { return }
     let alive = (vitals.flags & marrow.PLAYER_FLAG_DEAD) == 0u32 && vitals.health > 0.0f32
-    let index = ability_index_for_player(mut st, pid)
+    let index = ability_index_for_player(mut st.abilities, pid)
     let previous = st.abilities[index]
     let desired = ability_state_new(pid)
     let prevent_fall = false
@@ -179,7 +145,7 @@ priv fn tick_player_augments(mut st: MaLiveState, pid: u32) needs { marrow.World
         }
         let offhand = stack_from_handle(marrow.WorldRead.player_slot_get(pid, SLOT_OFFHAND))
         if meta_id_is_valid(offhand.meta_id) { auto_water(mut st, pid, offhand) }
-        if awakened == 4u8 && st.cfg.awakened_supremium_set_bonus { apply_set_bonus(mut st, pid) }
+        if awakened == 4u8 && st.settings.active.awakened_supremium_set_bonus { apply_set_bonus(mut st, pid) }
     }
     // Java ignores a lower tier until the old cached augment expires this tick.
     if desired.health_boost < previous.health_boost { desired.health_boost = 0i32 }

@@ -173,7 +173,7 @@ priv fn finish_altar(mut st: MaLiveState, mut n: MaNode, craft: AltarCraft) need
     n.progress = 0i32
     n.active = false
     n.preview_hash = 0u64
-    mark_world_changed(mut st)
+    mark_world_changed(mut st.journal)
     let pos = n.pos
     let _: bool = marrow.WorldWrite.spawn_particle(pos.dim, mc_hash("happy_villager"), marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 1.1, z: pos.z.to_f64() + 0.5 }, marrow.Vec3d { x: 0.25, y: 0.2, z: 0.25 }, 0.05f32, 10u32, 0u64, 0u32)
 }

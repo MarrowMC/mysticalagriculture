@@ -13,7 +13,7 @@ test "local close cannot close a replacement menu of the same kind" {
         defer marrow.state_release<MaStateAnchor>(move lease)
         let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         sl[0u64].has_local_server = true
-        sl[0u64].client_pid = 1u32
+        sl[0u64].viewer.pid = 1u32
         let pos = pos_key(0i32, 1i32, 64i32, 0i32)
         open_player_menu(mut sl[0u64], 1u32, SCREEN_FURNACE, pos)
         sync_menus(mut sl[0u64])
@@ -24,11 +24,11 @@ test "local close cannot close a replacement menu of the same kind" {
         sync_menus(mut sl[0u64])
         drain_local_actions(mut sl[0u64])
         assert sl[0u64].menus.len() == 1u64
-        assert client_menu_interactive(sl[0u64])
+        assert client_menu_interactive(sl[0u64].viewer.menu)
         request_menu_close(mut sl[0u64])
         drain_local_actions(mut sl[0u64])
         assert sl[0u64].menus.is_empty()
-        assert !client_menu_interactive(sl[0u64])
+        assert !client_menu_interactive(sl[0u64].viewer.menu)
     }
 }
 
@@ -159,8 +159,121 @@ test "loopback ignores remote menu and palette snapshots but still applies confi
         let .Some(lease) = claim_live_state() else { assert false; return }
         defer marrow.state_release<MaStateAnchor>(move lease)
         let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-        assert !client_menu_interactive(sl[0u64])
+        assert !client_menu_interactive(sl[0u64].viewer.menu)
         assert sl[0u64].cat.vessel_colors == DEFAULT_VESSEL_COLORS
-        assert sl[0u64].cfg == cfg
+        assert sl[0u64].settings.active == cfg
+    }
+}
+
+test "world load resets transient views but retains input edges and reusable render resources" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            sl[0u64].has_local_server = true
+            sl[0u64].viewer.pid = 7u32
+            sl[0u64].client_tick = 100u64
+            sl[0u64].menu_serial = 45u32
+            sl[0u64].keys.esc = true
+            sl[0u64].rc.vessel_mesh = 91u32
+            sl[0u64].rc.ghost_vessel_sid = 903u32
+            sl[0u64].viewer.display.serial = 12u32
+            sl[0u64].viewer.config.open = true
+            defer_config_screen(mut sl[0u64].viewer)
+            sl[0u64].abilities.push(ability_state_new(7u32))
+            let viewer = MenuView.empty()
+            viewer.serial = 45u32
+            viewer.screen = SCREEN_FURNACE
+            show_menu(mut sl[0u64].viewer.menu, viewer)
+            send_client_action(mut sl[0u64], .Close)
+            assert sl[0u64].transport.local.len() == 1u64
+        }
+        on_world_load()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        assert !sl[0u64].has_local_server && sl[0u64].viewer.pid == 0u32
+        assert sl[0u64].client_tick == 100u64 && sl[0u64].menu_serial == 45u32
+        assert sl[0u64].keys.esc && sl[0u64].rc.vessel_mesh == 91u32
+        assert sl[0u64].rc.ghost_vessel_sid == 0u32 && sl[0u64].viewer.display.serial == 0u32
+        assert !sl[0u64].viewer.config.open && sl[0u64].viewer.open_config_in == 0u8
+        assert !client_menu_interactive(sl[0u64].viewer.menu) && sl[0u64].transport.local.is_empty()
+        assert sl[0u64].abilities.is_empty()
+    }
+}
+
+test "disconnect forgets only that player's effects and display history" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            sl[0u64].viewer.pid = 8u32
+            sl[0u64].viewer.display.serial = 10u32
+            let pid = 7u32
+            while pid <= 8u32 {
+                sl[0u64].abilities.push(ability_state_new(pid))
+                sl[0u64].display_sync.peers.push(DisplayPeer { pid, next_tick: 50u64, last_sent: .Some(11u64) })
+                pid += 1u32
+            }
+        }
+        let ev = marrow.event_context_empty()
+        ev.player_id = 7u32
+        marrow.sim_set_event_context(sim, ev)
+        on_player_leave()
+        on_player_leave()
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            assert sl[0u64].abilities.len() == 1u64 && sl[0u64].abilities[0u64].player_id == 8u32
+            assert sl[0u64].display_sync.peers.len() == 1u64 && sl[0u64].display_sync.peers[0u64].pid == 8u32
+            assert sl[0u64].viewer.display.serial == 10u32
+        }
+        ev.player_id = 8u32
+        marrow.sim_set_event_context(sim, ev)
+        on_player_leave()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        assert sl[0u64].abilities.is_empty() && sl[0u64].display_sync.peers.is_empty()
+        assert sl[0u64].viewer.display.serial == 0u32
+    }
+}
+
+test "the render hook switches between a remote display and the authoritative world without mixing frames" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            let pos = pos_key(0i32, 1i32, 64i32, 1i32)
+            let server = world_upsert_node(mut sl[0u64].world, pos, BE_INFUSION_PEDESTAL, 2u8)
+            let remote = world_upsert_node(mut sl[0u64].viewer.display.world, pos, BE_INFUSION_PEDESTAL, 2u8)
+            sl[0u64].world.nodes[server].slots[0u64] = stack_new(mc_hash("diamond"), 1u32, 0u32)
+            sl[0u64].viewer.display.world.nodes[remote].slots[0u64] = stack_new(mc_hash("emerald"), 1u32, 0u32)
+        }
+        rt_set_camera(sim, 1.5, 64.0, 1.5)
+        on_world_render_instanced()
+        let first = rt_item_draws(sim)
+        assert first.len() == 1u64 && first[0u64].item_hash == mc_hash("emerald")
+        marrow.sim_advance_frame(sim)
+        on_server_tick()
+        on_world_render_instanced()
+        let second = rt_item_draws(sim)
+        assert second.len() == 1u64 && second[0u64].item_hash == mc_hash("diamond")
     }
 }

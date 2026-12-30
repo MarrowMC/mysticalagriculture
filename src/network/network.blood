@@ -2,30 +2,6 @@ namespace mysticalagriculture
 
 priv const MAX_C2S_PER_TICK: u32 = 32u32
 priv const MAX_S2C_PER_CALLBACK: u32 = 32u32
-priv const LOCAL_QUEUE_LIMIT: u64 = 64u64
-
-priv struct Transport {
-    local: Vec<LocalAction>
-    received_this_tick: u32
-    client_bytes: Vec<u8>
-    server_bytes: Vec<u8>
-}
-
-priv fn new_transport() -> Transport {
-    Transport {
-        local: Vec.new<LocalAction>(), received_this_tick: 0u32,
-        client_bytes: Vec.filled<u8>(128u64, 0u8),
-        server_bytes: Vec.filled<u8>(SNAPSHOT_LIMIT, 0u8),
-    }
-}
-
-@derive(Copy)
-pub struct LocalAction {
-    pub pid: u32
-    pub serial: u32
-    pub pkt: MaC2s
-}
-
 // Validate at execution time on both transports. An integrated client can
 // replace its menu between enqueueing a click and draining the tick queue.
 priv fn action_allowed(st: MaLiveState, pid: u32, serial: u32, action: MaC2s) -> bool {
@@ -39,11 +15,9 @@ pub fn decode_client_action(st: MaLiveState, sender: u32, src: [u8]) -> Option<M
 }
 
 priv fn send_client_action(mut st: MaLiveState, pkt: MaC2s) needs { marrow.Net } {
-    let serial = client_menu_serial(st.client_menu)
-    if st.has_local_server && st.client_pid != 0u32 {
-        if st.transport.local.len() < LOCAL_QUEUE_LIMIT {
-            st.transport.local.push(LocalAction { pid: st.client_pid, serial, pkt })
-        }
+    let serial = client_menu_serial(st.viewer.menu)
+    if st.has_local_server && st.viewer.pid != 0u32 {
+        queue_local_action(mut st.transport, st.viewer.pid, serial, pkt)
         return
     }
     let buf: [u8; 32] = [0u8; 32]
@@ -56,7 +30,7 @@ priv fn send_client_action(mut st: MaLiveState, pkt: MaC2s) needs { marrow.Net }
 priv fn send_config(st: MaLiveState, pid: u32) -> bool needs { marrow.Net } {
     let buf: [u8; 25] = [0u8; 25]
     buf[0u64] = S2C_CONFIG
-    config_encode(st.cfg, mut buf[1u64..25u64]) && marrow.Net.send_player(pid, st.cat.chan_s2c, buf)
+    config_encode(st.settings.active, mut buf[1u64..25u64]) && marrow.Net.send_player(pid, st.cat.chan_s2c, buf)
 }
 
 priv fn handle_client_action(mut st: MaLiveState, sender_id: u32, pkt: MaC2s) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
@@ -65,7 +39,7 @@ priv fn handle_client_action(mut st: MaLiveState, sender_id: u32, pkt: MaC2s) ne
         .Close => { close_player_menu(mut st, sender_id) },
         .SaveConfig { cfg } => {
             if marrow.WorldRead.player_perm_level(sender_id) >= 2u8 {
-                persist_config(mut st, cfg)
+                persist_config(mut st.settings, cfg)
             }
         },
         .AoeOffset { dh, dv } => adjust_aoe_offset(st.cat, sender_id, dh, dv),
@@ -97,18 +71,17 @@ priv fn apply_server_packet(mut st: MaLiveState, length: u64) needs { marrow.Ui 
     if st.has_local_server && (tag == S2C_DISPLAY || tag == S2C_MENU || tag == S2C_VESSEL_COLORS) { return }
     let packet = st.transport.server_bytes.view_of()[0u64..length]
     if tag == S2C_DISPLAY {
-        let _ = apply_display_packet(mut st.display, packet, false)
+        let _ = apply_display_packet(mut st.viewer.display, packet, false)
     } else if tag == S2C_MENU {
-        if decode_menu(packet) is .Some(viewer) { show_menu(mut st, viewer) }
+        if decode_menu(packet) is .Some(viewer) { show_menu(mut st.viewer.menu, viewer) }
     } else if tag == S2C_VESSEL_COLORS {
         if decode_vessel_colors(packet) is .Some(colors) { st.cat.vessel_colors = colors }
     } else if tag == S2C_CONFIG && length == 25u64 {
         if config_decode(packet[1u64..25u64]) is .Some(cfg) {
-            st.cfg = cfg
-            invalidate_creative_tab(mut st)
+            receive_config(mut st.settings, cfg)
         }
     } else if tag == S2C_OPEN_CONFIG && length == 1u64 {
-        defer_config_screen(mut st)
+        defer_config_screen(mut st.viewer)
     } else if tag == S2C_XP_PICKUP && length == 1u64 {
         let _ = marrow.Ui.play_client_sound(mc_hash("entity.experience_orb.pickup"), 0u8, 0.2f32, 1.0f32, true, marrow.Vec3d { x: 0.0, y: 0.0, z: 0.0 })
     }

@@ -1,16 +1,5 @@
 namespace mysticalagriculture
 
-// Optional essence conversions share one custom crafting dispatch. Store the
-// trimmed upstream patterns as rows: E = essence, M/F = additional ingredient.
-pub struct EssenceConversion {
-    pub pattern: str
-    pub width: u8
-    pub essence: u64
-    pub extra: IngSpec
-    pub result: IngSpec
-    pub count: u32
-}
-
 priv fn add_conversion(mut out: Vec<EssenceConversion>, pattern: str, width: u8, essence: u64, extra: IngSpec, result: IngSpec, count: u32) {
     out.push(EssenceConversion { pattern: pattern.clone(), width, essence, extra, result, count })
 }

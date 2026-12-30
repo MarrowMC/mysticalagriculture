@@ -1,0 +1,20 @@
+namespace mysticalagriculture
+
+/// Extended `.CraftEval` hook for `marrow:custom_crafting` recipes.
+pub fn on_craft_eval() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let .Some(ci) = marrow.WorldWrite.craft_input() else { return }
+    let .Some(lease) = claim_live_state() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    eval_custom_craft(sl[0u64].cat, sl[0u64].rb, sl[0u64].settings.active, ci)
+}
+
+/// Minecraft selects the biome and decoration step. Soulstone owns the four
+/// interleaved position and vein draws within a single feature callback.
+pub fn on_feature_place(ev: marrow.FeaturePlaceEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    if ev.feature_hash != ma_hash("soulstone") { return }
+    let .Some(lease) = claim_live_state() else { return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    place_soulstone_feature(mut sl[0u64].wg, sl[0u64].settings.active, ev)
+}
