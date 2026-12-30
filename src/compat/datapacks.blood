@@ -3,18 +3,26 @@ namespace mysticalagriculture
 // A single scan can test hundreds of blocks. Resolve the three sets once per
 // datapack revision, not once per cell, and never mix two revisions.
 priv fn block_tag_members(key: u64) -> Option<Set<u64>> needs { marrow.Data } {
-    let probe: [u64; 0] = []
-    let count = marrow.Data.resolved_tag_entries(marrow.TAG_KIND_BLOCK, key, mut probe)
+    // Built-in tags, including crops, fit inline. Larger packs report their
+    // full length on the first read and need one exact-size transfer.
+    let first = [0u64; 256]
+    let count = marrow.Data.resolved_tag_entries(marrow.TAG_KIND_BLOCK, key, mut first)
     if count < 0i64 { return .None }
-    let hashes = Vec.filled<u64>(count.to_u64(), 0u64)
-    if count > 0i64 && marrow.Data.resolved_tag_entries(marrow.TAG_KIND_BLOCK, key, mut hashes.view_of_mut()) != count { return .None }
+    let n = count.to_u64()
+    if n <= first.len() { return .Some(block_set(first[0u64..n])) }
+    let all = Vec.filled<u64>(n, 0u64)
+    if marrow.Data.resolved_tag_entries(marrow.TAG_KIND_BLOCK, key, mut all.view_of_mut()) != count { return .None }
+    .Some(block_set(all.view_of()))
+}
+
+priv fn block_set(hashes: [u64]) -> Set<u64> {
     let members = Set.new<u64>()
     let i = 0u64
     while i < hashes.len() {
         let _ = members.insert(hashes[i])
         i += 1u64
     }
-    .Some(move members)
+    members
 }
 
 // Equal material keys on the same prosperity recipe are guaranteed overlaps.
@@ -61,10 +69,11 @@ priv fn refresh_datapacks(mut st: MaLiveState) -> bool needs { marrow.Core, marr
     let .Some(effective) = block_tag_members(ma_hash("always_effective_farmland")) else { return false }
     let .Some(sickle) = block_tag_members(ma_hash("mineable/sickle")) else { return false }
     let .Some(crops) = block_tag_members(mc_hash("crops")) else { return false }
-    let .Some(colors) = load_vessel_colors() else { return false }
+    let .Some(files) = discover_rules(".json") else { return false }
+    let .Some(colors) = load_vessel_colors(files.colors.view_of()) else { return false }
     let report = PackReport { warnings: Vec.new<str>(), total: 0u64 }
-    let .Some(extra) = load_farming_pack(mut report) else { return false }
-    let .Some(outputs) = load_output_rules(st.rb.conversions.view_of(), mut report) else { return false }
+    let .Some(extra) = load_farming_pack(files, mut report) else { return false }
+    let .Some(outputs) = load_output_rules(files.outputs.view_of(), st.rb.conversions.view_of(), mut report) else { return false }
     if revision != marrow.Data.data_revision() { return false }
     replace_addon_crops(mut st.cat, mut st.rb, mut extra.crops)
     st.cat.plants = move extra.plants

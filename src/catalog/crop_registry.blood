@@ -42,20 +42,17 @@ priv fn add_extra_crops(mut cat: MaCatalog, mut extra: Vec<CropSpec>) {
 
 // ModCrops.withRequiredMods controls item availability, not material tags.
 // Seed recipes check the live item tag at match time so a pack reload takes effect.
-priv fn crop_available(crop: CropSpec) -> bool needs { marrow.Core } {
-    crop.req_mod_a.is_empty() || mod_loaded(crop.req_mod_a) || mod_loaded(crop.req_mod_b)
-}
-
-pub fn refresh_crop_availability(mut cat: MaCatalog) needs { marrow.Core, marrow.WorldWrite } {
+pub fn refresh_crop_availability(mut cat: MaCatalog, mods: Set<str>) needs { marrow.WorldWrite } {
     let i: u64 = 0u64
     while i < cat.souls.len() {
-        let enabled = cat.souls[i].req_mod.is_empty() || mod_loaded(cat.souls[i].req_mod)
+        let enabled = cat.souls[i].req_mod.is_empty() || mods.contains(cat.souls[i].req_mod)
         cat.souls[i].enabled = enabled
         i += 1u64
     }
     i = 0u64
     while i < cat.crop_index.builtin_count {
-        let enabled: bool = crop_available(cat.crops[i])
+        let crop: view CropSpec = cat.crops[i]
+        let enabled = crop.req_mod_a.is_empty() || mods.contains(crop.req_mod_a) || mods.contains(crop.req_mod_b)
         cat.crops[i].enabled = enabled
         let _: bool = marrow.WorldWrite.item_set_runtime_props(cat.crops[i].seed_hash, marrow.ITEM_RT_ENABLED, -1i32, enabled)
         if cat.crops[i].id != "inferium" {

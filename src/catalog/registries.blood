@@ -1,21 +1,20 @@
 namespace mysticalagriculture
 
-pub fn mod_loaded(target: str) -> bool needs { marrow.Core } {
-    if target.is_empty() { return false }
-    let cnt: u32 = marrow.Core.mod_count()
-    let lim: u32 = if cnt > 1024u32 { 1024u32 } else { cnt }
-    let buf: [u8; 64] = [0u8; 64]
-    let i: u32 = 0u32
-    while i < lim {
-        let rc: i64 = marrow.Core.mod_id(i, mut buf)
-        if rc > 0i64 && rc.to_u64() == target.len() && rc.to_u64() <= 64u64 {
-            if (try std.text.from_utf8_slice(buf[0u64..rc.to_u64()])) is .Ok { value } {
-                if value == target { return true }
-            }
+// One short-lived snapshot per load. A different world may supply different mods.
+priv fn loaded_mods() -> Set<str> needs { marrow.Core } {
+    let mods = Set.new<str>()
+    let count = marrow.Core.mod_count()
+    let buf = [0u8; 64]
+    let slot = 0u32
+    while slot < count && slot < 1024u32 {
+        let n = marrow.Core.mod_id(slot, mut buf)
+        slot += 1u32
+        if n <= 0i64 || n.to_u64() > buf.len() { continue }
+        if (try std.text.from_utf8_slice(buf[0u64..n.to_u64()])) is .Ok { value } {
+            let _ = mods.insert(move value)
         }
-        i += 1u32
     }
-    false
+    mods
 }
 
 // Direct mod outputs must be registered, not merely named by a loaded mod.

@@ -20,16 +20,15 @@ priv fn apply_vessel_colors(mut colors: [u32; 4], id: str, raw: [u8]) {
     colors[3u64] = read_vessel_color(root, "mysticalagriculture:fire_essence", colors[3u64])
 }
 
-priv fn load_vessel_colors() -> Option<[u32; 4]> needs { marrow.Data } {
+priv fn load_vessel_colors(files: [PackEntry]) -> Option<[u32; 4]> needs { marrow.Data } {
     let colors = DEFAULT_VESSEL_COLORS
-    let .Some(files) = pack_entries(MA_NS, "essence_vessel_colors.json") else { return .None }
+    let raw = Vec.new<u8>()
     let i = 0u64
     while i < files.len() {
         let file: view PackEntry = files[i]
         i += 1u64
-        if file.path != "essence_vessel_colors" { continue }
-        let .Some(raw) = server_resource(file.id, file.layer_index) else { return .None }
-        apply_vessel_colors(mut colors, file.id, raw.view_of())
+        let .Some(n) = read_rule(file, mut raw) else { return .None }
+        apply_vessel_colors(mut colors, file.id, raw.view_of()[0u64..n])
     }
     .Some(colors)
 }

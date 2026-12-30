@@ -40,10 +40,13 @@ pub fn on_world_load() needs { marrow.Core, marrow.WorldWrite, marrow.Data, marr
     MaRenderCache.reset_world_states(mut sl[0u64].rc)
     // WorldLoad runs on remote clients too. Initial colors must be ready for
     // early joins, but only ServerTick may read the resolved block tags.
-    if load_vessel_colors() is .Some(colors) { sl[0u64].cat.vessel_colors = colors }
+    if discover_rules("essence_vessel_colors.json") is .Some(files) {
+        if load_vessel_colors(files.colors.view_of()) is .Some(colors) { sl[0u64].cat.vessel_colors = colors }
+    }
     sl[0u64].settings = runtime_settings(config_load())
-    refresh_crop_availability(mut sl[0u64].cat)
-    sl[0u64].rb.conversions = load_conversions(sl[0u64].cat)
+    let mods = loaded_mods()
+    refresh_crop_availability(mut sl[0u64].cat, mods)
+    sl[0u64].rb.conversions = load_conversions(sl[0u64].cat, mods)
     initialize_default_components(mut sl[0u64].settings)
 
     restore_world(mut sl[0u64])
