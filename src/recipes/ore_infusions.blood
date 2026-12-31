@@ -35,6 +35,7 @@ pub struct OreInfusions {
     inputs: Map<u64, Vec<u64>>
 }
 
+/// Returns the number of loaded Ore Infuser recipes.
 pub fn OreInfusions.len(table: OreInfusions) -> u64 { table.rows.len() }
 
 @budget(max_heap_allocs: 0)

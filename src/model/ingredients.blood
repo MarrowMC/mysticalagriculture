@@ -27,9 +27,11 @@ pub struct IngSpec {
 pub fn ing_empty() -> IngSpec {
     IngSpec { kind: ING_EMPTY, aux: 0u8, hash: 0u64 }
 }
+/// Builds an exact item-ID ingredient predicate.
 pub fn ing_item(h: u64) -> IngSpec {
     IngSpec { kind: ING_ITEM, aux: 0u8, hash: h }
 }
+/// Builds an item-tag ingredient predicate.
 pub fn ing_tag(h: u64) -> IngSpec {
     IngSpec { kind: ING_TAG, aux: 0u8, hash: h }
 }

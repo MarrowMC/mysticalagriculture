@@ -16,9 +16,9 @@ The standalone sickle block tag adapts the block list from [Cucumber](https://gi
 
 ## Native addon references
 
-- [Mystical Agradditions](https://github.com/BlakeBr0/MysticalAgradditions/tree/f376538) — crops, resources, recipes, localization and adapted artwork. MIT, Copyright (c) 2018 BlakeBr0; see [LICENSE-UPSTREAM](LICENSE-UPSTREAM).
-- [Mystical Automation](https://github.com/BlakeBr0/MysticalAutomation/tree/247046c) — Infuser design, recipe and front textures. MIT, Copyright (c) 2025 BlakeBr0; see [LICENSE-AUTOMATION](LICENSE-AUTOMATION).
-- [Mystical Agriculture Tiered Crystals](https://github.com/Electrolyte220/MysticalAgricultureTieredCrystals/tree/d3e9cd3) — nested crystal recipes and default use limits. MIT, Copyright (c) 2024 Electrolyte220; see [LICENSE-TIERED-CRYSTALS](LICENSE-TIERED-CRYSTALS). The native items tint the base infusion crystal model.
+- [Mystical Agradditions](https://github.com/BlakeBr0/MysticalAgradditions/tree/f376538) - crops, resources, recipes, localization and adapted artwork. MIT, Copyright (c) 2018 BlakeBr0; see [LICENSE-UPSTREAM](LICENSE-UPSTREAM).
+- [Mystical Automation](https://github.com/BlakeBr0/MysticalAutomation/tree/247046c) - Infuser design, recipe and front textures. MIT, Copyright (c) 2025 BlakeBr0; see [LICENSE-AUTOMATION](LICENSE-AUTOMATION).
+- [Mystical Agriculture Tiered Crystals](https://github.com/Electrolyte220/MysticalAgricultureTieredCrystals/tree/d3e9cd3) - nested crystal recipes and default use limits. MIT, Copyright (c) 2024 Electrolyte220; see [LICENSE-TIERED-CRYSTALS](LICENSE-TIERED-CRYSTALS). The native items tint the base infusion crystal model.
 - [Mystical Customization](https://github.com/BlakeBr0/MysticalCustomization/tree/ff71a46) informed the progression options. The Blood pack format is independent; it does not load the original mod's configuration files.
 
 ## Included vs. Excluded Upstream Assets

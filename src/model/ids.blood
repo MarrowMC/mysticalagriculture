@@ -80,19 +80,27 @@ priv const ESSENCE_UPGRADE_COST: u32 = 4u32
 pub const ENCHANTER_SLOT_CAP: u32 = 512u32
 /// Solid fuel tick-to-FE multiplier (matches upstream `FUEL_TICK_MULTIPLIER`).
 pub const FUEL_TICK_MULT: i32 = 20i32
-// Crop, gear, machine and soil tiers share the first five ordinals.
+/// Elemental crop tier ordinal (uses Inferium for soil and seed recipes).
 pub const TIER_ELEMENTAL: u8 = 0u8
+/// Inferium tier ordinal (shared by crops, gear, machines and soil).
 pub const TIER_INFERIUM: u8 = 1u8
+/// Prudentium tier ordinal (shared by crops, gear, machines and soil).
 pub const TIER_PRUDENTIUM: u8 = 2u8
+/// Tertium tier ordinal (shared by crops, gear, machines and soil).
 pub const TIER_TERTIUM: u8 = 3u8
+/// Imperium tier ordinal (shared by crops, gear, machines and soil).
 pub const TIER_IMPERIUM: u8 = 4u8
+/// Supremium tier ordinal (shared by crops, gear, machines and soil).
 pub const TIER_SUPREMIUM: u8 = 5u8
+/// Awakened Supremium gear and soil ordinal (crop progression skips this branch).
 pub const TIER_AWAKENED: u8 = 6u8
-// Crop progression and equipment split after Supremium. Keep the existing
-// Awakened gear/soil ordinal; crop progression skips that branch.
+/// Insanium crop progression tier ordinal.
 pub const CROP_TIER_INSANIUM: u8 = 6u8
+/// Bloodium crop progression tier ordinal.
 pub const CROP_TIER_BLOODIUM: u8 = 7u8
+/// Insanium material and farmland ordinal (kept distinct from `TIER_AWAKENED`).
 pub const SOIL_INSANIUM: u8 = 7u8
+/// Bloodium material and farmland ordinal.
 pub const SOIL_BLOODIUM: u8 = 8u8
 
 priv fn crop_tier_limit(agradditions: bool, bloodium: bool) -> u8 {
@@ -121,7 +129,9 @@ priv fn material_crop_tier(material: u8) -> u8 {
 /// Uses in ascending input-tier order. Zero means unlimited for that tier.
 pub const DEFAULT_CRYSTAL_LIMITS: [u32; 5] = [256u32, 512u32, 1024u32, 2048u32, 4096u32]
 
+/// Default Wither drop chance for Withering Soul, in basis points (35%).
 pub const DEFAULT_WITHERING_SOUL_BPS: u32 = 3500u32
+/// Default Ender Dragon drop count for Dragon Scales.
 pub const DEFAULT_DRAGON_SCALES: u32 = 8u32
 
 /// Base FE capacity of powered machines.

@@ -1,7 +1,10 @@
 namespace mysticalagriculture
 
+/// Mature growth stage for all Mystical Agriculture resource crops.
 pub const CROP_MATURE_AGE: i32 = 7i32
+/// Default essence yield when reprocessing one seed.
 pub const DEFAULT_REPROCESS_YIELD: u32 = 2u32
+/// Maximum essence yield allowed when reprocessing one seed.
 pub const MAX_REPROCESS_YIELD: u32 = 64u32
 
 /// Availability is separate from the ingredient. A tag is never permission.
@@ -44,6 +47,7 @@ priv fn starter_crop(crop: CropSpec) -> bool {
     crop.rule.material.kind == ING_EMPTY
 }
 
+/// Builds a `CropSpec` with derived registry hashes and default availability from `rule`.
 pub fn define_crop(owner: str, path: str, move rule: CropDefinition) -> CropSpec {
     let tier_val = if rule.tier == TIER_ELEMENTAL { TIER_INFERIUM } else { rule.tier }
     let crux_hash = if rule.crux.is_empty() { 0u64 } else { full_hash(rule.crux) }

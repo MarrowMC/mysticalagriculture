@@ -149,6 +149,7 @@ priv fn flower_agglomeratio(cat: MaCatalog, grid: marrow.CraftInput) -> bool nee
     false
 }
 
+/// Evaluates dynamic essence-conversion and Agradditions crafting recipes for `grid`.
 pub fn conversion_result(cat: MaCatalog, rb: MaRecipeBook, grid: marrow.CraftInput) -> Option<MaStack> needs { marrow.WorldRead, marrow.Data } {
     let total = grid.width.to_u64() * grid.height.to_u64()
     if total == 0u64 || total > grid.slots.len() { return .None }

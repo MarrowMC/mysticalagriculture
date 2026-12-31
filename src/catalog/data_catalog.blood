@@ -195,28 +195,51 @@ pub fn build_augment_specs() -> Vec<AugmentSpec> {
 }
 
 // Soul indices are stored in jars and inventories. Append new IDs; never renumber.
+/// Persisted soul index for pig.
 pub const SOUL_PIG: u8 = 0u8
+/// Persisted soul index for chicken.
 pub const SOUL_CHICKEN: u8 = 1u8
+/// Persisted soul index for cow.
 pub const SOUL_COW: u8 = 2u8
+/// Persisted soul index for sheep.
 pub const SOUL_SHEEP: u8 = 3u8
+/// Persisted soul index for squid.
 pub const SOUL_SQUID: u8 = 4u8
+/// Persisted soul index for fish.
 pub const SOUL_FISH: u8 = 5u8
+/// Persisted soul index for slime.
 pub const SOUL_SLIME: u8 = 6u8
+/// Persisted soul index for turtle.
 pub const SOUL_TURTLE: u8 = 7u8
+/// Persisted soul index for armadillo.
 pub const SOUL_ARMADILLO: u8 = 8u8
+/// Persisted soul index for zombie.
 pub const SOUL_ZOMBIE: u8 = 9u8
+/// Persisted soul index for skeleton.
 pub const SOUL_SKELETON: u8 = 10u8
+/// Persisted soul index for creeper.
 pub const SOUL_CREEPER: u8 = 11u8
+/// Persisted soul index for spider.
 pub const SOUL_SPIDER: u8 = 12u8
+/// Persisted soul index for phantom.
 pub const SOUL_PHANTOM: u8 = 13u8
+/// Persisted soul index for rabbit.
 pub const SOUL_RABBIT: u8 = 14u8
+/// Persisted soul index for breeze.
 pub const SOUL_BREEZE: u8 = 15u8
+/// Persisted soul index for blaze.
 pub const SOUL_BLAZE: u8 = 16u8
+/// Persisted soul index for ghast.
 pub const SOUL_GHAST: u8 = 17u8
+/// Persisted soul index for enderman.
 pub const SOUL_ENDERMAN: u8 = 18u8
+/// Persisted soul index for wither skeleton.
 pub const SOUL_WITHER_SKELETON: u8 = 19u8
+/// Persisted soul index for blizz.
 pub const SOUL_BLIZZ: u8 = 20u8
+/// Persisted soul index for blitz.
 pub const SOUL_BLITZ: u8 = 21u8
+/// Persisted soul index for basalz.
 pub const SOUL_BASALZ: u8 = 22u8
 
 /// Ordered by the persisted soul IDs above.

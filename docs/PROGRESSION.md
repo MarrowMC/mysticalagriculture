@@ -8,7 +8,7 @@ The [base profile](../data/mysticalagriculture/mysticalagriculture/base_progress
 
 | Output | Previous essence | Crystal to use | Inferium per essence | Inferium per normal seed |
 |---|---:|---|---:|---:|
-| Inferium | Harvest | — | 1 | 4 |
+| Inferium | Harvest | - | 1 | 4 |
 | Prudentium | 4 | Inferium | 4 | 16 |
 | Tertium | 4 | Prudentium | 16 | 64 |
 | Imperium | 4 | Tertium | 64 | 256 |
@@ -59,8 +59,8 @@ Elemental seeds use Inferium. Short names are the keys for pack selections. The 
 
 | Tier | Active by default | Requires selection |
 |---|---|---|
-| E · Elemental | `air`, `earth`, `water`, `fire` | — |
-| 1 · Inferium | `inferium`, `stone`, `dirt`, `wood`, `ice`, `deepslate` | — |
+| E · Elemental | `air`, `earth`, `water`, `fire` | - |
+| 1 · Inferium | `inferium`, `stone`, `dirt`, `wood`, `ice`, `deepslate` | - |
 | 2 · Prudentium | `nature`, `dye`, `nether`, `coal`, `coral`, `honey`, `amethyst`, `pig`, `chicken`, `cow`, `sheep`, `squid`, `fish`, `slime`, `turtle`, `armadillo` | `rubber`, `silicon`, `sulfur`, `aluminum`, `saltpeter`, `apatite`, `grains_of_infinity`, `mystical_flower`, `marble`, `limestone`, `basalt`, `menril` |
 | 3 · Tertium | `iron`, `copper`, `nether_quartz`, `glowstone`, `redstone`, `obsidian`, `prismarine`, `sculk`, `zombie`, `skeleton`, `creeper`, `spider`, `phantom`, `rabbit` | `tin`, `bronze`, `zinc`, `brass`, `silver`, `lead`, `graphite`, `blizz`, `blitz`, `basalz`, `amethyst_bronze`, `slimesteel`, `pig_iron`, `copper_alloy`, `redstone_alloy`, `conductive_alloy`, `manasteel`, `steeleaf`, `ironwood`, `aquamarine`, `sky_stone`, `certus_quartz`, `quartz_enriched_iron` |
 | 4 · Imperium | `gold`, `lapis_lazuli`, `end`, `experience`, `breeze`, `blaze`, `ghast`, `enderman`, `soulium` | `steel`, `nickel`, `constantan`, `electrum`, `invar`, `uranium`, `ruby`, `sapphire`, `peridot`, `signalum`, `lumium`, `flux_infused_ingot`, `hop_graphite`, `cobalt`, `rose_gold`, `soularium`, `dark_steel`, `pulsating_alloy`, `energetic_alloy`, `elementium`, `osmium`, `fluorite`, `refined_glowstone`, `refined_obsidian`, `knightmetal`, `fiery_ingot`, `starmetal`, `compressed_iron`, `fluix`, `energized_steel`, `blazing_crystal` |
