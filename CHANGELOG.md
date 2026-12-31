@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-31 v0.0.4 (prerelease)
+
+### Highlights
+
+- Added Bloodium progression and pack-selected material and mob crops. ([#21](https://github.com/MarrowMC/mysticalagriculture/pull/21))
+- Added resource crop addon support and pack-selected essence outputs without requiring new registrations. ([#17](https://github.com/MarrowMC/mysticalagriculture/pull/17), [#18](https://github.com/MarrowMC/mysticalagriculture/pull/18))
+- Streamlined asset loading, moved pack tooling to Blood, and fixed mod packaging. ([#19](https://github.com/MarrowMC/mysticalagriculture/pull/19), [#20](https://github.com/MarrowMC/mysticalagriculture/pull/20))
+
+**Full Changelog**: https://github.com/MarrowMC/mysticalagriculture/compare/v0.0.3...v0.0.4
+
 ## 2026-12-29 v0.0.3 (prerelease)
 
 ### Highlights
