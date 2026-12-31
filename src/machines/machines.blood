@@ -56,6 +56,7 @@ priv fn machine_work(mut st: MaLiveState, mut n: MaNode, rates: MachineRates, mu
     n.active = false
     match n.kind {
         BE_HARVESTER => tick_harvester(mut st, mut n, rates),
+        BE_INFUSER => tick_infuser(st.cat, mut n, rates, st.settings.active.infusion_crystal_uses),
         BE_SOUL_EXTRACTOR => tick_extractor(st.cat, st.rb, mut n, rates),
         _ => process_items(mut batch, st.cat, st.rb, mut n, rates.ticks, rates.cost),
     }
@@ -64,12 +65,19 @@ priv fn machine_work(mut st: MaLiveState, mut n: MaNode, rates: MachineRates, mu
 /// Commit the node once. Fuel changes must never short-circuit the work step.
 pub fn tick_machine(mut st: MaLiveState, ni: u64, mut batch: ProcessingTick) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
     let n = st.world.nodes[ni]
+    if n.kind == BE_INFUSER && !st.cat.automation_enabled { return }
     let rates = node_machine_stats(st.cat, n)
     let running = n.active
     let fueled = refuel_machine(mut n, rates)
     let worked = machine_work(mut st, mut n, rates, mut batch)
-    if running != n.active { sync_running_block(n) }
-    else if !fueled && !worked { return }
+    if running != n.active {
+        // A placement event can supply the default orientation. Use the live
+        // block before changing running so a machine never turns on startup.
+        let pos = n.pos
+        let sid = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z)
+        if state_block_hash(sid) == st.cat.be_blocks[(n.kind - 1u8).to_u64()] { n.facing = state_facing(sid) }
+        sync_running_block(n)
+    } else if !fueled && !worked { return }
     st.world.nodes[ni] = n
     hk_cache_node_metas(mut st, n)
     st.journal.dirty = true

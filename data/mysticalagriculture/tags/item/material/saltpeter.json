@@ -8,10 +8,6 @@
     {
       "id": "#c:dusts/niter",
       "required": false
-    },
-    {
-      "id": "thermal:niter_dust",
-      "required": false
     }
   ]
 }

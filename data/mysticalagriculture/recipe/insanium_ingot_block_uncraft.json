@@ -1,0 +1,10 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "mysticalagriculture:insanium_ingot_block"
+  ],
+  "result": {
+    "id": "mysticalagriculture:insanium_ingot",
+    "count": 9
+  }
+}

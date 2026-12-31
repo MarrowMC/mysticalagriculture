@@ -1,0 +1,75 @@
+namespace mysticalagriculture
+
+// A tiered crystal matches the input. The Master stops at Insanium; the
+// awakened Bloodium Crystal also handles the final upgrade.
+priv fn crystal_tier(cat: MaCatalog, item: u64) -> u8 {
+    let i = 0u64
+    while i < cat.crystals.len() {
+        if cat.crystals[i] == item { return (i + 1u64).to_u8() }
+        i += 1u64
+    }
+    0u8
+}
+
+priv fn matches_crystal(cat: MaCatalog, recipe: ShapedCustomRecipe, stack: MaStack) -> bool needs { marrow.WorldRead, marrow.Data } {
+    if stack_is_empty(stack) { return false }
+    if stack.item_hash == cat.h_bloodium_crystal { return cat.bloodium_enabled }
+    let center = recipe.ings[4u64]
+    if center.kind != ING_TAG || !cat.tiered_crystals { return ing_matches(cat, center, stack) }
+    if stack.item_hash == cat.h_master_crystal { return true }
+    let tier = crystal_tier(cat, stack.item_hash)
+    tier != 0u8 && tier + 1u8 == recipe.required_tier
+}
+
+priv fn crystal_limit(cat: MaCatalog, item: u64, ordinary: u32) -> u32 {
+    if item == cat.h_master_crystal || item == cat.h_bloodium_crystal { return 0u32 }
+    if item == cat.h_crystal { return ordinary }
+    let tier = crystal_tier(cat, item)
+    if tier == 0u8 { return 0u32 }
+    cat.crystal_limits[tier.to_u64() - 1u64]
+}
+
+// None means the host rejected the wear update. Some(empty) is a valid last use.
+priv fn crystal_remainder(cat: MaCatalog, stack: MaStack, ordinary: u32) -> Option<MaStack> needs { marrow.WorldRead, marrow.WorldWrite } {
+    if stack.item_hash == cat.h_bloodium_crystal && !cat.bloodium_enabled { return .None }
+    if stack.item_hash != cat.h_crystal && stack.item_hash != cat.h_master_crystal && stack.item_hash != cat.h_bloodium_crystal && crystal_tier(cat, stack.item_hash) == 0u8 { return .Some(stack_empty()) }
+    let limit = crystal_limit(cat, stack.item_hash, ordinary)
+    if limit == 0u32 { return .Some(stack_new(stack.item_hash, 1u32, stack.meta_id)) }
+    let used = read_crystal_uses(cat, stack.meta_id)
+    if used >= limit { return .None }
+    if used + 1u32 == limit { return .Some(stack_empty()) }
+    let next = write_crystal_uses(stack.meta_id, used + 1u32, limit)
+    if next == stack.meta_id { return .None }
+    .Some(stack_new(stack.item_hash, 1u32, next))
+}
+
+priv fn craft_crystal(cat: MaCatalog, id: u64, slots: [marrow.StackHandle]) -> Option<u64> needs { marrow.WorldRead, marrow.Data } {
+    if slots.len() != 9u64 { return .None }
+    let corner = slots[0u64].key.bits
+    let shard = ma_hash("prosperity_shard")
+    let i = 0u64
+    while i < slots.len() {
+        if marrow.stack_handle_is_empty(slots[i]) { return .None }
+        let expected = if i % 2u64 == 0u64 { corner } else { shard }
+        if i != 4u64 && slots[i].key.bits != expected { return .None }
+        i += 1u64
+    }
+    let center = slots[4u64].key.bits
+    if id == cat.h_master_crystal {
+        let core = if cat.tiered_crystals { cat.crystals[4u64] } else { ma_hash("supremium_gemstone") }
+        let essence = if cat.tiered_crystals && cat.agradditions_enabled { crop_essence(cat, CROP_TIER_INSANIUM) } else { cat.tier_essences[4u64] }
+        if center == core && corner == essence { return .Some(id) }
+        return .None
+    }
+    if !cat.tiered_crystals {
+        if id == cat.h_crystal && corner == cat.tier_essences[0u64] && ing_matches(cat, ing_tag(full_hash("c:gems/diamond")), stack_from_handle(slots[4u64])) { return .Some(id) }
+        return .None
+    }
+    if id != ma_hash("tiered_crystal") { return .None }
+    let tier = cat_essence_tier(cat, corner)
+    if tier == 0u8 || tier > TIER_SUPREMIUM { return .None }
+    let idx = tier.to_u64() - 1u64
+    let core = if idx == 0u64 { ma_hash("inferium_gemstone") } else { cat.crystals[idx - 1u64] }
+    if center == core { return .Some(cat.crystals[idx]) }
+    .None
+}

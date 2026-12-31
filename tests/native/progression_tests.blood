@@ -1,0 +1,159 @@
+namespace mysticalagriculture
+
+test "progression overrides reprice both seed paths without opting in, then reset on reload" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let iron = mc_hash("iron_ingot")
+    let tin = full_hash("example:tin_ingot")
+    let insane = ma_hash("insanium_essence")
+    let star = mc_hash("nether_star")
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/iron", [iron])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/tin", [tin])
+    marrow.sim_set_registry_ids(sim, mc_hash("item"), ["mysticalagriculture:nether_star_shard"])
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        marrow.Save.cfg_set("ma.seedCraftingRecipes", "true")
+        on_world_load()
+        on_server_tick()
+        assert seed_grid(sim, star, insane, false) == 0u64
+        select_integrations(sim, r#"{"modules":["agradditions"],"tiers":{"iron":6,"tin":1}}"#, 2u64)
+        on_server_tick()
+        assert seed_grid(sim, iron, insane, false) == ma_hash("iron_seeds")
+        assert seed_grid(sim, iron, ma_hash("tertium_essence"), false) == 0u64
+        assert seed_grid(sim, tin, ma_hash("inferium_essence"), false) == 0u64
+        assert seed_grid(sim, star, insane, false) == 0u64
+        select_integrations(sim, r#"{"modules":["agradditions"],"crops":["nether_star","gaia_spirit"]}"#, 3u64)
+        on_server_tick()
+        assert seed_grid(sim, iron, ma_hash("tertium_essence"), false) == ma_hash("iron_seeds")
+        assert seed_grid(sim, star, insane, false) == ma_hash("nether_star_seeds")
+        assert seed_grid(sim, star, ma_hash("awakened_supremium_essence"), false) == 0u64
+        assert seed_grid(sim, full_hash("botania:life_essence"), insane, false) == 0u64
+        let essence = ma_hash("nether_star_essence")
+        assert convert_ring(sim, essence, essence) == stack_new(ma_hash("nether_star_shard"), 1u32, 0u32)
+        {
+            let .Some(lease) = claim_live_state() else { assert false; return }
+            defer marrow.state_release<MaStateAnchor>(move lease)
+            let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+            let material = stack_new(star, 1u32, 0u32)
+            let edge = stack_new(insane, 1u32, 0u32)
+            let base = stack_new(ma_hash("prosperity_seed_base"), 1u32, 0u32)
+            let ring = [edge, material, edge, material, edge, material, edge, material]
+            let .Some(i) = match_infusion(sl[0u64].cat, sl[0u64].rb, base, ring) else { assert false; return }
+            assert sl[0u64].rb.infusion[i].result_hash == ma_hash("nether_star_seeds")
+        }
+        select_integrations(sim, r#"{"crops":["nether_star"]}"#, 4u64)
+        on_server_tick()
+        assert seed_grid(sim, star, insane, false) == 0u64
+        assert stack_is_empty(convert_ring(sim, essence, essence))
+    }
+}
+
+test "a crux is checked below soil even with the effective farmland restriction off" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    addon_fixture(sim)
+    marrow.sim_register_block_state(sim, 920u32, "orchard:shrub", false, 0u32, 0.0f32, [])
+    let file = PackEntry { id: RUBY_FILE, owner: "gemworks", path: "ruby", layer_index: 0u32 }
+    let cat = MaCatalog.new()
+    let book = build_recipe_book(cat.crops.view_of())
+    let cfg = MaConfig.default()
+    cfg.requires_effective_farmland = false
+    let pos = pos_key(0i32, 5i32, 64i32, 6i32)
+    provide { marrow.SimHost(sim) } {
+        let .Some(items) = registry_members("item") else { assert false; return }
+        let .Some(blocks) = registry_members("block") else { assert false; return }
+        assert read_resource_crop(file, r#"{"tier":6,"ingredient":"gemworks:ruby","crux":"missing:rock"}"#, items, blocks).is_none()
+        let .Some(crop) = read_resource_crop(file, r#"{"tier":6,"ingredient":"gemworks:ruby","crux":"orchard:shrub"}"#, items, blocks) else { assert false; return }
+        let extra = Vec.new<CropSpec>()
+        extra.push(move crop)
+        let idx = cat.crops.len()
+        replace_addon_crops(mut cat, mut book, mut extra)
+        marrow.WorldWrite.set_block(0i32, 5i32, 64i32, 6i32, 910u32)
+        marrow.WorldWrite.set_block(0i32, 5i32, 63i32, 6i32, 920u32)
+        assert !crop_can_grow(cat, cfg, idx, pos)
+        marrow.WorldWrite.set_block(0i32, 5i32, 62i32, 6i32, 920u32)
+        assert crop_can_grow(cat, cfg, idx, pos)
+        let rng = prim.SplitMix64.new(5u64)
+        assert !apply_ma_fertilizer(cat, cfg, mut rng, pos, true)
+        cat.fertilizable_tier_six = true
+        assert apply_ma_fertilizer(cat, cfg, mut rng, pos, true)
+        assert marrow.WorldRead.get_block(0i32, 5i32, 64i32, 6i32) == 917u32
+        let soil = default_soil(SOIL_INSANIUM)
+        assert crop_effective_farmland(CROP_TIER_INSANIUM, soil)
+        assert !crop_effective_farmland(CROP_TIER_INSANIUM, default_soil(TIER_SUPREMIUM))
+        let (_, seeds, _) = roll_crop_drops(false, CROP_TIER_INSANIUM, soil, cfg, 0u32, 0u32, 0u32)
+        assert seeds == 1u32
+    }
+}
+
+test "dragon scales make a crux and exactly three chunks assemble an egg only for a selected crop" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let selection = no_integrations()
+    selection.agradditions = true
+    let rows = crux_recipes()
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:storage_blocks/diamond", [mc_hash("diamond_block")])
+    let scale = stack_to_handle(stack_new(ma_hash("dragon_scale"), 1u32, 0u32))
+    let corner = stack_to_handle(stack_new(ma_hash("insanium_essence"), 1u32, 0u32))
+    let center = stack_to_handle(stack_new(mc_hash("diamond_block"), 1u32, 0u32))
+    let chunk = stack_to_handle(stack_new(ma_hash("dragon_egg_chunk"), 1u32, 0u32))
+    let grid = [corner, scale, corner, scale, center, scale, corner, scale, corner]
+    provide { marrow.SimHost(sim) } {
+        refresh_crop_availability(mut cat, selection, true)
+        assert crux_result(cat, rows.view_of(), grid).is_none()
+        assert assemble_fragments(cat, [chunk; 3]).is_none()
+        let _ = selection.crops.insert("dragon_egg")
+        refresh_crop_availability(mut cat, selection, false)
+        assert crux_result(cat, rows.view_of(), grid) == .Some(stack_new(ma_hash("dragon_egg_crux"), 1u32, 0u32))
+        grid[1u64] = chunk
+        assert crux_result(cat, rows.view_of(), grid).is_none()
+        assert assemble_fragments(cat, [chunk; 4]).is_none()
+        assert assemble_fragments(cat, [chunk, scale, chunk]).is_none()
+        assert assemble_fragments(cat, [chunk, marrow.stack_handle_empty(), chunk, chunk]) == .Some(stack_new(mc_hash("dragon_egg"), 1u32, 0u32))
+    }
+}
+
+test "Agradditions boss drops obey pack limits without requiring an equipped tool" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        marrow.Save.cfg_set("ma.inferiumDropChance", "0.0")
+        on_init()
+        on_world_load()
+        let victim = marrow.LivingDeathEvent {
+            kind: marrow.LIVING_DEATH_EV_DEATH, flags: 0u32, dim: 0i32, from_dim: 0i32,
+            player_id: 0u32, old_player_id: 0u32,
+            entity_id: live_entity_id(99u32), attacker_id: ai.ENTITY_NULL, direct_id: ai.ENTITY_NULL,
+            damage_type_hash: mc_hash("fall"), entity_type_hash: mc_hash("ender_dragon"),
+            pos: marrow.Vec3d { x: 1.0, y: 64.0, z: 1.0 },
+        }
+        marrow.sim_set_living_death_event(sim, .Some(victim))
+        on_living_death()
+        assert marrow.sim_dropped_items_ex(sim).is_empty()
+        select_integrations(sim, r#"{"modules":["agradditions"],"withering_soul_chance_bps":10000,"dragon_scales":6}"#, 2u64)
+        on_server_tick()
+        marrow.sim_set_living_death_event(sim, .Some(victim))
+        on_living_death()
+        victim.entity_type_hash = mc_hash("wither")
+        marrow.sim_set_living_death_event(sim, .Some(victim))
+        on_living_death()
+        let drops = marrow.sim_dropped_items_ex(sim)
+        assert drops.len() == 2u64
+        assert stack_from_handle(drops[0u64].stack) == stack_new(ma_hash("dragon_scale"), 6u32, 0u32)
+        assert stack_from_handle(drops[1u64].stack) == stack_new(ma_hash("withering_soul"), 1u32, 0u32)
+        select_integrations(sim, r#"{"modules":["agradditions"],"withering_soul_chance_bps":0,"dragon_scales":0}"#, 3u64)
+        on_server_tick()
+        marrow.sim_set_living_death_event(sim, .Some(victim))
+        on_living_death()
+        assert marrow.sim_dropped_items_ex(sim).len() == 2u64
+    }
+}
+
+test "invalid progression data cannot enable a partial module selection" {
+    for raw in [r#"{"modules":["automation","automation"]}"#, r#"{"modules":["agradditions"],"tiers":{"inferium":3}}"#,
+                r#"{"tiers":{"iron":6}}"#, r#"{"modules":["agradditions"],"dragon_scales":65}"#,
+                r#"{"withering_soul_chance_bps":10001}"#, r#"{"tiers":{"diamond":0}}"#] {
+        assert parse_selection(raw).is_none()
+    }
+}

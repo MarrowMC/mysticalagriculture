@@ -1,0 +1,19 @@
+{
+  "mod": "foundry",
+  "materials": {
+    "osmium": {
+      "tag": "c:ingots/osmium",
+      "recipes": [{"count": 4}]
+    },
+    "blizz": {
+      "entity": "foundry:blizz",
+      "extraction": "#c:rods/blizz",
+      "tag": "c:rods/blizz",
+      "recipes": [{"count": 1}]
+    }
+  },
+  "providers": ["foundry", "alloys"],
+  "prefer": {
+    "c:ingots/osmium": "foundry:osmium_ingot"
+  }
+}

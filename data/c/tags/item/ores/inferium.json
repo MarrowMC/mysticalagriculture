@@ -2,6 +2,8 @@
   "replace": false,
   "values": [
     "mysticalagriculture:inferium_ore",
-    "mysticalagriculture:deepslate_inferium_ore"
+    "mysticalagriculture:deepslate_inferium_ore",
+    "mysticalagriculture:nether_inferium_ore",
+    "mysticalagriculture:end_inferium_ore"
   ]
 }

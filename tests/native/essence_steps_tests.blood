@@ -1,0 +1,41 @@
+namespace mysticalagriculture
+
+priv fn submit_step(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, recipe: str, width: u8, height: u8, cells: [marrow.StackHandle]) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Core, marrow.Data } {
+    let slots = Vec.new<marrow.StackHandle>()
+    for cell in cells { slots.push(cell) }
+    marrow.sim_set_craft_input(sim, .Some(marrow.CraftInput { recipe_hash: ma_hash(recipe), width, height, slots }))
+    on_craft_eval()
+}
+
+test "every loose and packed upgrade needs four inputs and returns its unlimited catalyst" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    select_integrations(sim, r#"{"modules":["agradditions","bloodium","tiered_crystals"]}"#, 1u64)
+    let tiers = ["inferium", "prudentium", "tertium", "imperium", "supremium", "insanium", "bloodium"]
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        for i in 1u64..tiers.len() {
+            let core = if tiers[i] == "bloodium" { ma_hash("bloodium_crystal") } else { ma_hash("master_infusion_crystal") }
+            let crystal = stack_to_handle(stack_new(core, 1u32, 0u32))
+            for packed in [false, true] {
+                let suffix = if packed { "block" } else { "essence" }
+                let id = if packed { "${tiers[i]}_block_combine" } else { "${tiers[i]}_essence" }
+                let input = stack_to_handle(stack_new(compound_ma_hash(tiers[i - 1u64], suffix), 1u32, 0u32))
+                let z = marrow.stack_handle_empty()
+                submit_step(sim, id, 3u8, 1u8, [input, crystal, input])
+                assert marrow.sim_take_craft_output(sim).is_none()
+                let ring = [input; 9]
+                ring[4u64] = crystal
+                submit_step(sim, id, 3u8, 3u8, ring)
+                assert marrow.sim_take_craft_output(sim).is_none()
+                let cross = [z, input, z, input, crystal, input, z, input, z]
+                submit_step(sim, id, 3u8, 3u8, cross)
+                let .Some(out) = marrow.sim_take_craft_output(sim) else { assert false; return }
+                assert stack_from_handle(out.result) == stack_new(compound_ma_hash(tiers[i], suffix), 1u32, 0u32)
+                assert stack_from_handle(out.remainders[4u64]) == stack_new(core, 1u32, 0u32)
+            }
+        }
+    }
+}

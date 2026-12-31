@@ -1,0 +1,77 @@
+namespace mysticalagriculture
+
+test "optional crop items keep their registry IDs without permanent creative entries" {
+    let raw = build_content_defs()
+    let .Some(altar) = content.find_item(raw.view_of(), ma_hash("bloodium_altar")) else { assert false; return }
+    assert altar.tab_id == content.CREATIVE_TAB_HIDDEN
+    let crops = build_crop_specs()
+    for i in 0u64..crops.len() {
+        let crop: view CropSpec = crops[i]
+        let .Some(seed) = content.find_item(raw.view_of(), crop.seed_hash) else { assert false; return }
+        let .Some(essence) = content.find_item(raw.view_of(), crop.essence_hash) else { assert false; return }
+        assert (seed.tab_id == content.CREATIVE_TAB_HIDDEN) == !crop.enabled
+        assert (essence.tab_id == content.CREATIVE_TAB_HIDDEN) == !crop.enabled
+        if crop.rule.agradditions {
+            let .Some(crux) = content.find_item(raw.view_of(), crop.crux_hash) else { assert false; return }
+            assert crux.tab_id == content.CREATIVE_TAB_HIDDEN
+        }
+    }
+}
+
+test "visibility snapshots change recipe availability without reindexing crops or exposing partial state" {
+    let cat = MaCatalog.new()
+    let book = build_recipe_book(cat.crops.view_of())
+    let seed = ma_hash("blizz_seeds")
+    let .Some(crop) = cat_find_crop_by_seed(cat, seed) else { assert false; return }
+    let disabled = encode_crop_visibility(cat)
+    cat.crops[crop].enabled = true
+    cat.souls[SOUL_BLIZZ.to_u64()].enabled = true
+    let enabled = encode_crop_visibility(cat)
+    assert apply_crop_visibility(mut cat, disabled.view_of())
+    assert match_reprocessor(cat, book, seed).is_none()
+    assert !cat.souls[SOUL_BLIZZ.to_u64()].enabled
+    assert apply_crop_visibility(mut cat, enabled.view_of())
+    assert match_reprocessor(cat, book, seed).is_some()
+    assert cat.souls[SOUL_BLIZZ.to_u64()].enabled
+    disabled[disabled.len() - 1u64] = 2u8
+    assert !apply_crop_visibility(mut cat, disabled.view_of())
+    assert match_reprocessor(cat, book, seed).is_some()
+    assert cat.souls[SOUL_BLIZZ.to_u64()].enabled
+}
+
+test "remote creative tab publishes only selected crop items and removes them on reload" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let .Some(crop) = cat_find_crop_by_seed(cat, ma_hash("nether_star_seeds")) else { assert false; return }
+    let empty = encode_crop_visibility(cat)
+    cat.crops[crop].enabled = true
+    cat.bloodium_enabled = true
+    let selected = encode_crop_visibility(cat)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        marrow.sim_push_packet(sim, cat.chan_s2c, 0u32, selected.view_of())
+        on_net_s2c()
+        on_client_tick()
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            let tab: view marrow.SimCreativeTabOverride = s.client_media.creative_tabs[0u64]
+            assert tab.stacks.len() == 24u64
+            assert tab.stacks[0u64].item_hash == ma_hash("nether_star_essence")
+            assert tab.stacks[1u64].item_hash == ma_hash("nether_star_seeds")
+            assert tab.stacks[2u64].item_hash == ma_hash("nether_star_crux")
+            assert tab.stacks[3u64].item_hash == ma_hash("bloodium_altar")
+            for i in 0u64..4u64 { assert tab.stacks[i].meta_id == 0u32 && tab.stacks[i].flags == 0u32 }
+        })
+        assert !apply_crop_visibility(mut cat, selected.view_of()[0u64..selected.len() - 1u64])
+        assert cat.crops[crop].enabled
+        marrow.sim_push_packet(sim, cat.chan_s2c, 0u32, empty.view_of())
+        on_net_s2c()
+        on_client_tick()
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            assert s.client_media.creative_tabs.len() == 1u64
+            assert s.client_media.creative_tabs[0u64].stacks.len() == 20u64
+            for i in 0u64..20u64 { assert s.client_media.creative_tabs[0u64].stacks[i].item_hash == ma_hash("soul_jar") }
+        })
+    }
+}

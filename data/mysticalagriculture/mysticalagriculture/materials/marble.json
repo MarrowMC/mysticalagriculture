@@ -1,0 +1,13 @@
+{
+  "tag": "c:stones/marble",
+  "recipes": [
+    {
+      "shape": "row",
+      "count": 6
+    },
+    {
+      "center": "mysticalagriculture:aquamarine_essence",
+      "count": 16
+    }
+  ]
+}

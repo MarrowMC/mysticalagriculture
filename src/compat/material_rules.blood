@@ -1,0 +1,207 @@
+namespace mysticalagriculture
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct MaterialFile {
+    tag: str
+    recipes: Vec<MaterialRecipe>
+    @std.Json(raw, omit_empty) crux: str = ""
+    @std.Json(raw, omit_empty) entity: str = ""
+    @std.Json(raw, omit_empty) extraction: str = ""
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct CruxTagFile { top: str, side: str, bottom: str }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct MaterialRecipe {
+    count: u32
+    shape: str = "ring"
+    @std.Json(raw, omit_empty) pattern: str = ""
+    @std.Json(raw, omit_empty) output: str = ""
+    @std.Json(raw, omit_empty) center: str = ""
+}
+
+priv fn material_key(name: str) -> Option<u64> {
+    if name == "minecraft:air" { return .None }
+    for part in name.split(":") {
+        for segment in part.split("/") {
+            if segment.is_empty() || segment == "." || segment == ".." { return .None }
+        }
+    }
+    resource_key(name)
+}
+
+// Pack rows are already trimmed to the crafting grid; preserve interior spaces.
+priv fn material_pattern(recipe: MaterialRecipe) -> Option<(str, u8)> {
+    let centered = !recipe.center.is_empty()
+    if recipe.shape != "pattern" {
+        if !recipe.pattern.is_empty() || (centered && recipe.shape != "ring") { return .None }
+        let pattern = match recipe.shape {
+            "row" => "EEE",
+            "ring" => if centered { "EEEEMEEEE" } else { "EEEE EEEE" },
+            "full" => "EEEEEEEEE",
+            _ => return .None,
+        }
+        return .Some((pattern, 3u8))
+    }
+    let .Ok { value: rows } = try std.json.decode<Vec<str>>(recipe.pattern) else { return .None }
+    if rows.is_empty() || rows.len() > 3u64 { return .None }
+    let width = rows[0u64].len()
+    if width == 0u64 || width > 3u64 { return .None }
+    let left = false
+    let right = false
+    let essence = false
+    let extras = 0u64
+    let pattern: str = ""
+    for row in rows {
+        let cells: [u8] = row
+        if cells.len() != width { return .None }
+        if cells[0u64] != ' ' { left = true }
+        if cells[width - 1u64] != ' ' { right = true }
+        for cell in cells {
+            if cell == 'E' { essence = true }
+            else if cell == 'M' { extras += 1u64 }
+            else if cell != ' ' { return .None }
+        }
+        pattern = "${pattern}${row}"
+    }
+    if !essence || !left || !right || rows[0u64].trim().is_empty() || rows[rows.len() - 1u64].trim().is_empty() { return .None }
+    if extras > 1u64 || (extras == 1u64) != centered { return .None }
+    .Some((move pattern, width.to_u8()))
+}
+
+priv fn material_ingredient(raw: str) -> Option<IngSpec> {
+    let .Ok { value: id } = try std.json.decode<str>(raw) else { return .None }
+    let tagged = id.starts_with("#")
+    let hash = if tagged { material_key(id[1u64..id.len()]) } else { material_key(id) }
+    let .Some(key) = hash else { return .None }
+    if tagged { .Some(ing_tag(key)) } else { .Some(ing_item(key)) }
+}
+
+// A crux crop may require a vanilla star in every conversion (nitro crystal).
+priv fn material_primary(center: IngSpec, crux: bool) -> bool {
+    center.kind == ING_EMPTY || (crux && center == ing_item(mc_hash("nether_star")))
+}
+
+priv fn parse_material(raw: [u8]) -> Option<MaterialBinding> {
+    let .Ok { value: text } = try std.text.from_utf8_slice(raw) else { return .None }
+    let .Ok { value: file } = try std.json.decode<MaterialFile>(text) else { return .None }
+    let .Some(tag) = material_key(file.tag) else { return .None }
+    if file.recipes.len() > 16u64 { return .None }
+    let mob: Option<MobBinding> = .None
+    if !file.entity.is_empty() {
+        if !file.crux.is_empty() { return .None }
+        let .Ok { value: id } = try std.json.decode<str>(file.entity) else { return .None }
+        let .Some(entity) = material_key(id) else { return .None }
+        let extraction = ing_empty()
+        if !file.extraction.is_empty() {
+            let .Some(input) = material_ingredient(file.extraction) else { return .None }
+            extraction = input
+        }
+        mob = .Some(MobBinding { entity, extraction })
+    } else if !file.extraction.is_empty() { return .None }
+    let crux: Option<CruxTags> = .None
+    if !file.crux.is_empty() {
+        let .Ok { value: rule } = try std.json.decode<CruxTagFile>(file.crux) else { return .None }
+        let .Some(top) = material_key(rule.top) else { return .None }
+        let .Some(side) = material_key(rule.side) else { return .None }
+        let .Some(bottom) = material_key(rule.bottom) else { return .None }
+        crux = .Some(CruxTags { top, side, bottom })
+    }
+    let outputs = Vec.new<MaterialOutput>()
+    let primary = false
+    for recipe in file.recipes {
+        if recipe.count == 0u32 || recipe.count > 64u32 { return .None }
+        let tag_name = file.tag.clone()
+        let output = tag
+        if !recipe.output.is_empty() {
+            let .Ok { value: id } = try std.json.decode<str>(recipe.output) else { return .None }
+            let .Some(key) = material_key(id) else { return .None }
+            tag_name = move id
+            output = key
+        }
+        let .Some((pattern, width)) = material_pattern(recipe) else { return .None }
+        let center = ing_empty()
+        if !recipe.center.is_empty() {
+            let .Some(input) = material_ingredient(recipe.center) else { return .None }
+            center = input
+        }
+        if material_primary(center, crux.is_some()) { primary = true }
+        outputs.push(MaterialOutput { pattern, width, center, tag: output, tag_name: move tag_name, count: recipe.count })
+    }
+    if !primary && !outputs.is_empty() { return .None }
+    .Some(MaterialBinding { tag, outputs, crux, mob })
+}
+
+priv fn usable_material(binding: MaterialBinding) -> Option<bool> needs { marrow.Data } {
+    if binding.outputs.is_empty() { return .Some(false) }
+    let .Some(input) = material_present(binding.tag) else { return .None }
+    if !input { return .Some(false) }
+    if binding.crux is .Some(crux) {
+        let previous = binding.tag
+        for key in [crux.top, crux.side, crux.bottom] {
+            if key == previous || key == binding.tag { continue }
+            let .Some(available) = material_present(key) else { return .None }
+            if !available { return .Some(false) }
+            previous = key
+        }
+    }
+    for row in binding.outputs {
+        if !material_primary(row.center, binding.crux.is_some()) { continue }
+        if row.tag == binding.tag { return .Some(true) }
+        let .Some(found) = material_present(row.tag) else { return .None }
+        if found { return .Some(true) }
+    }
+    .Some(false)
+}
+
+// WorldLoad also runs on clients, where resolved server tags are unavailable.
+// Load the selected definitions there; validate supply on the server tick.
+priv fn bind_materials(cat: MaCatalog, files: PackFiles, mut selection: CropSelection, verify: bool, mut report: PackReport) -> bool needs { marrow.Data } {
+    if selection.crops.is_empty() { return true }
+    let raw = Vec.new<u8>()
+    let registries = MobRegistries {}
+    let claimed = Set.new<u64>()
+    for file in files.materials {
+        if !selection.crops.contains(file.path) { continue }
+        let seed = compound_ma_hash(file.path, "seeds")
+        let .Some(ci) = cat_find_crop_by_seed(cat, seed) else { continue }
+        let crop: view CropSpec = cat.crops[ci]
+        let is_mob = crop.rule.source is .Mob
+        if !is_mob && !(crop.rule.source is .Material) { continue }
+        if crop.rule.agradditions && !selection.agradditions { continue }
+        let .Some(n) = read_rule(file, mut raw) else { return false }
+        let .Some(binding) = parse_material(raw.view_of()[0u64..n]) else {
+            pack_warning(mut report, file.id, "invalid material rule; check tags, recipes, entity and extraction")
+            continue
+        }
+        if binding.mob.is_some() != is_mob {
+            pack_warning(mut report, file.id, "only mob crops require an entity and allow extraction")
+            continue
+        }
+        if binding.outputs.is_empty() { continue }
+        if binding.crux.is_some() != (crop.crux_hash != 0u64) {
+            pack_warning(mut report, file.id, "crux tags must match the crop’s crux requirement")
+            continue
+        }
+        if verify {
+            let .Some(ok) = usable_material(binding) else { return false }
+            if !ok { continue }
+        }
+        if binding.mob is .Some(mob) {
+            if verify {
+                let .Some(ok) = usable_mob(mob, mut registries) else { return false }
+                if !ok {
+                    pack_warning(mut report, file.id, "missing mob entity or extraction ingredient")
+                    continue
+                }
+            }
+            if !claim_mob_entity(mut claimed, mob.entity) {
+                pack_warning(mut report, file.id, "entity already supplies another soul jar")
+                continue
+            }
+        }
+        selection.materials.insert(seed, move binding)
+    }
+    true
+}

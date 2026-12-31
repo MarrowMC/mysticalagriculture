@@ -1,0 +1,210 @@
+namespace mysticalagriculture
+
+priv const IRON_ORES: str = "mysticalagriculture:mysticalagriculture/ores/iron.json"
+priv const TIN_ORES: str = "mysticalagriculture:mysticalagriculture/ores/tin.json"
+priv const CLAY_RECIPE: str = r#"{"recipes":[{"base":"minecraft:clay","cost":3,"result":"minecraft:iron_ore"}]}"#
+
+priv fn infuser_pair(first: MaStack, second: MaStack) -> MaNode {
+    let n = MaNode.new(pos_key(0i32, 2i32, 64i32, 3i32), BE_ORE_INFUSER, 2u8)
+    n.slots[0u64] = first
+    n.slots[1u64] = second
+    n.energy = 40i32
+    n
+}
+
+test "a pack replaces every base of one ore recipe and charges the correct input in either order" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let clay = stack_new(mc_hash("clay"), 2u32, 0u32)
+    let iron = stack_new(ma_hash("iron_essence"), 5u32, 0u32)
+    marrow.sim_set_item_to_block(sim, clay.item_hash, 50u32)
+    marrow.sim_set_item_to_block(sim, mc_hash("iron_ore"), 51u32)
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, IRON_ORES, CLAY_RECIPE)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let st: view MaLiveState = sl[0u64]
+        assert machine_accepts_input(st.cat, st.rb, BE_ORE_INFUSER, 1u8, clay, false)
+        assert machine_quick_input_valid(st.cat, st.rb, BE_ORE_INFUSER, 0i32, iron)
+        for base in [mc_hash("stone"), mc_hash("deepslate")] {
+            let old = infuser_pair(stack_new(base, 1u32, 0u32), iron)
+            assert !process_items(mut ProcessingTick.new(), st.cat, st.rb, mut old, 1i32, 20i32)
+            assert old.energy == 40i32 && old.slots[1u64] == iron
+        }
+        for reversed in [false, true] {
+            let n = if reversed { infuser_pair(iron, clay) } else { infuser_pair(clay, iron) }
+            assert process_items(mut ProcessingTick.new(), st.cat, st.rb, mut n, 1i32, 20i32)
+            assert n.slots[3u64] == stack_new(mc_hash("iron_ore"), 1u32, 0u32)
+            let base_slot = if reversed { 1u64 } else { 0u64 }
+            assert n.slots[base_slot] == stack_new(clay.item_hash, 1u32, 0u32)
+            assert n.slots[1u64 - base_slot] == stack_new(iron.item_hash, 2u32, 0u32)
+            assert !process_items(mut ProcessingTick.new(), st.cat, st.rb, mut n, 1i32, 20i32)
+            assert n.energy == 20i32
+        }
+        let gold = infuser_pair(stack_new(mc_hash("stone"), 1u32, 0u32), stack_new(ma_hash("gold_essence"), 6u32, 0u32))
+        assert process_items(mut ProcessingTick.new(), st.cat, st.rb, mut gold, 1i32, 20i32)
+        assert gold.slots[3u64] == stack_new(mc_hash("gold_ore"), 1u32, 0u32)
+    }
+}
+
+test "a same-revision addon can opt into ore infusion and follows live tag replacements" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    addon_fixture(sim)
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, RUBY_FILE, r#"{"tier":3,"ingredient":"gemworks:ruby"}"#)
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, "gemworks:mysticalagriculture/ores/ruby.json",
+        r##"{"recipes":[{"base":"minecraft:stone","cost":2,"result":"#c:ores/ruby"}]}"##)
+    let ore = content.id_hash("gemworks", "ruby_ore")
+    let stone = stack_new(mc_hash("stone"), 1u32, 0u32)
+    let ruby = stack_new(content.id_hash("gemworks", "ruby_essence"), 2u32, 0u32)
+    marrow.sim_set_item_to_block(sim, stone.item_hash, 50u32)
+    marrow.sim_set_item_to_block(sim, ore, 51u32)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let st: view MaLiveState = sl[0u64]
+        let n = infuser_pair(stone, ruby)
+        assert !machine_quick_input_valid(st.cat, st.rb, BE_ORE_INFUSER, 0i32, ruby)
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ores/ruby", [ore])
+        assert machine_quick_input_valid(st.cat, st.rb, BE_ORE_INFUSER, 0i32, ruby)
+        assert process_items(mut ProcessingTick.new(), st.cat, st.rb, mut n, 2i32, 20i32)
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ores/ruby", [])
+        assert process_items(mut ProcessingTick.new(), st.cat, st.rb, mut n, 2i32, 20i32)
+        assert n.energy == 20i32 && n.progress == 0i32 && n.slots[0u64] == stone && n.slots[1u64] == ruby
+        assert stack_is_empty(n.slots[3u64])
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ores/ruby", [ore])
+        assert process_items(mut ProcessingTick.new(), st.cat, st.rb, mut n, 1i32, 20i32)
+        assert n.slots[3u64] == stack_new(ore, 1u32, 0u32)
+    }
+}
+
+priv layer ChangingOres: marrow.Data needs { marrow.Data } {
+    fn read_data_resource(_domain: u8, id: str, _index: u32, mut _out: [u8]) -> i64 {
+        assert id == IRON_ORES
+        marrow.DATA_RES_ERR_CHANGED
+    }
+    ..
+}
+
+priv fn accepts_ore_item(item: u64) -> bool needs { marrow.Core, marrow.Data, marrow.WorldRead } {
+    let .Some(lease) = claim_live_state() else { assert false; return false }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    ore_infuser_is_input(sl[0u64].cat, sl[0u64].rb, item)
+}
+
+test "a failed ore read retries without leaking partial rules or keeping stale inputs" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let clay = mc_hash("clay")
+    let iron = ma_hash("iron_essence")
+    marrow.sim_set_item_to_block(sim, clay, 50u32)
+    marrow.sim_set_item_to_block(sim, mc_hash("iron_ore"), 51u32)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        assert !accepts_ore_item(clay) && accepts_ore_item(iron)
+        marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, IRON_ORES, CLAY_RECIPE)
+        marrow.sim_set_data_revision(sim, 10u64)
+        provide { ChangingOres } { on_server_tick() }
+        assert !accepts_ore_item(clay)
+        on_server_tick()
+        assert accepts_ore_item(clay) && accepts_ore_item(iron)
+        marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, IRON_ORES, r#"{"recipes":[]}"#)
+        marrow.sim_set_data_revision(sim, 11u64)
+        on_server_tick()
+        assert !accepts_ore_item(clay) && !accepts_ore_item(iron)
+        assert accepts_ore_item(ma_hash("gold_essence"))
+        assert marrow.sim_clear_data_resource(sim, marrow.DATA_DOMAIN_SERVER, IRON_ORES)
+        marrow.sim_set_data_revision(sim, 12u64)
+        on_server_tick()
+        assert accepts_ore_item(iron) && !accepts_ore_item(clay)
+        marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, IRON_ORES, CLAY_RECIPE)
+        marrow.sim_set_data_revision(sim, 13u64)
+        on_server_tick()
+        assert accepts_ore_item(clay)
+        on_world_load()
+        assert accepts_ore_item(iron) && !accepts_ore_item(clay)
+    }
+}
+
+test "an exact ore replacement never activates an unselected crop" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let clay = mc_hash("clay")
+    let tin = ma_hash("tin_essence")
+    marrow.sim_set_item_to_block(sim, clay, 50u32)
+    marrow.sim_set_item_to_block(sim, mc_hash("iron_ore"), 51u32)
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/tin", [full_hash("foundry:tin")])
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, TIN_ORES, CLAY_RECIPE)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        assert !accepts_ore_item(clay) && !accepts_ore_item(tin)
+        select_integrations(sim, r#"{"crops":["tin"]}"#, 2u64)
+        on_server_tick()
+        assert accepts_ore_item(clay) && accepts_ore_item(tin)
+        select_integrations(sim, "{}", 3u64)
+        on_server_tick()
+        assert !accepts_ore_item(clay) && !accepts_ore_item(tin)
+    }
+}
+
+test "invalid ore replacements disable only the named crop and never publish a valid prefix" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let clay = mc_hash("clay")
+    marrow.sim_set_item_to_block(sim, clay, 50u32)
+    marrow.sim_set_item_to_block(sim, mc_hash("iron_ore"), 51u32)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let rev = 10u64
+        for bad in [r#"{}"#, r#"{"recipes":null}"#,
+                    r#"{"recipes":[{"base":"minecraft:clay","result":"minecraft:iron_ore","cost":0}]}"#,
+                    r#"{"recipes":[{"base":"minecraft:clay","result":"minecraft:iron_ore","cost":65}]}"#,
+                    r#"{"recipes":[{"base":"minecraft:clay","result":"minecraft:air","cost":3}]}"#,
+                    r#"{"recipes":[{"base":"minecraft:clay","result":"missing:ore","cost":3}]}"#,
+                    r#"{"recipes":[{"base":"minecraft:clay","result":"minecraft:iron_ore","cost":3},{"base":"minecraft:clay","cost":1,"result":"minecraft:iron_ore"}]}"#] {
+            marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, IRON_ORES, bad)
+            marrow.sim_set_data_revision(sim, rev)
+            rev += 1u64
+            on_server_tick()
+            assert !accepts_ore_item(clay) && !accepts_ore_item(ma_hash("iron_essence"))
+            assert accepts_ore_item(ma_hash("gold_essence"))
+        }
+    }
+}
+
+test "stone admission never needs optional tags when a fixed recipe is available" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let book = build_recipe_book(cat.crops.view_of())
+    for i in 0u64..cat.crops.len() { cat.crops[i].enabled = true }
+    provide { marrow.SimHost(sim) } {
+        provide { RejectUnneededTags } {
+            assert ore_infuser_is_input(cat, book, mc_hash("stone"))
+            assert !ore_infuser_is_input(cat, book, mc_hash("apple"))
+        }
+    }
+}
+
+test "every bundled ore pair resolves uniquely in either order" {
+    let table = build_ore_infusions(no_ore_overrides())
+    assert table.len() == 39u64 && table.pairs.len() == table.len()
+    for row in table.rows {
+        assert find_ore_recipe(table, row.base, row.essence) == .Some(row)
+        assert find_ore_recipe(table, row.essence, row.base) == .Some(row)
+    }
+}

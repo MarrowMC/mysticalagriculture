@@ -21,6 +21,8 @@ pub const ACT_CLONE: u8 = 8u8
 /// Double-click gather matching stacks into cursor.
 pub const ACT_PICKUP_MATCHING: u8 = 9u8
 
+/// The Infuser's target buttons use otherwise unused container indices 10..15.
+priv const VSLOT_INFUSER_BASE: i32 = 8i32
 /// Virtual slot index inside a GUI representing the machine upgrade slot.
 pub const VSLOT_UPGRADE: i32 = 100i32
 /// Virtual slot index inside the Enchanter GUI representing the output preview slot.

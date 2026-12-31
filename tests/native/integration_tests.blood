@@ -71,7 +71,7 @@ test "crop pack overrides replace recipes and all three indexes without leaking 
             let .Some(lease) = claim_live_state() else { assert false; return }
             defer marrow.state_release<MaStateAnchor>(move lease)
             let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-            assert sl[0u64].cat.crops.len() == 137u64
+            assert sl[0u64].cat.crops.len() == 143u64
             assert seed_grid_result(sl[0u64].cat, sl[0u64].rb, grid).is_none()
             marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:gems/ruby", [gem])
             assert seed_grid_result(sl[0u64].cat, sl[0u64].rb, grid) == .Some(seed)
@@ -83,7 +83,7 @@ test "crop pack overrides replace recipes and all three indexes without leaking 
             let .Some(lease) = claim_live_state() else { assert false; return }
             defer marrow.state_release<MaStateAnchor>(move lease)
             let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-            assert sl[0u64].cat.crops.len() == 136u64 && sl[0u64].rb.infusion.len() == 192u64
+            assert sl[0u64].cat.crops.len() == 142u64 && sl[0u64].rb.infusion.len() == 198u64
             assert match_reprocessor(sl[0u64].cat, sl[0u64].rb, seed).is_none()
             assert cat_find_crop_by_block(sl[0u64].cat, content.id_hash("gemworks", "ruby_crop")).is_none()
             assert cat_find_crop_by_essence(sl[0u64].cat, content.id_hash("gemworks", "ruby_essence")).is_none()
@@ -190,7 +190,7 @@ test "a registered block without a complete age range cannot grant a seed recipe
         let .Some(lease) = claim_live_state() else { assert false; return }
         defer marrow.state_release<MaStateAnchor>(move lease)
         let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
-        assert sl[0u64].cat.crops.len() == 136u64
+        assert sl[0u64].cat.crops.len() == 142u64
         assert cat_find_crop_by_block(sl[0u64].cat, content.id_hash("gemworks", "ruby_crop")).is_none()
     }
 }
@@ -203,7 +203,7 @@ test "large addon catalogs keep seed indices 255 and 256 distinct and removable"
     while n > 0u64 {
         n -= 1u64
         let path = "ore_${n}"
-        additions.push(resource_crop("metals", path, 3u8, MAT_ITEM, content.id_hash("metals", path)))
+        additions.push(define_crop("metals", path, CropDefinition { tier: TIER_TERTIUM, material: ing_item(content.id_hash("metals", path)), source: .Addon }))
     }
     replace_addon_crops(mut cat, mut book, mut additions)
     let sim = marrow.sim_new()
@@ -216,16 +216,16 @@ test "large addon catalogs keep seed indices 255 and 256 distinct and removable"
             let material = stack_to_handle(stack_new(content.id_hash("metals", "ore_${i}"), 1u32, 0u32))
             let grid = [material, edge, material, edge, base, edge, material, edge, material]
             let seed = content.id_hash("metals", "ore_${i}_seeds")
-            assert cat_find_crop_by_seed(cat, seed) == .Some(136u64 + i)
+            assert cat_find_crop_by_seed(cat, seed) == .Some(142u64 + i)
             assert seed_grid_result(cat, book, grid) == .Some(seed)
-            cat.crops[136u64 + i].enabled = false
+            cat.crops[142u64 + i].enabled = false
             assert seed_grid_result(cat, book, grid).is_none()
-            cat.crops[136u64 + i].enabled = true
+            cat.crops[142u64 + i].enabled = true
             i += 1u64
         }
     }
     clear_addon_crops(mut cat, mut book)
-    assert cat.crops.len() == 136u64 && book.reprocessor.len() == 136u64 && book.infusion.len() == 192u64
+    assert cat.crops.len() == 142u64 && book.reprocessor.len() == 142u64 && book.infusion.len() == 198u64
     assert cat_find_crop_by_seed(cat, content.id_hash("metals", "ore_120_seeds")).is_none()
 }
 
@@ -255,15 +255,15 @@ test "interrupted addon reload retains the old crop and retries the same revisio
             defer marrow.state_release<MaStateAnchor>(move lease)
             let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
             assert sl[0u64].datapack_revision == .Some(1u64)
-            assert sl[0u64].cat.crops[136u64].tier == 2u8
+            assert sl[0u64].cat.crops[142u64].rule.tier == 2u8
         }
         on_server_tick()
         let .Some(lease) = claim_live_state() else { assert false; return }
         defer marrow.state_release<MaStateAnchor>(move lease)
         let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         assert sl[0u64].datapack_revision == .Some(2u64)
-        assert sl[0u64].cat.crops.len() == 137u64 && sl[0u64].cat.crops[136u64].tier == 4u8
-        assert sl[0u64].rb.infusion.len() == 193u64
-        assert sl[0u64].rb.infusion[192u64].ings[1u64].hash == ma_hash("imperium_essence")
+        assert sl[0u64].cat.crops.len() == 143u64 && sl[0u64].cat.crops[142u64].rule.tier == 4u8
+        assert sl[0u64].rb.infusion.len() == 199u64
+        assert sl[0u64].rb.infusion[198u64].ings[1u64].hash == ma_hash("imperium_essence")
     }
 }

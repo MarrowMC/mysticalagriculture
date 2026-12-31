@@ -101,7 +101,7 @@ pub fn on_block_interact() needs { marrow.Core, marrow.WorldRead, marrow.WorldWr
     let pos: PosKey = pos_key(ev.dim, ev.x, ev.y, ev.z)
     let bh = event_block_hash(ev)
     let kind: u8 = cat_be_kind(sl[0u64].cat, bh)
-    if kind == BE_NONE { return }
+    if kind == BE_NONE || (kind == BE_INFUSER && !sl[0u64].cat.automation_enabled) { return }
     if (ev.flags & EV_OFFHAND) != 0u32 || ev.hand == 1u8 { return }
 
     // Ensure node exists even if placed via /setblock!

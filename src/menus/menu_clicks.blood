@@ -37,6 +37,14 @@ pub fn handle_menu_click(mut st: MaLiveState, pid: u32, screen: u16, click: Menu
         close_player_menu(mut st, pid)
         return
     }
+    // Target buttons never move an item, including on creative clone or shift-click.
+    if screen == SCREEN_INFUSER && click.vslot >= VSLOT_INFUSER_BASE + 2i32 && click.vslot <= VSLOT_INFUSER_BASE + CROP_TIER_BLOODIUM.to_i32() {
+        let tier = (click.vslot - VSLOT_INFUSER_BASE).to_u64()
+        if click.act == ACT_PICKUP_ALL && select_infuser_target(st.cat, mut st.world.nodes[ni], tier) {
+            mark_world_changed(mut st.journal)
+        }
+        return
+    }
     let (_, creative) = hk_player_alive_creative(pid)
     if !st.journal.unmirrored.is_empty() {
         retry_component_mirror(mut st)

@@ -14,6 +14,29 @@ pub fn register_crop_age(mut b: content.ContentPackBuilder, owner: str) {
 
 // Also used by the addon generator. The supplying mod owns its IDs and age property.
 pub fn register_resource_crop(mut b: content.ContentPackBuilder, owner: str, cid: str) {
+    register_crop_items(mut b, owner, cid, true, false)
+}
+
+// Keep the MCNT row and its saved ID. Optional items enter the tab and search
+// through the client override only; unassigned items would leak into marrow:mods.
+priv fn add_crop_item(mut b: content.ContentPackBuilder, owner: str, path: str, def: content.ItemDef, optional: bool) {
+    if optional {
+        let hidden = def
+        hidden.tab_id = content.CREATIVE_TAB_HIDDEN
+        b.add_item(owner, path, hidden)
+    } else {
+        b.add_item_in_tab(owner, path, def, MA_NS, MA_TAB_PATH)
+    }
+}
+
+priv fn add_optional_block_with_item(mut b: content.ContentPackBuilder, path: str, def: content.BlockDef, snd: content.BlockSound) {
+    b.add_block(MA_NS, path, def)
+    set_snd(mut b, path, snd)
+    let item = ma_item(64u16, 0u32, content.ITEM_BLOCK_ITEM, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32)
+    add_crop_item(mut b, MA_NS, path, item, true)
+}
+
+priv fn register_crop_items(mut b: content.ContentPackBuilder, owner: str, cid: str, register_essence: bool, optional: bool) {
     let crop_flags: u32 = content.BLK_NO_COLLISION | content.BLK_SUB_BOX_SHAPE | content.BLK_NO_SUFFOCATE | content.BLK_NO_REDSTONE_CONDUCT | content.BLK_CROP
     let crop_box: [content.QuarterBox; 1] = [content.QuarterBox.from_pixels(0i16, 0i16, 0i16, 16i16, 4i16, 16i16)]
     let age_h: [u64; 1] = [content.id_hash(owner, "age")]
@@ -32,12 +55,12 @@ pub fn register_resource_crop(mut b: content.ContentPackBuilder, owner: str, cid
     bex.clone_item_hash = content.id_hash(owner, spath)
     let _: bool = b.set_block_extras(owner, bpath, bex)
 
-    if owner != "mysticalagriculture" || cid != "inferium" {
+    if register_essence {
         let essence = ma_item(64u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32)
-        b.add_item_in_tab(owner, epath, essence, "mysticalagriculture", "creative_tab")
+        add_crop_item(mut b, owner, epath, essence, optional)
     }
     let seed_def: content.ItemDef = ma_item(64u16, 0u32, content.ITEM_BLOCK_ITEM, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32)
-    b.add_item_in_tab(owner, spath, seed_def, "mysticalagriculture", "creative_tab")
+    add_crop_item(mut b, owner, spath, seed_def, optional)
     let sex: content.ItemExtras = content.item_extras_empty()
     sex.flags = content.MITX_FLAG_USE_ITEM_DESC_PREFIX
     sex.block_id = "${owner}:${bpath}"

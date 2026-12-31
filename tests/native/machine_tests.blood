@@ -175,6 +175,27 @@ test "machine base stats scale with upgrade tier and furnace uses the recipe coo
     assert node_upgrade_tier(cat, f) == 0u8
 }
 
+test "every upgrade keeps the same machine timing, FE, capacity and range" {
+    let ticks = [200i32, 166i32, 125i32, 80i32, 25i32, 5i32, 1i32]
+    let fast = [100i32, 83i32, 62i32, 40i32, 12i32, 2i32, 1i32]
+    let fuel = [20i32, 40i32, 80i32, 120i32, 320i32, 960i32, 1920i32]
+    for i in 0u64..ticks.len() {
+        let tier = i.to_u8()
+        for kind in [BE_FURNACE, BE_REPROCESSOR, BE_SPAWNER, BE_ORE_INFUSER, BE_HARVESTER, BE_SOUL_EXTRACTOR] {
+            let rates = machine_rates(kind, tier)
+            let short = kind == BE_HARVESTER || kind == BE_SOUL_EXTRACTOR
+            assert rates.ticks == (if short { fast[i] } else { ticks[i] })
+            assert rates.cost == (if short { fuel[i] * 2i32 } else { fuel[i] })
+            assert rates.capacity == 80000i32 * (i.to_i32() + 1i32)
+            assert rates.fuel_slot == (if kind == BE_HARVESTER { 0u64 } else if kind == BE_ORE_INFUSER { 2u64 } else { 1u64 })
+            assert upgrade_added_range(tier) == i.to_i32()
+        }
+    }
+    let invalid = machine_rates(BE_FURNACE, 255u8)
+    assert invalid.ticks == 200i32 && invalid.cost == 20i32 && invalid.capacity == 80000i32
+    assert upgrade_added_range(255u8) == 0i32
+}
+
 test "Soulium Spawner input slot is 512 and high-capacity slots scale for small-stack items" {
     // Upstream `builder.addSlotLimit(INPUT_SLOT, 512)`; the fuel slot keeps the item limit.
     assert node_slot_limit(BE_SPAWNER, 0u64, 64u32) == 512u32

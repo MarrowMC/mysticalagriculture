@@ -23,13 +23,13 @@ priv fn gear_bases() -> [(str, u64); 16] {
     ]
 }
 
-/// Builds the initial recipe book. Server reloads replace only the addon suffix.
+/// Server reloads keep the built-in order and replace addon rows and conversions.
 pub fn build_recipe_book(crops: [CropSpec]) -> MaRecipeBook {
     let infusion: Vec<InfusionRecipe> = Vec.with_capacity<InfusionRecipe>(57u64 + crops.len())
     push_static_infusions(mut infusion)
 
     let gear = gear_bases()
-    let awakening: Vec<AwakeningRecipe> = Vec.with_capacity<AwakeningRecipe>(19u64)
+    let awakening: Vec<AwakeningRecipe> = Vec.with_capacity<AwakeningRecipe>(21u64)
     push_awakening_recipes(mut awakening, gear)
     let enchanter: Vec<EnchanterRecipe> = Vec.with_capacity<EnchanterRecipe>(43u64)
     push_enchantments(mut enchanter)
@@ -40,14 +40,13 @@ pub fn build_recipe_book(crops: [CropSpec]) -> MaRecipeBook {
     let spawn_pool: Vec<SpawnWeight> = Vec.with_capacity<SpawnWeight>(30u64)
     let spawner: Vec<SpawnerRecipe> = Vec.with_capacity<SpawnerRecipe>(22u64)
     push_spawn_recipes(mut spawner, mut spawn_pool)
-    let ore_infusion: Vec<OreInfusionRecipe> = Vec.with_capacity<OreInfusionRecipe>(39u64)
-    push_ore_infusions(mut ore_infusion)
-    let shaped_custom: Vec<ShapedCustomRecipe> = Vec.with_capacity<ShapedCustomRecipe>(94u64)
+    let ore_infusion = build_ore_infusions(no_ore_overrides())
+    let shaped_custom: Vec<ShapedCustomRecipe> = Vec.with_capacity<ShapedCustomRecipe>(98u64)
     push_shaped_recipes(mut shaped_custom, gear)
-    let farmland_till: Vec<FarmlandTillSpec> = Vec.with_capacity<FarmlandTillSpec>(7u64)
+    let farmland_till: Vec<FarmlandTillSpec> = Vec.with_capacity<FarmlandTillSpec>(9u64)
     push_farmland_recipes(mut farmland_till)
     MaRecipeBook {
-        infusion, awakening, enchanter, reprocessor,
+        infusion, awakening, enchanter, reprocessor, cruxes: crux_recipes(),
         soul_extraction, spawn_pool, spawner, ore_infusion,
         shaped_custom, farmland_till, conversions: Vec.new<EssenceConversion>(),
     }

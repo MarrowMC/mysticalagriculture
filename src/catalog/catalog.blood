@@ -14,7 +14,7 @@ pub struct TinkerableSpec {
     pub mat_tier: u8
     /// Number of augment slots (`1` or `2`).
     pub slots: u8
-    /// Gear kind: `0` sword, `1` pick, `2` shovel, `3` axe, `4` hoe, `5` staff, `6` bow, `7` crossbow, `8` spear, `9` shears, `10` rod, `11` sickle, `12` scythe, `13` helm, `14` chest, `15` legs, `16` boots.
+    /// Gear kind: `0` sword, `1` pick, `2` shovel, `3` axe, `4` hoe, `5` staff, `6` bow, `7` crossbow, `8` spear, `9` shears, `10` rod, `11` sickle, `12` scythe, `13` helm, `14` chest, `15` legs, `16` boots, `17` paxel.
     pub gear_kind: u8
     /// Compatible `ATYPE_*` bitmask.
     pub type_mask: u32
@@ -56,6 +56,18 @@ pub struct HarvestToolSpec {
 
 /// Precomputed hash and spec catalog (heap-allocated once inside `MaLiveState`).
 pub struct MaCatalog {
+    pub agradditions_enabled: bool = false
+    pub bloodium_enabled: bool = false
+    pub automation_enabled: bool = false
+    pub tiered_crystals: bool = false
+    pub crystal_limits: [u32; 5] = DEFAULT_CRYSTAL_LIMITS
+    pub crystals: [u64; 5]
+    pub fertilizable_tier_six: bool = false
+    pub fertilizable_tier_seven: bool = false
+    pub withering_soul_chance_bps: u32 = DEFAULT_WITHERING_SOUL_BPS
+    pub dragon_scales: u32 = DEFAULT_DRAGON_SCALES
+    pub h_bloodium_crystal: u64
+    pub h_bloodium_altar: u64
     /// Stable built-in prefix followed by the current server's addon rows.
     pub crops: Vec<CropSpec>
     crop_index: CropIndex
@@ -66,14 +78,14 @@ pub struct MaCatalog {
     pub souls: Vec<SoulTypeSpec>
     /// Entity type hash -> soul index.
     pub soul_entities: Vec<SoulEntityMap>
-    /// All 102 tinkerable gear items (6 tiers x 17; watering can is not tinkerable).
+    /// Base gear followed by the six optional paxels.
     pub tinkerables: Vec<TinkerableSpec>
     /// All 7 watering cans.
     pub watering_cans: Vec<WateringCanSpec>
     /// All 26 sickles and scythes (14 vanilla-material + 12 essence).
     pub harvest_tools: Vec<HarvestToolSpec>
-    /// Block hashes of the 6 infused farmlands (index `0..6` -> tier `1..=6`).
-    pub farmlands: [u64; 6]
+    /// Infused farmland hashes in material order, including Awakened Supremium.
+    pub farmlands: [u64; 8]
     // Server-resolved block membership, replaced together on datapack reload.
     always_effective: Set<u64>
     sickle_blocks: Set<u64>
@@ -82,12 +94,12 @@ pub struct MaCatalog {
     pub accelerators: [u64; 6]
     /// Item hashes of the 6 machine upgrades (index `0..6` -> tier `1..=6`).
     pub upgrades: [u64; 6]
-    /// Item hashes of the 6 tier essences (index `0..6` -> tier `1..=6`).
-    pub tier_essences: [u64; 6]
-    /// Block hashes of the 13 block entities (indexed by `BE_* - 1`).
-    pub be_blocks: [u64; 13]
-    /// Block hashes of the 5 ores.
-    pub ores: [u64; 5]
+    /// Essence hashes in the same material order as farmlands.
+    pub tier_essences: [u64; 8]
+    /// Block hashes of the block entities (indexed by `BE_* - 1`).
+    pub be_blocks: [u64; 14]
+    /// Block hashes of the base and optional dimension ores.
+    pub ores: [u64; 9]
     /// Item hashes of unstackable MA items (max stack 1).
     unstackable_hashes: Set<u64>
 
@@ -217,13 +229,21 @@ pub fn MaCatalog.new() -> MaCatalog {
     let augments: Vec<AugmentSpec> = build_augment_specs()
     let souls: Vec<SoulTypeSpec> = build_soul_type_specs()
     let soul_entities: Vec<SoulEntityMap> = build_soul_entity_map()
-    let tinkerables: Vec<TinkerableSpec> = Vec.with_capacity<TinkerableSpec>(102u64)
+    let tinkerables: Vec<TinkerableSpec> = Vec.with_capacity<TinkerableSpec>(108u64)
     let harvest_tools: Vec<HarvestToolSpec> = Vec.with_capacity<HarvestToolSpec>(26u64)
     let unstack = Set.new<u64>()
 
     let mt: u8 = 1u8
     while mt <= 6u8 {
         push_tier_tinkerables(mut tinkerables, mut harvest_tools, mut unstack, mt)
+        mt += 1u8
+    }
+
+    mt = 1u8
+    while mt <= TIER_AWAKENED {
+        let slots = if mt == TIER_AWAKENED { 2u8 } else { 1u8 }
+        let mask = ATYPE_TOOL | ATYPE_PICKAXE | ATYPE_SHOVEL | ATYPE_AXE
+        push_one_tink(mut tinkerables, mut unstack, tier_prefix(mt), std.num.min(mt, TIER_SUPREMIUM), mt, "paxel", 17u8, mask, slots, 0u8, false, 0u16, 0u16)
         mt += 1u8
     }
 
@@ -262,8 +282,12 @@ pub fn MaCatalog.new() -> MaCatalog {
         wi += 1u64
     }
 
+    let crystals = [ma_hash("inferium_crystal"), ma_hash("prudentium_crystal"), ma_hash("tertium_crystal"), ma_hash("imperium_crystal"), ma_hash("supremium_crystal")]
+    for hash in crystals { let _ = unstack.insert(hash) }
     let h_crystal: u64 = ma_hash("infusion_crystal")
     let h_master_crystal: u64 = ma_hash("master_infusion_crystal")
+    let h_bloodium_crystal = ma_hash("bloodium_crystal")
+    let _ = unstack.insert(h_bloodium_crystal)
     let h_soul_jar: u64 = ma_hash("soul_jar")
     let h_xp_capsule: u64 = ma_hash("experience_capsule")
     let h_wand: u64 = ma_hash("wand")
@@ -286,12 +310,14 @@ pub fn MaCatalog.new() -> MaCatalog {
 
     MaCatalog {
         crops, crop_index, plants: Map.new<u64, PlantRule>(),
+        h_bloodium_crystal, h_bloodium_altar: ma_hash("bloodium_altar"),
         augments, souls, soul_entities, tinkerables, watering_cans, harvest_tools,
         always_effective: Set.new<u64>(), sickle_blocks: Set.new<u64>(), growth_blocks: Set.new<u64>(),
         farmlands: [
             ma_hash("inferium_farmland"), ma_hash("prudentium_farmland"),
             ma_hash("tertium_farmland"), ma_hash("imperium_farmland"),
             ma_hash("supremium_farmland"), ma_hash("awakened_supremium_farmland"),
+            ma_hash("insanium_farmland"), ma_hash("bloodium_farmland"),
         ],
         accelerators: [
             ma_hash("inferium_growth_accelerator"), ma_hash("prudentium_growth_accelerator"),
@@ -307,6 +333,7 @@ pub fn MaCatalog.new() -> MaCatalog {
             ma_hash("inferium_essence"), ma_hash("prudentium_essence"),
             ma_hash("tertium_essence"), ma_hash("imperium_essence"),
             ma_hash("supremium_essence"), ma_hash("awakened_supremium_essence"),
+            ma_hash("insanium_essence"), ma_hash("bloodium_essence"),
         ],
         be_blocks: [
             ma_hash("infusion_pedestal"), ma_hash("infusion_altar"),
@@ -315,15 +342,17 @@ pub fn MaCatalog.new() -> MaCatalog {
             ma_hash("enchanter"), ma_hash("furnace"),
             ma_hash("seed_reprocessor"), ma_hash("soul_extractor"),
             ma_hash("harvester"), ma_hash("soulium_spawner"),
-            ma_hash("ore_infuser"),
+            ma_hash("ore_infuser"), ma_hash("infuser"),
         ],
         ores: [
             ma_hash("prosperity_ore"), ma_hash("deepslate_prosperity_ore"),
             ma_hash("inferium_ore"), ma_hash("deepslate_inferium_ore"),
             ma_hash("soulium_ore"),
+            ma_hash("nether_prosperity_ore"), ma_hash("nether_inferium_ore"),
+            ma_hash("end_prosperity_ore"), ma_hash("end_inferium_ore"),
         ],
         unstackable_hashes: unstack,
-        h_crystal,
+        crystals, h_crystal,
         h_master_crystal,
         h_soul_jar,
         h_xp_capsule,
@@ -372,8 +401,10 @@ pub fn MaCatalog.new() -> MaCatalog {
 /// Returns `BE_*` for a block hash, or `BE_NONE`.
 @budget(max_heap_allocs: 0)
 pub fn cat_be_kind(cat: MaCatalog, bh: u64) -> u8 {
+    // Both vessel altars use the same persisted slots, ports and display layout.
+    if bh == cat.h_bloodium_altar { return BE_AWAKENING_ALTAR }
     let i: u64 = 0u64
-    while i < 13u64 {
+    while i < cat.be_blocks.len() {
         if cat.be_blocks[i] == bh { return (i + 1u64).to_u8() }
         i += 1u64
     }
@@ -381,7 +412,7 @@ pub fn cat_be_kind(cat: MaCatalog, bh: u64) -> u8 {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn catalog_tier(hashes: [u64; 6], item: u64) -> u8 {
+priv fn catalog_tier(hashes: [u64], item: u64) -> u8 {
     let i = 0u64
     while i < hashes.len() {
         if hashes[i] == item { return (i + 1u64).to_u8() }
@@ -390,7 +421,15 @@ priv fn catalog_tier(hashes: [u64; 6], item: u64) -> u8 {
     0u8
 }
 
-/// Returns farmland tier `1..=6` for a block hash, or `0` if not infused farmland.
+priv fn active_crop_tier(cat: MaCatalog) -> u8 {
+    crop_tier_limit(cat.agradditions_enabled, cat.bloodium_enabled)
+}
+
+priv fn crop_essence(cat: MaCatalog, tier: u8) -> u64 {
+    cat.tier_essences[crop_material(tier).to_u64() - 1u64]
+}
+
+/// Returns the soil ordinal or zero for other blocks.
 @budget(max_heap_allocs: 0)
 pub fn cat_farmland_tier(cat: MaCatalog, bh: u64) -> u8 {
     catalog_tier(cat.farmlands, bh)
@@ -408,10 +447,12 @@ pub fn cat_upgrade_tier(cat: MaCatalog, ih: u64) -> u8 {
     catalog_tier(cat.upgrades, ih)
 }
 
-/// Returns essence tier `1..=6` for an item hash, or `0`.
+/// Only enabled essences can convert farmland.
 @budget(max_heap_allocs: 0)
 pub fn cat_essence_tier(cat: MaCatalog, ih: u64) -> u8 {
-    catalog_tier(cat.tier_essences, ih)
+    let material = catalog_tier(cat.tier_essences, ih)
+    if material_crop_tier(material) > active_crop_tier(cat) { return 0u8 }
+    material
 }
 
 
@@ -488,11 +529,9 @@ pub fn cat_dagger_kind(cat: MaCatalog, ih: u64) -> u8 {
 /// Returns ore XP range `(min, max)` for an MA ore block hash, or `(0, 0)`.
 @budget(max_heap_allocs: 0)
 pub fn cat_ore_xp(cat: MaCatalog, bh: u64) -> (i32, i32) {
-    if bh == cat.ores[0u64] || bh == cat.ores[1u64] || bh == cat.ores[2u64] || bh == cat.ores[3u64] {
-        return (2i32, 5i32)
-    }
-    if bh == cat.ores[4u64] {
-        return (3i32, 7i32)
+    if bh == cat.ores[4u64] { return (3i32, 7i32) }
+    for ore in cat.ores {
+        if bh == ore { return (2i32, 5i32) }
     }
     (0i32, 0i32)
 }

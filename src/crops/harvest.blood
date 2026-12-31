@@ -1,5 +1,8 @@
 namespace mysticalagriculture
 
+priv const SOIL_BONUS_BPS: u32 = 1000u32
+priv const CERTAIN_BPS: u32 = 10000u32
+
 /// Computes exact `(essence_count, seed_count, fertilized_count)` for harvesting a mature MA crop.
 /// Matches upstream `MysticalCropBlock.getDrops` and `InferiumCropBlock.getDrops`.
 @budget(max_heap_allocs: 0)
@@ -15,14 +18,16 @@ priv fn roll_crop_drops(
     // Crop.getSecondaryChance adds the two bonuses independently. A pack
     // may tag ordinary farmland without making it an essence farmland.
     let farmland_tier = soil.tier
-    let sec_bps = if farmland_tier > 0u8 { 1000u32 } else { 0u32 }
-    if crop_effective_farmland(crop_tier_val, soil) { sec_bps += 1000u32 }
+    let sec_bps = if farmland_tier > 0u8 { SOIL_BONUS_BPS } else { 0u32 }
+    if crop_effective_farmland(crop_tier_val, soil) { sec_bps += SOIL_BONUS_BPS }
     if is_inferium {
         let ess: u32 = 1u32
         if farmland_tier > 0u8 {
-            let t: u32 = farmland_tier.to_u32()
+            // Each pair of tiers adds one essence. The intermediate step rolls half.
+            // Awakened soil keeps its original 3–4 yield, despite displaying tier 5.
+            let t = if farmland_tier == TIER_AWAKENED { 6u32 } else { material_crop_tier(farmland_tier).to_u32() }
             ess = (t + 1u32) / 2u32
-            if t > 1u32 && (t % 2u32) == 0u32 && r0_bps < 5000u32 {
+            if t > 1u32 && (t % 2u32) == 0u32 && r0_bps < CERTAIN_BPS / 2u32 {
                 ess += 1u32
             }
         }
@@ -30,7 +35,7 @@ priv fn roll_crop_drops(
         return (ess, seeds, 0u32)
     }
     let ess: u32 = if r0_bps < sec_bps { 2u32 } else { 1u32 }
-    let seeds: u32 = if cfg.secondary_seed_drops && r1_bps < sec_bps { 2u32 } else { 1u32 }
+    let seeds: u32 = if crop_tier_val <= TIER_SUPREMIUM && cfg.secondary_seed_drops && r1_bps < sec_bps { 2u32 } else { 1u32 }
     let fert: u32 = if r2_bps < cfg.fertilized_essence_bps { 1u32 } else { 0u32 }
     (ess, seeds, fert)
 }
@@ -40,8 +45,8 @@ priv fn replanted_crop_drops(mut st: MaLiveState, pos: PosKey, crop: u64) -> [Ma
     let soil = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y - 1i32, pos.z)
     let farmland = crop_soil(st.cat, state_block_hash(soil))
     let spec: view CropSpec = st.cat.crops[crop]
-    let (essence, seeds, fertilizer) = roll_crop_drops(spec.id == "inferium", spec.tier_val, farmland, st.settings.active,
-        rng_u32(mut st.rng, 10000u32), rng_u32(mut st.rng, 10000u32), rng_u32(mut st.rng, 10000u32))
+    let (essence, seeds, fertilizer) = roll_crop_drops(starter_crop(spec), spec.tier_val, farmland, st.settings.active,
+        rng_u32(mut st.rng, CERTAIN_BPS), rng_u32(mut st.rng, CERTAIN_BPS), rng_u32(mut st.rng, CERTAIN_BPS))
     [stack_new(spec.essence_hash, essence, 0u32), stack_new(spec.seed_hash, seeds - 1u32, 0u32),
         stack_new(st.cat.h_fert_essence, fertilizer, 0u32)]
 }

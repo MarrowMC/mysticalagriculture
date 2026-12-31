@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "ABC",
+    " S ",
+    " S "
+  ],
+  "key": {
+    "A": "mysticalagriculture:inferium_axe",
+    "B": "mysticalagriculture:inferium_pickaxe",
+    "C": "mysticalagriculture:inferium_shovel",
+    "S": "#c:rods/wooden"
+  },
+  "result": {
+    "id": "mysticalagriculture:inferium_paxel"
+  }
+}

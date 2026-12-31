@@ -78,7 +78,7 @@ pub fn on_loot_modify() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     defer marrow.state_release<MaStateAnchor>(move lease)
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     let .Some(ci) = cat_find_crop_by_block(sl[0u64].cat, info.block_hash) else { return }
-    if state_int_prop(info.block_state_id, "age") < 7i32 { return }
+    if !sl[0u64].cat.crops[ci].enabled || state_int_prop(info.block_state_id, "age") < CROP_MATURE_AGE { return }
     let bx: i32 = std.f64.floor(info.origin_x).to_i32()
     let by: i32 = std.f64.floor(info.origin_y).to_i32()
     let bz: i32 = std.f64.floor(info.origin_z).to_i32()
@@ -113,6 +113,16 @@ pub fn on_living_death() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrit
         }
     }
 
+    if mob_drops && sl[0u64].cat.agradditions_enabled {
+        let cat: view MaCatalog = sl[0u64].cat
+        if ev.entity_type_hash == cat.h_ent_dragon && cat.dragon_scales > 0u32 {
+            let scales = stack_new(ma_hash("dragon_scale"), cat.dragon_scales, 0u32)
+            let _ = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, stack_to_handle(scales), 10i32)
+        } else if ev.entity_type_hash == cat.h_ent_wither && rng_u32(mut sl[0u64].rng, 10000u32) < cat.withering_soul_chance_bps {
+            let soul = stack_new(ma_hash("withering_soul"), 1u32, 0u32)
+            let _ = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, stack_to_handle(soul), 10i32)
+        }
+    }
     let aid: u32 = (ev.attacker_id.bits & 0xFFFF_FFFFu64).to_u32()
     if aid == 0u32 { return }
     if marrow.WorldRead.player_vitals(aid).is_none() { return }

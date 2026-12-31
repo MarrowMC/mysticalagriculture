@@ -1,0 +1,33 @@
+{
+  "tag": "c:gems/certus_quartz",
+  "recipes": [
+    {
+      "count": 6
+    },
+    {
+      "shape": "row",
+      "output": "c:dusts/certus_quartz",
+      "count": 3
+    },
+    {
+      "center": "#c:gems/certus_quartz",
+      "output": "c:presses/calculation",
+      "count": 1
+    },
+    {
+      "center": "#c:gems/diamond",
+      "output": "c:presses/engineering",
+      "count": 1
+    },
+    {
+      "center": "#c:ingots/gold",
+      "output": "c:presses/logic",
+      "count": 1
+    },
+    {
+      "center": "#c:silicon",
+      "output": "c:presses/silicon",
+      "count": 1
+    }
+  ]
+}

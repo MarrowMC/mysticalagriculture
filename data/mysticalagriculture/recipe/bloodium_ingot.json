@@ -1,0 +1,11 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "mysticalagriculture:prosperity_ingot",
+    "mysticalagriculture:bloodium_essence",
+    "mysticalagriculture:bloodium_essence"
+  ],
+  "result": {
+    "id": "mysticalagriculture:bloodium_ingot"
+  }
+}

@@ -89,6 +89,13 @@ priv fn crop_assets(roots: Roots, name: str, key: str, rule: Seed) needs { std.s
     json_file("${roots.data}/loot_table/blocks/${name}_crop", loot.replace("@key", key))?
 }
 
+@derive(std.Json)
+priv struct OutputPreferences {
+    version: u64,
+    @std.Json(omit_empty) prefer: Map<str, str>,
+    @std.Json(raw, omit_empty) providers: str = "",
+}
+
 priv fn generate(pack: Plan, out: str) needs { std.sys.Fs } fails { Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
     let mod = pack.mod.clone()
     let manifest = if pack.rebuild { companion_manifest(mod)? } else { "" }
@@ -102,9 +109,25 @@ priv fn generate(pack: Plan, out: str) needs { std.sys.Fs } fails { Invalid, std
     for (name, plant) in pack.plants.entries() {
         json_file("$rules/plants/$name", std.json.encode(plant))?
     }
-    if pack.prefer.len() > 0 {
+    if !pack.prefer.is_empty() || pack.providers != "" {
         std.sys.Fs.make_dir_all("$rules/outputs")?
-        json_file("$rules/outputs/preferences", "{\"version\":1,\"prefer\":${std.json.encode(pack.prefer)}}")?
+        let preferences = OutputPreferences { version: 1, prefer: pack.prefer.clone(), providers: pack.providers.clone() }
+        json_file("$rules/outputs/preferences", std.json.encode(preferences))?
+    }
+    let server = "$out/data/$MA/$MA"
+    if !pack.materials.is_empty() { std.sys.Fs.make_dir_all("$server/materials")? }
+    for (name, material) in pack.materials.entries() {
+        json_file("$server/materials/$name", std.json.encode(material))?
+    }
+    if pack.integrations != "" {
+        std.sys.Fs.make_dir_all(server)?
+        json_file("$server/integrations", pack.integrations)?
+    }
+    for (key, recipes) in pack.ore_infusions.entries() {
+        let parts = key.split(":")
+        let ores = "$out/data/${parts[0]}/$MA/ores"
+        std.sys.Fs.make_dir_all(ores)?
+        json_file("$ores/${parts[1]}", "{\"recipes\":${std.json.encode(recipes)}}")?
     }
     if pack.seeds.len() == 0 { return }
     std.sys.Fs.make_dir_all("$rules/crops")?
@@ -122,7 +145,7 @@ priv fn generate(pack: Plan, out: str) needs { std.sys.Fs } fails { Invalid, std
     let keys = Vec.new<str>()
     for (seed, rule) in pack.seeds.entries() {
         let name = seed[mod.len()+1..seed.len()-"_seeds".len()].clone()
-        let base = Seed { tier: rule.tier, ingredient: rule.ingredient.clone() }
+        let base = Seed { tier: rule.tier, ingredient: rule.ingredient.clone(), crux: rule.crux.clone(), reprocess: rule.reprocess }
         json_file("$rules/crops/$name", std.json.encode(base))?
         if !pack.rebuild { continue }
         let key = "$mod:$name"

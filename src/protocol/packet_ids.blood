@@ -20,6 +20,7 @@ pub const S2C_MENU: u8 = 4u8
 /// Reserved S2C packet tag for display snapshots (tag 4 is `S2C_MENU`).
 pub const S2C_DISPLAY: u8 = 5u8
 priv const S2C_VESSEL_COLORS: u8 = 6u8
+priv const S2C_CROP_VISIBILITY: u8 = 7u8
 
 /// Server snapshots share a receive buffer. A display can elide large patches;
 /// menu snapshots retain them up to the same transport ceiling.

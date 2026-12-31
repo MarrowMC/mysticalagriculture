@@ -2,6 +2,8 @@
   "replace": false,
   "values": [
     "mysticalagriculture:prosperity_ore",
-    "mysticalagriculture:deepslate_prosperity_ore"
+    "mysticalagriculture:deepslate_prosperity_ore",
+    "mysticalagriculture:nether_prosperity_ore",
+    "mysticalagriculture:end_prosperity_ore"
   ]
 }

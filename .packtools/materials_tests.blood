@@ -1,0 +1,232 @@
+namespace packtools
+
+test "all bundled material mappings are valid" {
+    provide { TestHost } {
+        let root = "../data/$MA/$MA/materials"
+        let files = std.sys.Fs.list(root)?
+        assert files.len() == 60
+        let bindings = Map.new<str, Material>()
+        for entry in files {
+            let file = entry.name
+            assert file.ends_with(".json")
+            let material = std.json.decode<Material>(std.sys.Fs.read_text("$root/$file")?)?
+            bindings.insert(file[0..file.len()-5].clone(), move material)
+        }
+        let spec = "{\"mod\":\"garden\",\"materials\":${std.json.encode(bindings)}}"
+        let pack = plan(spec, true)?
+        let shipped = std.json.decode<Integrations>(std.sys.Fs.read_text(BASE_PROFILE)?)?
+        assert pack.profile.selected_crops == shipped.crops && pack.integrations.is_empty()
+        assert pack.materials.len() == files.len()
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let out = tmp.join("materials")?
+        generate(pack, out)?
+        for (name, rule) in bindings.entries() {
+            let raw = std.sys.Fs.read_text("$out/data/$MA/$MA/materials/$name.json")?
+            assert raw == "${std.json.format_pretty(std.json.encode(rule))?}\n"
+        }
+    }
+}
+
+test "pattern recipes preserve orientation, spaces, and a single optional extra" {
+    provide { TestHost } {
+        let pack = plan(r#"{"mod":"garden","materials":{"osmium":{"tag":"c:x","recipes":[
+            {"count":1,"shape":"pattern","pattern":[" E ","EEE","  E"]},
+            {"count":2,"shape":"pattern","pattern":["EME"],"center":"garden:sapling"},
+            {"count":3,"shape":"pattern","pattern":["E"]}]}}}"#, true)?
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let out = tmp.join("patterns")?
+        generate(pack, out)?
+        let raw = std.sys.Fs.read_text("$out/data/$MA/$MA/materials/osmium.json")?
+        let recipes = std.json.Cursor.new(raw).field("recipes")?
+        assert recipes.index(0)?.field("pattern")?.index(2)?.as_str()? == "  E"
+        assert recipes.index(1)?.field("pattern")?.index(0)?.as_str()? == "EME"
+        assert recipes.index(2)?.field("pattern")?.index(0)?.as_str()? == "E"
+    }
+}
+
+test "bundled nitro uses a crux and a nether star instead of an uncentered recipe" {
+    provide { TestHost } {
+        let pack = plan(r#"{"mod":"garden","integrations":{"crops":["nitro_crystal"]}}"#, true)?
+        let rule = pack.material_preview.get("nitro_crystal")?
+        assert rule.tag == "c:gems/nitro_crystal" && rule.crux != ""
+        assert rule.recipes.len() == 1 && rule.recipes[0].count == 12
+        assert std.json.decode<str>(rule.recipes[0].center)? == "minecraft:nether_star"
+    }
+}
+
+test "selecting a material shows the bundled rule without emitting a shadow copy" {
+    provide { TestHost } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let out = tmp.join("chosen")?
+        let pack = plan(r#"{"mod":"foundry","integrations":{"crops":["osmium","basalt"]}}"#, true)?
+        assert pack.materials.is_empty() && pack.material_preview.len() == 2
+        let rule = pack.material_preview.get("osmium")?
+        assert rule.tag == "c:ingots/osmium" && rule.recipes[0].count == 4
+        assert pack.warnings.len() == 1 && pack.warnings[0].starts_with("basalt:")
+        generate(pack, out)?
+        assert !std.sys.Fs.exists("$out/data/$MA/$MA/materials")?
+        assert std.sys.Fs.exists("$out/data/$MA/$MA/integrations.json")?
+    }
+}
+
+test "material example previews and writes overrides and output preferences without opting in" {
+    provide { TestHost } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let out = tmp.join("foundry")?
+        assert cli(["--data-only", "../examples/materials.json", "--preview"]) == 0
+        let preview = std.json.decode<Plan>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert !preview.rebuild && preview.seeds.is_empty() && preview.integrations == ""
+        let rule = preview.materials.get("osmium")?
+        assert rule.tag == "c:ingots/osmium" && rule.recipes[0].count == 4
+        assert cli(["--data-only", "../examples/materials.json", out.clone()]) == 0
+        let server = "$out/data/$MA/$MA"
+        assert std.sys.Fs.list(server)?.len() == 1
+        assert std.sys.Fs.list("$server/materials")?.len() == 2
+        let mob = preview.materials.get("blizz")?
+        let raw = std.sys.Fs.read_text("$server/materials/blizz.json")?
+        assert raw == "${std.json.format_pretty(std.json.encode(mob))?}\n"
+        assert std.json.Cursor.new(raw).field("entity")?.as_str()? == "foundry:blizz"
+        assert std.json.Cursor.new(raw).field("extraction")?.as_str()? == "#c:rods/blizz"
+        assert std.sys.Fs.read_text("$server/materials/osmium.json")? == "${std.json.format_pretty(std.json.encode(rule))?}\n"
+        let prefs = std.sys.Fs.read_text("$out/data/foundry/$MA/outputs/preferences.json")?
+        assert std.json.Cursor.new(prefs).field("prefer")?.field(rule.tag)?.as_str()? == "foundry:osmium_ingot"
+        assert std.json.Cursor.new(prefs).field("providers")?.index(0)?.as_str()? == "foundry"
+    }
+}
+
+test "material overrides support explicit disables and ordered companion recipes" {
+    provide { TestHost } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let out = tmp.join("disabled")?
+        std.sys.Stdio.Capture.feed_text(r#"{"mod":"test","materials":{"osmium":{"tag":"c:ingots/osmium","recipes":[]}}}"#)
+        assert cli(["--data-only", "-", out.clone()]) == 0
+        let disabled = std.sys.Fs.read_text("$out/data/$MA/$MA/materials/osmium.json")?
+        assert std.json.decode<Material>(disabled)?.recipes.is_empty()
+        let companion = tmp.join("companion")?
+        std.sys.Stdio.Capture.feed_text(r##"{"mod":"test","crops":{"honey":{"tier":1,"ingredient":"minecraft:honeycomb"}},
+            "materials":{"osmium":{"tag":"c:ingots/osmium","recipes":[
+                {"count":1,"center":"#c:stones"},{"count":2,"shape":"ring","center":"minecraft:stone"},
+                {"count":3,"shape":"row","output":"c:nuggets/osmium"},{"count":64,"shape":"full"}]}}}"##)
+        assert cli(["-", companion.clone()]) == 0
+        assert !std.sys.Fs.exists("$companion/data/$MA/$MA/integrations.json")?
+        let rule = std.sys.Fs.read_text("$companion/data/$MA/$MA/materials/osmium.json")?
+        let recipes = std.json.Cursor.new(rule).field("recipes")?
+        assert recipes.index(0)?.field("center")?.as_str()? == "#c:stones"
+        assert recipes.index(1)?.field("center")?.as_str()? == "minecraft:stone"
+        assert recipes.index(2)?.field("output")?.as_str()? == "c:nuggets/osmium"
+        assert recipes.index(3)?.field("count")?.as_u64()? == 64
+    }
+}
+
+test "providers alone preserve order and distinguish explicit clear from inheritance" {
+    provide { TestHost } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        for providers in [r#"["zinc-2","alloys.core"]"#, "[]"] {
+            let spec = "{\"mod\":\"garden\",\"providers\":$providers}"
+            let pack = plan(spec, true)?
+            let preview = std.json.encode(pack)
+            assert preview.contains("\"providers\":$providers")
+            let out = tmp.join("ordered_${providers.len()}")?
+            generate(pack, out)?
+            let raw = std.sys.Fs.read_text("$out/data/garden/$MA/outputs/preferences.json")?
+            assert std.json.Cursor.new(raw).field("version")?.as_u64()? == 1
+            assert !raw.contains("\"prefer\"")
+            let order = std.json.Cursor.new(raw).field("providers")?
+            if providers == "[]" {
+                assert raw.contains("\"providers\": []")
+            } else {
+                assert order.index(0)?.as_str()? == "zinc-2"
+                assert order.index(1)?.as_str()? == "alloys.core"
+            }
+            assert !std.sys.Fs.exists("$out/data/$MA/$MA/integrations.json")?
+        }
+        let inherit = plan(r#"{"mod":"garden","prefer":{"c:x":"alloys:x"}}"#, true)?
+        assert !std.json.encode(inherit).contains("providers")
+        let out = tmp.join("inherit")?
+        generate(inherit, out)?
+        assert !std.sys.Fs.read_text("$out/data/garden/$MA/outputs/preferences.json")?.contains("providers")
+    }
+}
+
+test "invalid providers never create output" {
+    provide { TestHost } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let out = tmp.join("invalid")?
+        for providers in ["null", "{}", "[1]", r#""alloys""#, r#"[""]"#, r#"["Alloys"]"#, r#"["a:b"]"#, r#"["a/b"]"#,
+            r#"["."]"#, r#"[".."]"#, r#"["alloys","alloys"]"#, r#"["abc","\u0061bc"]"#, r#"[],"providers":[]"#] {
+            std.sys.Stdio.Capture.feed_text("{\"mod\":\"test\",\"providers\":$providers}")
+            assert cli(["--data-only", "-", out.clone()]) != 0
+            assert !std.sys.Fs.exists(out)?
+        }
+    }
+}
+
+test "selected mob materials require explicit bindings and accept optional extraction" {
+    provide { TestHost } {
+        let missing = plan(r#"{"mod":"garden","integrations":{"crops":["blizz","blitz","basalz"]}}"#, true)?
+        assert missing.material_preview.is_empty() && missing.warnings.len() == 3
+        let pack = plan(r#"{"mod":"garden","integrations":{"crops":["blizz","blitz","basalz"]},"materials":{
+            "blizz":{"entity":"garden:ice","tag":"c:rods/ice","recipes":[{"count":2}]},
+            "blitz":{"entity":"garden:wind","extraction":"garden:rod","tag":"c:rods/wind","recipes":[{"count":1}]},
+            "basalz":{"entity":"garden:earth","tag":"c:rods/earth","recipes":[]}}}"#, true)?
+        assert pack.materials.len() == 3 && pack.material_preview.is_empty()
+        assert pack.warnings.len() == 1 && pack.warnings[0].starts_with("basalz:")
+    }
+}
+
+test "invalid material overrides never create output" {
+    provide { TestHost } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let out = tmp.join("invalid")?
+        let valid = r#"{"tag":"c:x","recipes":[{"count":1}]}"#
+        let too_many = ""
+        for i in 0..16 { too_many.push("{\"count\":1},") }
+        for fields in [
+            "\"unknown\":$valid", "\"../osmium\":$valid", "\"test:osmium\":$valid", "\"osmium\":$valid,\"osm\\u0069um\":$valid",
+            "\"blizz\":$valid", r#""blitz":{"tag":"c:x","recipes":[]}"#,
+            r#""osmium":{"tag":"c:x","recipes":[{"count":1,"center":"minecraft:nether_star"}]}"#,
+            r#""nitro_crystal":{"tag":"c:x","crux":{"top":"a:x","side":"a:y","bottom":"a:z"},"recipes":[{"count":1,"center":"a:x"}]}"#,
+            r#""basalz":{"tag":"c:x","recipes":[],"entity":null}"#, r#""blizz":{"tag":"c:x","recipes":[],"entity":"ice"}"#,
+            r##""blizz":{"tag":"c:x","recipes":[],"entity":"#a:x"}"##, r#""blizz":{"tag":"c:x","recipes":[],"entity":"a:x","extraction":null}"#,
+            r##""blitz":{"tag":"c:x","recipes":[],"entity":"a:x","extraction":"#a:../x"}"##,
+            r#""basalz":{"tag":"c:x","recipes":[],"entity":"a:x","crux":{"top":"a:x","side":"a:y","bottom":"a:z"}}"#,
+            r#""osmium":{"tag":"c:x","recipes":[],"entity":"a:x"}"#, r#""osmium":{"tag":"c:x","recipes":[],"extraction":"a:x"}"#,
+            r#""osmium":{"tag":"c:x"}"#, r#""osmium":{"recipes":[]}"#, r#""osmium":{"tag":"c:x","recipes":[],"extra":1}"#,
+            r#""osmium":{"tag":"c:x","tag":"c:y","recipes":[]}"#, r##""osmium":{"tag":"#c:x","recipes":[]}"##,
+            r#""osmium":{"tag":"minecraft:air","recipes":[]}"#, r#""osmium":{"tag":"c:x","recipes":[{"count":1,"center":"a:x"}]}"#,
+            "\"osmium\":{\"tag\":\"c:x\",\"recipes\":[${too_many}{\"count\":1}]}",
+        ] {
+            std.sys.Stdio.Capture.feed_text("{\"mod\":\"test\",\"materials\":{$fields}}")
+            assert cli(["--data-only", "-", out.clone()]) != 0
+            assert !std.sys.Fs.exists(out)?
+        }
+        for recipe in [
+            "{}", r#"{"count":0}"#, r#"{"count":65}"#, r#"{"count":1.5}"#, r#"{"count":1,"count":2}"#, r#"{"count":1,"extra":1}"#,
+            r#"{"count":1,"output":null}"#, r##"{"count":1,"output":"#c:x"}"##, r#"{"count":1,"output":"minecraft:air"}"#,
+            r#"{"count":1,"shape":"square"}"#, r#"{"count":1,"shape":"row","center":"a:x"}"#, r#"{"count":1,"shape":"full","center":"a:x"}"#,
+            r#"{"count":1,"center":null}"#, r#"{"count":1,"center":"minecraft:air"}"#, r##"{"count":1,"center":"#c:../x"}"##,
+            r#"{"count":1,"pattern":["E"]}"#, r#"{"count":1,"shape":"ring","pattern":["E"]}"#,
+            r#"{"count":1,"shape":"pattern"}"#, r#"{"count":1,"shape":"pattern","pattern":null}"#,
+            r#"{"count":1,"shape":"pattern","pattern":[]}"#, r#"{"count":1,"shape":"pattern","pattern":[""]}"#,
+            r#"{"count":1,"shape":"pattern","pattern":["EEEE"]}"#, r#"{"count":1,"shape":"pattern","pattern":["E","E","E","E"]}"#,
+            r#"{"count":1,"shape":"pattern","pattern":["E","EE"]}"#, r#"{"count":1,"shape":"pattern","pattern":["EX"]}"#,
+            r#"{"count":1,"shape":"pattern","pattern":[" E"]}"#, r#"{"count":1,"shape":"pattern","pattern":["E "]}"#,
+            r#"{"count":1,"shape":"pattern","pattern":[" ","E"]}"#, r#"{"count":1,"shape":"pattern","pattern":["E"," "]}"#,
+            r#"{"count":1,"shape":"pattern","pattern":["M"],"center":"a:x"}"#, r#"{"count":1,"shape":"pattern","pattern":["EM"]}"#,
+            r#"{"count":1,"shape":"pattern","pattern":["EMM"],"center":"a:x"}"#, r#"{"count":1,"shape":"pattern","pattern":["E"],"center":"a:x"}"#,
+        ] {
+            let rule = "{\"tag\":\"c:x\",\"recipes\":[{\"count\":1},$recipe]}"
+            std.sys.Stdio.Capture.feed_text("{\"mod\":\"test\",\"materials\":{\"osmium\":$rule}}")
+            assert cli(["--data-only", "-", out.clone()]) != 0
+            assert !std.sys.Fs.exists(out)?
+        }
+    }
+}

@@ -1,0 +1,11 @@
+{
+  "mod": "bloodium_demo",
+  "integrations": {
+    "modules": ["agradditions", "bloodium", "automation"],
+    "crops": ["nether_star", "dragon_egg"],
+    "tiers": {
+      "nether_star": 7,
+      "dragon_egg": 7
+    }
+  }
+}

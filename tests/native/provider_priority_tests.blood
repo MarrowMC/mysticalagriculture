@@ -1,0 +1,119 @@
+namespace mysticalagriculture
+
+test "provider priority falls back from missing exact items, never from a provider tie" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let a = full_hash("alloys:tin")
+    let b = full_hash("foundry:tin")
+    let c = full_hash("foundry:refined")
+    let tin = ma_hash("tin_essence")
+    let domain = marrow.DATA_DOMAIN_SERVER
+    select_integrations(sim, r#"{"crops":["tin"]}"#, 1u64)
+    marrow.sim_set_registry_ids(sim, mc_hash("item"), ["foundry:tin", "foundry:refined", "alloys:tin"])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/tin", [a, b])
+    marrow.sim_push_data_resource(sim, domain, OUTPUT_FILE, r#"{"version":1,"providers":["alloys"],"prefer":{"c:ingots/tin":"gone:tin"}}"#)
+    marrow.sim_push_data_resource(sim, domain, OUTPUT_FILE, r#"{"version":1,"providers":["absent","foundry","alloys"]}"#)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        assert convert_ring(sim, tin, 0u64) == stack_new(b, 4u32, 0u32)
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/tin", [a, b, c])
+        marrow.sim_set_data_revision(sim, 2u64)
+        on_server_tick()
+        assert stack_is_empty(convert_ring(sim, tin, 0u64))
+        marrow.sim_push_data_resource(sim, domain, OUTPUT_FILE, r#"{"version":1,"prefer":{"c:ingots/tin":"foundry:refined"}}"#)
+        marrow.sim_set_data_revision(sim, 3u64)
+        on_server_tick()
+        assert convert_ring(sim, tin, 0u64) == stack_new(c, 4u32, 0u32)
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/tin", [a, b])
+        marrow.sim_set_data_revision(sim, 4u64)
+        on_server_tick()
+        assert convert_ring(sim, tin, 0u64) == stack_new(b, 4u32, 0u32)
+        marrow.sim_push_data_resource(sim, domain, OUTPUT_FILE, r#"{"version":1,"providers":[]}"#)
+        marrow.sim_set_data_revision(sim, 5u64)
+        on_server_tick()
+        assert stack_is_empty(convert_ring(sim, tin, 0u64))
+    }
+}
+
+test "distinct output tags merge by layer, report missing choices and list all tied items" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let domain = marrow.DATA_DOMAIN_SERVER
+    let a = full_hash("alloys:bar")
+    let b = full_hash("foundry:bar")
+    let c = full_hash("foundry:cast")
+    let ingot = full_hash("c:ingots/tin")
+    let dust = full_hash("c:dusts/tin")
+    let tags = Map.new<u64, str>()
+    tags.insert(ingot, "c:ingots/tin")
+    tags.insert(dust, "c:dusts/tin")
+    marrow.sim_set_registry_ids(sim, mc_hash("item"), ["alloys:bar", "foundry:bar", "foundry:cast"])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/tin", [a, b, c])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:dusts/tin", [a, b])
+    marrow.sim_push_data_resource(sim, domain, OUTPUT_FILE, r#"{"version":1,"providers":["alloys"],"prefer":{"c:dusts/tin":"alloys:bar","c:ingots/tin":"alloys:bar"}}"#)
+    marrow.sim_push_data_resource(sim, domain, OUTPUT_FILE, r#"{"version":1,"providers":["foundry","alloys"],"prefer":{"c:ingots/tin":"gone:bar"}}"#)
+    provide { marrow.SimHost(sim) } {
+        let .Some(files) = discover_rules() else { assert false; return }
+        let report = PackReport { warnings: Vec.new<str>(), total: 0u64 }
+        let .Some(outputs) = load_output_rules(files.outputs.view_of(), tags, mut report) else { assert false; return }
+        assert outputs.lookup(ingot).is_none()
+        assert outputs.lookup(dust) == .Some(a)
+        assert report.total == 2u64
+        assert (try report.warnings[0u64].find("gone:bar")) is .Ok(_)
+        for id in ["c:ingots/tin", "alloys:bar", "foundry:bar", "foundry:cast"] {
+            assert (try report.warnings[1u64].find(id)) is .Ok(_)
+        }
+    }
+}
+
+test "the ore infuser pauses on ambiguity and resumes only with the selected ore" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let a = full_hash("alloys:ore")
+    let b = full_hash("foundry:ore")
+    let iron = stack_new(ma_hash("iron_essence"), 4u32, 0u32)
+    let clay = stack_new(mc_hash("clay"), 1u32, 0u32)
+    marrow.sim_set_item_to_block(sim, clay.item_hash, 50u32)
+    marrow.sim_set_registry_ids(sim, mc_hash("item"), ["foundry:ore", "alloys:ore"])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ores/iron", [a, b])
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, IRON_ORES, r##"{"recipes":[{"base":"minecraft:clay","cost":4,"result":"#c:ores/iron"}]}"##)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        assert !accepts_ore_item(clay.item_hash)
+        marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, OUTPUT_FILE, r#"{"version":1,"providers":["foundry"]}"#)
+        marrow.sim_set_data_revision(sim, 2u64)
+        on_server_tick()
+        assert accepts_ore_item(clay.item_hash)
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let st: view MaLiveState = sl[0u64]
+        let n = infuser_pair(clay, iron)
+        assert process_items(mut ProcessingTick.new(), st.cat, st.rb, mut n, 1i32, 20i32)
+        assert n.slots[3u64] == stack_new(b, 1u32, 0u32)
+    }
+}
+
+test "shared crop needs at least one stocked output, not just a seed ingredient" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let input = full_hash("grove:rubber")
+    let tier = ma_hash("prudentium_essence")
+    select_integrations(sim, r#"{"crops":["rubber"]}"#, 1u64)
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:rubber", [input])
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        marrow.Save.cfg_set("ma.seedCraftingRecipes", "true")
+        on_world_load()
+        on_server_tick()
+        assert seed_grid(sim, input, tier, false) == 0u64
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:rubbers", [input])
+        marrow.sim_set_data_revision(sim, 2u64)
+        on_server_tick()
+        assert seed_grid(sim, input, tier, false) == ma_hash("rubber_seeds")
+    }
+}

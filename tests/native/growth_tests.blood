@@ -25,18 +25,31 @@ test "effective farmland is exact tier or always-effective awakened supremium" {
 }
 
 test "requiresEffectiveFarmland exempts inferium and gates other crops" {
-    // Config off: any soil/air allows growth.
-    assert crop_farmland_allows("inferium", 1u8, default_soil(0u8), false)
-    assert crop_farmland_allows("diamond", 5u8, default_soil(0u8), false)
-    // Config on: inferium ignores the effective farmland requirement.
-    assert crop_farmland_allows("inferium", 1u8, default_soil(0u8), true)
-    assert crop_farmland_allows("inferium", 1u8, default_soil(1u8), true)
-    // Resource crops need their exact tier (or awakened) farmland.
-    assert crop_farmland_allows("diamond", 5u8, default_soil(5u8), true)
-    assert crop_farmland_allows("diamond", 5u8, default_soil(6u8), true)
-    assert !crop_farmland_allows("diamond", 5u8, default_soil(4u8), true)
-    assert !crop_farmland_allows("iron", 3u8, default_soil(0u8), true)
-    assert !crop_farmland_allows("iron", 3u8, default_soil(2u8), true)
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let cat = MaCatalog.new()
+    let cfg = MaConfig.default()
+    let pos = pos_key(0i32, 3i32, 64i32, 3i32)
+    let _ = cat.always_effective.insert(ma_hash("awakened_supremium_farmland"))
+    let .Some(inferium) = cat_find_crop_by_block(cat, ma_hash("inferium_crop")) else { assert false; return }
+    let .Some(diamond) = cat_find_crop_by_block(cat, ma_hash("diamond_crop")) else { assert false; return }
+    let .Some(iron) = cat_find_crop_by_block(cat, ma_hash("iron_crop")) else { assert false; return }
+    provide { marrow.SimHost(sim) } {
+        assert crop_can_grow(cat, cfg, inferium, pos) && crop_can_grow(cat, cfg, diamond, pos)
+        cfg.requires_effective_farmland = true
+        assert crop_can_grow(cat, cfg, inferium, pos)
+        assert !crop_can_grow(cat, cfg, diamond, pos) && !crop_can_grow(cat, cfg, iron, pos)
+        for tier in 1u8..7u8 {
+            let sid = tier.to_u32() + 900u32
+            let name = "mysticalagriculture:${tier_prefix(tier)}_farmland[moisture=7]"
+            marrow.sim_register_block_state(sim, sid, name, false, 0u32, 0.5f32, [])
+            marrow.WorldWrite.set_block(0i32, 3i32, 63i32, 3i32, sid)
+            assert crop_can_grow(cat, cfg, inferium, pos)
+            assert crop_can_grow(cat, cfg, diamond, pos) == (tier == 5u8 || tier == 6u8)
+            assert crop_can_grow(cat, cfg, iron, pos) == (tier == 3u8 || tier == 6u8)
+        }
+    }
 }
 
 test "soil growth contribution maps moisture (-1 absent, 0 dry, >0 moist)" {

@@ -1,0 +1,11 @@
+{
+  "replace": false,
+  "values": [
+    "mysticalagriculture:inferium_paxel",
+    "mysticalagriculture:prudentium_paxel",
+    "mysticalagriculture:tertium_paxel",
+    "mysticalagriculture:imperium_paxel",
+    "mysticalagriculture:supremium_paxel",
+    "mysticalagriculture:awakened_supremium_paxel"
+  ]
+}

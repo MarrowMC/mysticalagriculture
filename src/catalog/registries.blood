@@ -1,32 +1,20 @@
 namespace mysticalagriculture
 
-// One short-lived snapshot per load. A different world may supply different mods.
-priv fn loaded_mods() -> Set<str> needs { marrow.Core } {
-    let mods = Set.new<str>()
-    let count = marrow.Core.mod_count()
-    let buf = [0u8; 64]
-    let slot = 0u32
-    while slot < count && slot < 1024u32 {
-        let n = marrow.Core.mod_id(slot, mut buf)
-        slot += 1u32
-        if n <= 0i64 || n.to_u64() > buf.len() { continue }
-        if (try std.text.from_utf8_slice(buf[0u64..n.to_u64()])) is .Ok { value } {
-            let _ = mods.insert(move value)
-        }
-    }
-    mods
-}
-
-// Direct mod outputs must be registered, not merely named by a loaded mod.
+// Direct outputs must be registered, not merely named by the pack.
 // Item registries freeze at startup; item tag contents can change on reload.
-priv fn registry_members(kind: str) -> Option<Set<u64>> needs { marrow.Data } {
-    let ids = Set.new<u64>()
+priv fn registry_bytes(kind: str) -> Option<Vec<u8>> needs { marrow.Data } {
     let key = mc_hash(kind)
     let probe: [u8; 0] = []
     let size = marrow.Data.registry_ids(key, mut probe)
     if size < 0i64 { return .None }
     let raw = Vec.filled<u8>(size.to_u64(), 0u8)
     if marrow.Data.registry_ids(key, mut raw.view_of_mut()) != size { return .None }
+    .Some(move raw)
+}
+
+priv fn registry_members(kind: str) -> Option<Set<u64>> needs { marrow.Data } {
+    let .Some(raw) = registry_bytes(kind) else { return .None }
+    let ids = Set.new<u64>()
     let start: u64 = 0u64
     let i: u64 = 0u64
     while i < raw.len() {

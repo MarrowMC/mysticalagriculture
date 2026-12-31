@@ -1,0 +1,63 @@
+namespace mysticalagriculture
+
+// All cruxes have Insanium corners and a diamond block at the center. The
+// left and right ingredients match the same rule, not necessarily the same ID.
+priv fn crux_recipe(name: str, top: IngSpec, side: IngSpec, bottom: IngSpec) -> CruxRecipe {
+    CruxRecipe { seed: compound_ma_hash(name, "seeds"), top, side, bottom }
+}
+
+priv fn crux_recipes() -> Vec<CruxRecipe> {
+    let star = ing_item(mc_hash("nether_star"))
+    let scale = ing_item(ma_hash("dragon_scale"))
+    [
+        crux_recipe("nether_star", star, ing_item(ma_hash("withering_soul")), star),
+        crux_recipe("dragon_egg", scale, scale, scale),
+    ]
+}
+
+priv fn refresh_crux_recipes(cat: MaCatalog, mut book: MaRecipeBook, selection: CropSelection) {
+    book.cruxes = crux_recipes()
+    for crop in cat.crops {
+        if !crop.enabled || crop.crux_hash == 0u64 { continue }
+        let .Some(binding) = selection.materials.get_view(crop.seed_hash) else { continue }
+        let .Some(tags) = binding.crux else { continue }
+        book.cruxes.push(crux_recipe(crop.id, ing_tag(tags.top), ing_tag(tags.side), ing_tag(tags.bottom)))
+    }
+}
+
+priv fn crux_result(cat: MaCatalog, rows: [CruxRecipe], slots: [marrow.StackHandle]) -> Option<MaStack> needs { marrow.WorldRead, marrow.Data } {
+    if slots.len() != 9u64 || !cat.agradditions_enabled { return .None }
+    for i in [0u64, 2u64, 6u64, 8u64] {
+        if slots[i].key.bits != crop_essence(cat, CROP_TIER_INSANIUM) || marrow.stack_handle_is_empty(slots[i]) { return .None }
+    }
+    let center = stack_from_handle(slots[4u64])
+    if !ing_matches(cat, ing_tag(full_hash("c:storage_blocks/diamond")), center) { return .None }
+    let top = stack_from_handle(slots[1u64])
+    let left = stack_from_handle(slots[3u64])
+    let right = stack_from_handle(slots[5u64])
+    let bottom = stack_from_handle(slots[7u64])
+    for row in rows {
+        let .Some(idx) = cat_find_crop_by_seed(cat, row.seed) else { continue }
+        if !cat.crops[idx].enabled || !ing_matches(cat, row.top, top) { continue }
+        if ing_matches(cat, row.side, left) && ing_matches(cat, row.side, right) && ing_matches(cat, row.bottom, bottom) {
+            return .Some(stack_new(cat.crops[idx].crux_hash, 1u32, 0u32))
+        }
+    }
+    .None
+}
+
+priv fn assemble_fragments(cat: MaCatalog, slots: [marrow.StackHandle]) -> Option<MaStack> {
+    let first = 0u64
+    let count = 0u32
+    for slot in slots {
+        if marrow.stack_handle_is_empty(slot) { continue }
+        if first == 0u64 { first = slot.key.bits }
+        if first != slot.key.bits { return .None }
+        count += 1u32
+    }
+    if count != 3u32 { return .None }
+    let name = if first == ma_hash("nether_star_shard") { "nether_star" } else if first == ma_hash("dragon_egg_chunk") { "dragon_egg" } else { return .None }
+    let .Some(idx) = cat_find_crop_by_seed(cat, compound_ma_hash(name, "seeds")) else { return .None }
+    if !cat.crops[idx].enabled { return .None }
+    .Some(stack_new(mc_hash(name), 1u32, 0u32))
+}

@@ -1,0 +1,13 @@
+{
+  "tag": "c:gems/fluix",
+  "recipes": [
+    {
+      "count": 6
+    },
+    {
+      "shape": "row",
+      "output": "c:dusts/fluix",
+      "count": 3
+    }
+  ]
+}

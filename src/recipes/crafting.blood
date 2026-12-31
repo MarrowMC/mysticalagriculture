@@ -32,14 +32,6 @@ priv fn craft_farmland(cat: MaCatalog, recipe: FarmlandTillSpec, slots: [marrow.
     let _ = marrow.WorldWrite.set_craft_output(stack_to_handle(result), remainders[0u64..slots.len()])
 }
 
-priv fn crystal_remainder(cat: MaCatalog, stack: MaStack, limit: u32) -> MaStack needs { marrow.WorldRead, marrow.WorldWrite } {
-    if stack.item_hash == cat.h_master_crystal { return stack_new(stack.item_hash, 1u32, stack.meta_id) }
-    if stack.item_hash != cat.h_crystal { return stack_empty() }
-    let uses = read_crystal_uses(cat, stack.meta_id) + 1u32
-    if uses >= limit { return stack_empty() }
-    stack_new(stack.item_hash, 1u32, write_crystal_uses(stack.meta_id, uses, limit))
-}
-
 // Without an explicit slot, the first tinkerable wins. Otherwise use the
 // last watering can or component-bearing ingredient, even if its ID is zero.
 priv fn transfer_components(cat: MaCatalog, slots: [marrow.StackHandle], source: u64) -> u32 {
@@ -58,7 +50,10 @@ priv fn transfer_components(cat: MaCatalog, slots: [marrow.StackHandle], source:
 priv fn craft_shaped(cat: MaCatalog, recipe: ShapedCustomRecipe, slots: [marrow.StackHandle], uses: u32) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     let i = 0u64
     while i < slots.len() {
-        if !ing_matches(cat, recipe.ings[i], stack_from_handle(slots[i])) { return }
+        let stack = stack_from_handle(slots[i])
+        if i == 4u64 && recipe.mode == COMBINE_CRYSTAL {
+            if !matches_crystal(cat, recipe, stack) { return }
+        } else if !ing_matches(cat, recipe.ings[i], stack) { return }
         i += 1u64
     }
     if recipe.mode != COMBINE_CRYSTAL {
@@ -68,12 +63,8 @@ priv fn craft_shaped(cat: MaCatalog, recipe: ShapedCustomRecipe, slots: [marrow.
         return
     }
     let remainders = [marrow.stack_handle_empty(); 9]
-    i = 0u64
-    while i < slots.len() {
-        let stack = stack_from_handle(slots[i])
-        remainders[i] = stack_to_handle(crystal_remainder(cat, stack, uses))
-        i += 1u64
-    }
+    let .Some(remainder) = crystal_remainder(cat, stack_from_handle(slots[4u64]), uses) else { return }
+    remainders[4u64] = stack_to_handle(remainder)
     let result = stack_new(recipe.result_hash, recipe.result_count, 0u32)
     let _ = marrow.WorldWrite.set_craft_output(stack_to_handle(result), remainders[0u64..slots.len()])
 }
@@ -85,6 +76,12 @@ pub fn eval_custom_craft(cat: MaCatalog, rb: MaRecipeBook, cfg: MaConfig, ci: ma
     if total == 0u64 || total > 9u64 || ci.slots.len() < total { return }
     let empty_rem: [marrow.StackHandle; 0] = []
 
+    if ci.recipe_hash == cat.h_crystal || ci.recipe_hash == cat.h_master_crystal || ci.recipe_hash == ma_hash("tiered_crystal") {
+        if w == 3u64 && h == 3u64 && craft_crystal(cat, ci.recipe_hash, ci.slots.view_of()) is .Some(item) {
+            let _ = marrow.WorldWrite.set_craft_output(stack_to_handle(stack_new(item, 1u32, 0u32)), empty_rem)
+        }
+        return
+    }
     if ci.recipe_hash == ma_hash("essence_conversion") {
         if conversion_result(cat, rb, ci) is .Some(out) {
             let _ = marrow.WorldWrite.set_craft_output(stack_to_handle(out), empty_rem)
@@ -120,6 +117,7 @@ pub fn eval_custom_craft(cat: MaCatalog, rb: MaRecipeBook, cfg: MaConfig, ci: ma
     let i = 0u64
     while i < rb.farmland_till.len() {
         if rb.farmland_till[i].id_hash == ci.recipe_hash {
+            if rb.farmland_till[i].required_tier > active_crop_tier(cat) { return }
             craft_farmland(cat, rb.farmland_till[i], slots)
             return
         }
@@ -130,6 +128,7 @@ pub fn eval_custom_craft(cat: MaCatalog, rb: MaRecipeBook, cfg: MaConfig, ci: ma
         let recipe: view ShapedCustomRecipe = rb.shaped_custom[i]
         if recipe.id_hash == ci.recipe_hash {
             if recipe.width.to_u64() != w || recipe.height.to_u64() != h { return }
+            if recipe.required_tier > active_crop_tier(cat) { return }
             craft_shaped(cat, recipe, slots, cfg.infusion_crystal_uses)
             return
         }

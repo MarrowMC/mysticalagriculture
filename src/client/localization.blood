@@ -76,8 +76,7 @@ pub fn ma_lang_args(color: str, key: str, fallback: str, a: str, b: str) -> str 
 /// creature takes its name from the corresponding entity, not the jar item.
 pub fn soul_display_name(soul: SoulTypeSpec) -> str needs { marrow.Assets } {
     if ma_lang_lookup("mobSoulType.mysticalagriculture.${soul.id}") is .Some(group) { return group }
-    let ns: view str = if soul.req_mod.is_empty() { "minecraft" } else { soul.req_mod }
-    if ma_lang_lookup("entity.${ns}.${soul.id}") is .Some(name) { return name }
+    if ma_lang_lookup("entity.minecraft.${soul.id}") is .Some(name) { return name }
     ma_lang("", "crop.mysticalagriculture.${soul.id}", soul.display)
 }
 
@@ -108,6 +107,7 @@ pub fn ma_node_title(kind: u8) -> str needs { marrow.Assets } {
         BE_HARVESTER => ma_lang("", "container.mysticalagriculture.harvester", "Harvester"),
         BE_SPAWNER => ma_lang("", "container.mysticalagriculture.soulium_spawner", "Soulium Spawner"),
         BE_ORE_INFUSER => ma_lang("", "container.mysticalagriculture.ore_infuser", "Ore Infuser"),
+        BE_INFUSER => ma_lang("", "container.mysticalagriculture.infuser", "Infuser"),
         _ => ma_lang("", "itemGroup.mysticalagriculture", "Mystical Agriculture"),
     }
 }

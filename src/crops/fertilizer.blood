@@ -30,9 +30,12 @@ pub fn apply_ma_fertilizer(
     let bh: u64 = state_block_hash(sid)
     if cat_find_crop_by_block(cat, bh) is .Some(ci) {
         let age: i32 = state_int_prop(sid, "age")
-        if age < 0i32 || age >= 7i32 { return false }
+        if age < 0i32 || age >= CROP_MATURE_AGE { return false }
+        let tier = cat.crops[ci].tier_val
+        if tier == CROP_TIER_INSANIUM && !cat.fertilizable_tier_six { return false }
+        if tier == CROP_TIER_BLOODIUM && !cat.fertilizable_tier_seven { return false }
         if !crop_can_grow(cat, cfg, ci, pos) { return false }
-        let next_age: i32 = if instant { 7i32 } else { std.num.min(7i32, age + rng_range(mut rng, 2i32, 5i32)) }
+        let next_age: i32 = if instant { CROP_MATURE_AGE } else { std.num.min(CROP_MATURE_AGE, age + rng_range(mut rng, 2i32, 5i32)) }
         if !set_crop_age(cat, ci, pos, next_age) { return false }
     } else if cat.plants.get_view(bh) is .Some(rule) {
         if !fertilize_plant(rule, sid, pos, instant, mut rng) { return false }

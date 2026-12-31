@@ -46,11 +46,19 @@ priv fn matches_item_tag(mut tag: RecipeTag, key: u64, item: u64) -> bool needs 
     false
 }
 
-/// Item-tag outputs use the first server-resolved member, never a baked fallback.
-priv fn first_tag_item(tag: u64) -> Option<u64> needs { marrow.Data } {
-    let first = [0u64]
-    if marrow.Data.resolved_tag_entries(marrow.TAG_KIND_ITEM, tag, mut first) <= 0i64 || first[0u64] == 0u64 { return .None }
-    .Some(first[0u64])
+// Never pay a stale selection between a tag reload and the next server tick.
+// The server supplies sorted, distinct hashes; only a singleton is unambiguous.
+priv fn tag_output(key: u64, preferred: u64) -> Option<u64> needs { marrow.Data } {
+    let tag = empty_recipe_tag()
+    if preferred != 0u64 {
+        if matches_item_tag(mut tag, key, preferred) { return .Some(preferred) }
+        if tag.key != key || tag.count != 1u64 { return .None }
+    } else if marrow.Data.resolved_tag_entries(marrow.TAG_KIND_ITEM, key, mut tag.members) != 1i64 {
+        return .None
+    }
+    let item = tag.members[0u64]
+    if item == 0u64 || item == mc_hash("air") { return .None }
+    .Some(item)
 }
 
 /// Tests a stack against a recipe ingredient, including item tags and components.

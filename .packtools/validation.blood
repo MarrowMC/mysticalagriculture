@@ -1,0 +1,66 @@
+namespace packtools
+
+priv const MA: str = "mysticalagriculture"
+priv struct Invalid { message: str }
+
+priv fn check_namespace(name: str) fails { Invalid } {
+    identifier(name)?
+    let reserved: Vec<str> = [MA, "minecraft", "marrow", "content", "std"]
+    if reserved.contains(name) { fail Invalid { message: "reserved namespace: $name" } }
+}
+
+priv fn identifier(name: str) fails { Invalid } {
+    if name.is_empty() || name.len() > 48 || name.byte(0) < 'a' || name.byte(0) > 'z' {
+        fail Invalid { message: "invalid name: $name" }
+    }
+    for c in name.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+            fail Invalid { message: "invalid name: $name" }
+        }
+    }
+}
+
+priv fn check_providers(providers: Vec<str>) fails { Invalid } {
+    let seen = Set.new<str>()
+    for name in providers {
+        if name.is_empty() || name.len() > 128 || name == "." || name == ".." {
+            fail Invalid { message: "invalid provider namespace: $name" }
+        }
+        for c in name.chars() {
+            if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-') {
+                fail Invalid { message: "invalid provider namespace: $name" }
+            }
+        }
+        if !seen.insert(name.clone()) { fail Invalid { message: "duplicate provider: $name" } }
+    }
+}
+
+priv fn item(id: str) fails { Invalid } {
+    let parts = id.split(":")
+    if parts.len() != 2 || parts[0].is_empty() || parts[0].len() > 128 || parts[1].len() > 128 || parts[0].contains("/") || id == "minecraft:air" {
+        fail Invalid { message: "expected namespace:item, got $id" }
+    }
+    for c in id.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-' || c == '/' || c == ':') {
+            fail Invalid { message: "invalid resource: $id" }
+        }
+    }
+    for segment in parts[1].split("/") {
+        if segment == "" || segment == "." || segment == ".." { fail Invalid { message: "invalid resource: $id" } }
+    }
+}
+
+priv fn item_or_tag(id: str) fails { Invalid } {
+    if id.starts_with("#") { item(id[1..id.len()])? } else { item(id)? }
+}
+
+priv fn check_tier(name: str, tier: u64) fails { Invalid } {
+    if tier < 1 || tier > 7 { fail Invalid { message: "$name: tier must be an integer from 1 to 7" } }
+}
+
+priv fn check_model(name: str, model: str) needs { std.sys.Fs } fails { Invalid } {
+    for path in ["block/${model}_crop", "item/${model}_seeds", "item/${model}_essence"] {
+        let stat = std.sys.Fs.stat("../assets/$MA/models/$path.json") ?? fail Invalid { message: "$name: no built-in model $path" }
+        if stat.kind != .File { fail Invalid { message: "$name: invalid model $path" } }
+    }
+}

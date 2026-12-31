@@ -1,0 +1,133 @@
+namespace packtools
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct Material {
+    tag: str,
+    recipes: Vec<MaterialRecipe>,
+    @std.Json(raw, omit_empty) crux: str = "",
+    @std.Json(raw, omit_empty) entity: str = "",
+    @std.Json(raw, omit_empty) extraction: str = "",
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct CruxTags { top: str, side: str, bottom: str }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct MaterialRecipe {
+    count: u64,
+    @std.Json(raw, omit_empty) output: str = "",
+    @std.Json(raw, omit_empty) shape: str = "",
+    @std.Json(raw, omit_empty) center: str = "",
+    @std.Json(raw, omit_empty) pattern: str = "",
+}
+
+priv fn mob_material(name: str) -> bool {
+    name == "blizz" || name == "blitz" || name == "basalz"
+}
+
+// Read only selected mappings. Never promote the preview into emitted rules:
+// another pack may be responsible for supplying the server's material data.
+priv fn preview_materials(selected: [str], overrides: Map<str, Material>, mut warnings: Vec<str>) -> Map<str, Material> needs { std.sys.Fs } fails { Invalid, std.json.Bad } {
+    let preview = Map.new<str, Material>()
+    for name in selected {
+        if overrides.get_view(name) is .Some(rule) {
+            if rule.recipes.is_empty() { warnings.push("$name: empty material override disables this crop") }
+            continue
+        }
+        if mob_material(name) {
+            warnings.push("$name: supply a materials override with an entity and essence output")
+            continue
+        }
+        let path = "../data/$MA/$MA/materials/$name.json"
+        if !(std.sys.Fs.exists(path) ?? false) { continue }
+        let raw = try { std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { .. } => fail Invalid { message: "cannot read material: $name" },
+            std.Malformed { .. } => fail Invalid { message: "invalid UTF-8 in material: $name" },
+        }
+        let rule = std.json.decode<Material>(raw)?
+        check_material(name, rule)?
+        if rule.recipes.is_empty() { warnings.push("$name: no bundled essence output; supply a materials override") }
+        preview.insert(name.clone(), move rule)
+    }
+    preview
+}
+
+priv fn check_pattern(name: str, rows: Vec<str>, has_center: bool) fails { Invalid } {
+    if rows.is_empty() || rows.len() > 3 { fail Invalid { message: "$name: expected 1 to 3 pattern rows" } }
+    let width = rows[0].len()
+    let essence = false
+    let extra = false
+    let left = false
+    let right = false
+    for y in 0..rows.len() {
+        let row = rows[y]
+        if width < 1 || width > 3 || row.len() != width { fail Invalid { message: "$name: expected equal pattern widths from 1 to 3" } }
+        let occupied = false
+        for x in 0..width {
+            let cell = row.byte(x)
+            if cell == ' ' { continue }
+            if cell == 'E' { essence = true }
+            else if cell == 'M' && !extra { extra = true }
+            else { fail Invalid { message: "$name: use E, spaces and at most one M in a pattern" } }
+            occupied = true
+            if x == 0 { left = true }
+            if x + 1 == width { right = true }
+        }
+        if !occupied && (y == 0 || y + 1 == rows.len()) { fail Invalid { message: "$name: trim empty pattern rows" } }
+    }
+    if !left || !right { fail Invalid { message: "$name: trim empty pattern columns" } }
+    if !essence || extra != has_center { fail Invalid { message: "$name: pattern requires E and exactly one M if a center is specified" } }
+}
+
+priv fn check_material(name: str, material: Material) needs { std.sys.Fs } fails { Invalid, std.json.Bad } {
+    identifier(name)?
+    if mob_material(name) {
+        if material.entity == "" { fail Invalid { message: "$name: mob material requires an entity" } }
+        if material.crux != "" { fail Invalid { message: "$name: mob material cannot have a crux" } }
+        item(std.json.decode<str>(material.entity)?)?
+        if material.extraction != "" { item_or_tag(std.json.decode<str>(material.extraction)?)? }
+    } else {
+        if material.entity != "" || material.extraction != "" {
+            fail Invalid { message: "$name: entity and extraction are only allowed on mob materials" }
+        }
+        let path = "../data/$MA/$MA/materials/$name.json"
+        let stat = std.sys.Fs.stat(path) ?? fail Invalid { message: "unknown material: $name" }
+        if stat.kind != .File { fail Invalid { message: "invalid bundled material: $name" } }
+    }
+    item(material.tag)?
+    if material.crux != "" {
+        let crux = std.json.decode<CruxTags>(material.crux)?
+        item(crux.top)?
+        item(crux.side)?
+        item(crux.bottom)?
+    }
+    if !material.recipes.is_empty() {
+        let crux_path = "../assets/$MA/blockstates/${name}_crux.json"
+        let has_crux = std.sys.Fs.exists(crux_path) ?? fail Invalid { message: "$name: cannot check crux" }
+        if has_crux != (material.crux != "") {
+            fail Invalid { message: "$name: crux tags must match the crop's crux requirement" }
+        }
+    }
+    if material.recipes.len() > 16 { fail Invalid { message: "$name: at most 16 material recipes allowed" } }
+    // A crux crop may use a nether star as its only guaranteed center.
+    if material.recipes.is_empty() { return }
+    let guaranteed = false
+    for recipe in material.recipes {
+        if recipe.count < 1 || recipe.count > 64 { fail Invalid { message: "$name: count must be an integer from 1 to 64" } }
+        if recipe.output != "" { item(std.json.decode<str>(recipe.output)?)? }
+        let shape = if recipe.shape == "" { "ring" } else { std.json.decode<str>(recipe.shape)? }
+        if shape == "pattern" {
+            if recipe.pattern == "" { fail Invalid { message: "$name: missing recipe pattern" } }
+            check_pattern(name, std.json.decode<Vec<str>>(recipe.pattern)?, recipe.center != "")?
+        } else {
+            if recipe.pattern != "" { fail Invalid { message: "$name: pattern requires shape pattern" } }
+            if shape != "row" && shape != "ring" && shape != "full" { fail Invalid { message: "$name: invalid shape: $shape" } }
+            if shape != "ring" && recipe.center != "" { fail Invalid { message: "$name: only rings and patterns can have a center" } }
+        }
+        if recipe.center == "" { guaranteed = true; continue }
+        let center = std.json.decode<str>(recipe.center)?
+        item_or_tag(center)?
+        if material.crux != "" && center == "minecraft:nether_star" { guaranteed = true }
+    }
+    if !guaranteed { fail Invalid { message: "$name: supply a recipe without a center or, for crux crops, with a nether star" } }
+}

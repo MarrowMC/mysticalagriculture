@@ -1,0 +1,169 @@
+namespace mysticalagriculture
+
+priv const INTEGRATIONS_FILE: str = "mysticalagriculture:mysticalagriculture/integrations.json"
+
+priv fn select_integrations(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, json: str, revision: u64) {
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, INTEGRATIONS_FILE, json)
+    marrow.sim_set_data_revision(sim, revision)
+}
+
+test "a Blood provider supplies osmium without a named mod but only after selection" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let tin = content.id_hash("alloys", "tin_ingot")
+    let osmium = content.id_hash("foundry", "osmium_ingot")
+    let iron = mc_hash("iron_ingot")
+    let tier = ma_hash("tertium_essence")
+    let higher = ma_hash("imperium_essence")
+    marrow.sim_set_registry_ids(sim, mc_hash("item"), ["foundry:osmium_ingot", "alloys:tin_ingot"])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/tin", [tin])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/osmium", [osmium])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/iron", [iron])
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, OUTPUT_FILE, PREFER_TIN)
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, "mysticalagriculture:mysticalagriculture/materials/osmium.json", r#"{"tag":"c:ingots/osmium","recipes":[{"count":4}]}"#)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        marrow.Save.cfg_set("ma.seedCraftingRecipes", "true")
+        on_world_load()
+        on_server_tick()
+        assert seed_grid(sim, iron, tier, false) == ma_hash("iron_seeds")
+        assert seed_grid(sim, tin, tier, false) == 0u64
+        assert seed_grid(sim, osmium, higher, false) == 0u64
+        assert stack_is_empty(convert_ring(sim, ma_hash("tin_essence"), 0u64))
+        select_integrations(sim, r#"{"crops":["tin"]}"#, 2u64)
+        on_server_tick()
+        assert seed_grid(sim, tin, tier, false) == ma_hash("tin_seeds")
+        assert convert_ring(sim, ma_hash("tin_essence"), 0u64) == stack_new(tin, 4u32, 0u32)
+        assert seed_grid(sim, osmium, higher, false) == 0u64
+        select_integrations(sim, r#"{"crops":["osmium"]}"#, 3u64)
+        on_server_tick()
+        assert seed_grid(sim, tin, tier, false) == 0u64
+        assert seed_grid(sim, osmium, higher, false) == ma_hash("osmium_seeds")
+        assert convert_ring(sim, ma_hash("osmium_essence"), 0u64) == stack_new(osmium, 4u32, 0u32)
+        select_integrations(sim, "{}", 4u64)
+        on_server_tick()
+        assert seed_grid(sim, osmium, higher, false) == 0u64
+        assert stack_is_empty(convert_ring(sim, ma_hash("osmium_essence"), 0u64))
+        assert seed_grid(sim, iron, tier, false) == ma_hash("iron_seeds")
+    }
+}
+
+test "an explicit addon can set its own reprocessor yield without changing other recipes" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    addon_fixture(sim)
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, RUBY_FILE, r#"{"tier":3,"ingredient":"gemworks:ruby","reprocess":5}"#)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        let .Some(ruby) = match_reprocessor(sl[0u64].cat, sl[0u64].rb, content.id_hash("gemworks", "ruby_seeds")) else { assert false; return }
+        assert ruby.result_count == 5u32
+        let .Some(iron) = match_reprocessor(sl[0u64].cat, sl[0u64].rb, ma_hash("iron_seeds")) else { assert false; return }
+        assert iron.result_count == 2u32
+    }
+}
+
+test "each indexed soul still belongs to its matching seed recipe" {
+    let cat = MaCatalog.new()
+    let book = build_recipe_book(cat.crops.view_of())
+    let seen = Set.new<u8>()
+    for recipe in book.infusion {
+        let .Some(index) = recipe.crop_idx else { continue }
+        let material = recipe.ings[0u64]
+        if material.kind != ING_SOUL_JAR { continue }
+        assert seen.insert(material.aux)
+        assert cat.souls[material.aux.to_u64()].id == cat.crops[index].id
+        assert recipe.input == ing_item(cat.h_soul_base)
+    }
+    assert seen.len() == cat.souls.len()
+}
+
+test "pack selections reject partial or duplicate declarations and require a material binding" {
+    for text in [r#"{"crops":["tin","tin"]}"#, r#"{"crops":["tin"],"unknown":true}"#,
+                 r#"{"crops":["tin"],"crops":[]}"#, r#"{"crops":["a:tin"]}"#,
+                 r#"{"conversions":["minecraft:air"]}"#, r#"{"conversions":["create:x","create:x"]}"#] {
+        assert parse_selection(text).is_none()
+    }
+    let cat = MaCatalog.new()
+    let .Some(index) = cat_find_crop_by_seed(cat, ma_hash("sky_stone_seeds")) else { assert false; return }
+    let .Some(selection) = parse_selection(r#"{"crops":["sky_stone"]}"#) else { assert false; return }
+    assert cat.crops[index].rule.source is .Material
+    assert !crop_selected(cat.crops[index], selection)
+    let .Some(binding) = parse_material(r#"{"tag":"pack:stone","recipes":[{"count":16}]}"#) else { assert false; return }
+    selection.materials.insert(cat.crops[index].seed_hash, move binding)
+    assert crop_selected(cat.crops[index], selection)
+    selection.crops.clear()
+    assert !crop_selected(cat.crops[index], selection)
+}
+
+test "a base-only conversion needs its own explicit result permission" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_registry_ids(sim, mc_hash("item"), ["create:crimsite", "create:ochrum"])
+
+    let stone = ma_hash("stone_essence")
+    let iron = ma_hash("iron_essence")
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        assert stack_is_empty(convert_ring(sim, stone, iron))
+        select_integrations(sim, r#"{"conversions":["create:crimsite"]}"#, 5u64)
+        on_server_tick()
+        assert convert_ring(sim, stone, iron) == stack_new(content.id_hash("create", "crimsite"), 16u32, 0u32)
+        assert stack_is_empty(convert_ring(sim, stone, ma_hash("gold_essence")))
+    }
+}
+
+test "malformed or oversized reprocessor yields never create a recipe" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    addon_fixture(sim)
+    let file = PackEntry { id: RUBY_FILE, owner: "gemworks", path: "ruby", layer_index: 0u32 }
+    provide { marrow.SimHost(sim) } {
+        let .Some(items) = registry_members("item") else { assert false; return }
+        let .Some(blocks) = registry_members("block") else { assert false; return }
+        for raw in [r#"{"tier":3,"ingredient":"gemworks:ruby","reprocess":0}"#,
+                    r#"{"tier":3,"ingredient":"gemworks:ruby","reprocess":65}"#,
+                    r#"{"tier":3,"ingredient":"gemworks:ruby","reprocess":true}"#,
+                    r#"{"tier":3,"ingredient":"gemworks:ruby","reprocess":null}"#,
+                    r#"{"tier":3,"ingredient":"gemworks:ruby","reprocess":1,"reprocess":8}"#] {
+            assert read_resource_crop(file, raw, items, blocks).is_none()
+        }
+    }
+}
+
+priv layer InterruptedSelection: marrow.Data needs { marrow.Data } {
+    fn read_data_resource(_domain: u8, id: str, _index: u32, mut _out: [u8]) -> i64 {
+        assert id == INTEGRATIONS_FILE
+        marrow.DATA_RES_ERR_CHANGED
+    }
+    ..
+}
+
+test "an interrupted selection keeps the old crop and its conversion together until retry" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let ingot = content.id_hash("tools", "tin")
+    let tin = ma_hash("tin_essence")
+    let tier = ma_hash("tertium_essence")
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/tin", [ingot])
+    select_integrations(sim, r#"{"crops":["tin"]}"#, 1u64)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        marrow.Save.cfg_set("ma.seedCraftingRecipes", "true")
+        on_world_load()
+        on_server_tick()
+        select_integrations(sim, "{}", 2u64)
+        provide { InterruptedSelection } { on_server_tick() }
+        assert seed_grid(sim, ingot, tier, false) == ma_hash("tin_seeds")
+        assert convert_ring(sim, tin, 0u64) == stack_new(ingot, 4u32, 0u32)
+        on_server_tick()
+        assert seed_grid(sim, ingot, tier, false) == 0u64
+        assert stack_is_empty(convert_ring(sim, tin, 0u64))
+    }
+}

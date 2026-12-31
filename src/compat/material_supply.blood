@@ -1,0 +1,54 @@
+namespace mysticalagriculture
+
+// Empty means no provider. A failed transfer is different: keep the old
+// revision and retry rather than disabling a crop during a reload race.
+priv fn material_present(tag: u64) -> Option<bool> needs { marrow.Data } {
+    let first = [0u64]
+    let n = marrow.Data.resolved_tag_entries(marrow.TAG_KIND_ITEM, tag, mut first)
+    if n < 0i64 { return .None }
+    .Some(n > 0i64 && first[0u64] != 0u64 && first[0u64] != mc_hash("air"))
+}
+
+// Shared crops can have distinct input and output tags, or multiple outputs.
+// Ambiguous tags still have supply: only the affected recipes should pause.
+priv fn load_conversions(cat: MaCatalog, mut selection: CropSelection, mut report: PackReport) -> Option<Vec<EssenceConversion>> needs { marrow.Data } {
+    let rows = conversion_table()
+    for i in 0u64..cat.crop_index.builtin_count {
+        let crop: view CropSpec = cat.crops[i]
+        if !(crop.rule.source is .Shared) || crop.rule.material.kind != ING_TAG { continue }
+        if !selection.crops.contains(crop.id) { continue }
+        let .Some(input) = material_present(crop.rule.material.hash) else { return .None }
+        let usable = false
+        if input {
+            for row in rows {
+                if row.essence != crop.essence_hash { continue }
+                if row.result.hash == crop.rule.material.hash { usable = true; break }
+                let .Some(output) = material_present(row.result.hash) else { return .None }
+                if output { usable = true; break }
+            }
+        }
+        if !usable {
+            let _ = selection.crops.remove(crop.id)
+            pack_warning(mut report, crop.key, "skipped crop: missing seed input or essence output tag members")
+        }
+    }
+    collect_conversions(cat, selection, move rows, true)
+}
+
+// Fetch registry snapshots only on the server and only when a selected mob
+// rule needs them. Reuse each snapshot for the rest of this revision.
+priv struct MobRegistries {
+    entities: Option<Set<u64>> = .None
+    items: Option<Set<u64>> = .None
+}
+
+priv fn usable_mob(mob: MobBinding, mut registries: MobRegistries) -> Option<bool> needs { marrow.Data } {
+    if registries.entities.is_none() { registries.entities = registry_members("entity_type") }
+    let .Some(entities) = registries.entities else { return .None }
+    if !entities.contains(mob.entity) { return .Some(false) }
+    if mob.extraction.kind == ING_EMPTY { return .Some(true) }
+    if mob.extraction.kind == ING_TAG { return material_present(mob.extraction.hash) }
+    if registries.items.is_none() { registries.items = registry_members("item") }
+    let .Some(items) = registries.items else { return .None }
+    .Some(items.contains(mob.extraction.hash))
+}

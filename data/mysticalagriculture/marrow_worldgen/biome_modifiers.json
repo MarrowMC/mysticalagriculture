@@ -32,6 +32,50 @@
       ],
       "config_key": "mysticalagriculture.ma.generateSoulstone",
       "config_default": true
+    },
+    {
+      "biomes": [
+        "#minecraft:is_nether"
+      ],
+      "step": "underground_ores",
+      "features": [
+        "mysticalagriculture:nether_prosperity_ore"
+      ],
+      "config_key": "mysticalagriculture.ma.generateNetherProsperityOre",
+      "config_default": true
+    },
+    {
+      "biomes": [
+        "#minecraft:is_nether"
+      ],
+      "step": "underground_ores",
+      "features": [
+        "mysticalagriculture:nether_inferium_ore"
+      ],
+      "config_key": "mysticalagriculture.ma.generateNetherInferiumOre",
+      "config_default": true
+    },
+    {
+      "biomes": [
+        "#minecraft:is_end"
+      ],
+      "step": "underground_ores",
+      "features": [
+        "mysticalagriculture:end_prosperity_ore"
+      ],
+      "config_key": "mysticalagriculture.ma.generateEndProsperityOre",
+      "config_default": true
+    },
+    {
+      "biomes": [
+        "#minecraft:is_end"
+      ],
+      "step": "underground_ores",
+      "features": [
+        "mysticalagriculture:end_inferium_ore"
+      ],
+      "config_key": "mysticalagriculture.ma.generateEndInferiumOre",
+      "config_default": true
     }
   ]
 }

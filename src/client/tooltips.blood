@@ -1,9 +1,5 @@
 namespace mysticalagriculture
 
-priv fn display_tier(tier: u8) -> u8 {
-    if tier == 6u8 { 5u8 } else { tier }
-}
-
 priv fn tier_line(value: str) -> str needs { marrow.Assets } {
     ma_lang_args("§7", "tooltip.mysticalagriculture.tier", "Tier: %s", value, "")
 }
@@ -16,13 +12,15 @@ priv fn area_line(color: str, side: u32) -> str needs { marrow.Assets } {
 pub fn build_tooltip_lines(cat: MaCatalog, cfg: MaConfig, ih: u64, mid: u32, adv: bool) -> Vec<str> needs { marrow.WorldRead, marrow.Assets } {
     let out: Vec<str> = Vec.new<str>()
 
-    if ih == cat.h_crystal {
-        let used: u32 = read_crystal_uses(cat, mid)
-        let rem: u32 = if used >= cfg.infusion_crystal_uses { 0u32 } else { cfg.infusion_crystal_uses - used }
+    let crystal = ih == cat.h_crystal || ih == cat.h_master_crystal || ih == cat.h_bloodium_crystal || crystal_tier(cat, ih) != 0u8
+    let limit = if crystal { crystal_limit(cat, ih, cfg.infusion_crystal_uses) } else { 0u32 }
+    if limit > 0u32 {
+        let used = read_crystal_uses(cat, mid)
+        let rem = if used >= limit { 0u32 } else { limit - used }
         out.push(ma_lang_args("§7", "tooltip.mysticalagriculture.crystal_uses", "Uses Left: %s", "§f${rem}", ""))
         return out
     }
-    if ih == cat.h_master_crystal {
+    if crystal {
         let unlimited: str = ma_lang("§d", "tooltip.mysticalagriculture.unlimited", "Unlimited")
         out.push(ma_lang_args("§7", "tooltip.mysticalagriculture.crystal_uses", "Uses Left: %s", unlimited, ""))
         return out
@@ -73,40 +71,47 @@ pub fn build_tooltip_lines(cat: MaCatalog, cfg: MaConfig, ih: u64, mid: u32, adv
     }
     let ft: u8 = cat_farmland_tier(cat, ih)
     if ft > 0u8 {
-        let tv = display_tier(ft)
+        let tv = material_crop_tier(ft)
         let tier_txt: str = ma_lang(tier_color_code(tv), "cropTier.mysticalagriculture.${tv}", "${tv}")
         out.push(tier_line(tier_txt))
         return out
     }
     let at: u8 = cat_accelerator_tier(cat, ih)
     if at > 0u8 {
-        let tv = display_tier(at)
+        let tv = material_crop_tier(at)
         out.push(ma_lang("§7", "tooltip.mysticalagriculture.growth_accelerator", "Grows the plant above it faster."))
         out.push(ma_lang_args("§7", "tooltip.mysticalagriculture.growth_accelerator_range", "Range: %s Blocks", "${tier_color_code(tv)}${at.to_u32() * 9u32}", ""))
         return out
     }
     let ut: u8 = cat_upgrade_tier(cat, ih)
     if ut > 0u8 {
-        let tv = display_tier(ut)
+        let tv = material_crop_tier(ut)
         let cc: str = tier_color_code(tv)
         out.push(tier_line("${cc}${tv}"))
-        out.push(ma_lang_args("§7", "tooltip.mysticalagriculture.upgrade_speed_time", "Speed: %s time  Fuel: %sx", "${cc}${upgrade_op_time(1000i32, ut) / 10i32}%", "${cc}${upgrade_fuel_usage(1i32, ut)}"))
-        out.push(ma_lang_args("§7", "tooltip.mysticalagriculture.upgrade_capacity_range", "Capacity: %sx  Range: +%s", "${cc}${upgrade_fuel_cap(1i32, ut)}", "${cc}${upgrade_added_range(ut)}"))
+        let upgrade = machine_upgrade(ut)
+        out.push(ma_lang_args("§7", "tooltip.mysticalagriculture.upgrade_speed_time", "Speed: %s time  Fuel: %sx", "${cc}${upgrade.time_permille / 10i32}%", "${cc}${upgrade.energy}"))
+        out.push(ma_lang_args("§7", "tooltip.mysticalagriculture.upgrade_capacity_range", "Capacity: %sx  Range: +%s", "${cc}${upgrade.capacity}", "${cc}${upgrade.range}"))
         return out
     }
-    if ih == cat.be_blocks[(BE_INFUSION_ALTAR - 1u8).to_u64()] || ih == cat.be_blocks[(BE_AWAKENING_ALTAR - 1u8).to_u64()] {
+    if ih == cat.be_blocks[(BE_INFUSION_ALTAR - 1u8).to_u64()] || ih == cat.be_blocks[(BE_AWAKENING_ALTAR - 1u8).to_u64()] || ih == cat.h_bloodium_altar {
         out.push(ma_lang("§7", "tooltip.mysticalagriculture.activate_with_redstone", "Activate with a Wand or Redstone signal."))
         return out
     }
     if cat_find_crop_by_seed(cat, ih) is .Some(ci) {
         let c: view CropSpec = cat.crops[ci]
-        let tkey: str = if c.tier == 0u8 { "cropTier.mysticalagriculture.elemental" } else { "cropTier.mysticalagriculture.${c.tier_val}" }
-        let tdef: str = if c.tier == 0u8 { "Elemental" } else { "${c.tier_val}" }
+        let elemental = c.rule.tier == TIER_ELEMENTAL && c.tier_val == TIER_INFERIUM
+        let tkey: str = if elemental { "cropTier.mysticalagriculture.elemental" } else { "cropTier.mysticalagriculture.${c.tier_val}" }
+        let tdef: str = if elemental { "Elemental" } else { "${c.tier_val}" }
         let tier_txt: str = ma_lang(tier_color_code(c.tier_val), tkey, tdef)
         out.push(tier_line(tier_txt))
-        if cfg.requires_effective_farmland && c.id != "inferium" {
-            let farm: str = ma_lang(tier_color_code(c.tier_val), "block.mysticalagriculture.${tier_prefix(c.tier_val)}_farmland", "Tier ${c.tier_val} or Awakened Supremium Farmland")
+        if cfg.requires_effective_farmland && !starter_crop(c) {
+            let soil = crop_material(c.tier_val)
+            let farm: str = ma_lang(tier_color_code(c.tier_val), "block.mysticalagriculture.${tier_prefix(soil)}_farmland", "Tier ${c.tier_val} or Awakened Supremium Farmland")
             out.push(ma_lang_args("§7", "tooltip.mysticalagriculture.requires_effective_farmland", "Must be planted on %s", farm, ""))
+        }
+        if c.crux_hash != 0u64 {
+            let name = if c.rule.agradditions { ma_lang("§5", "block.mysticalagriculture.${c.id}_crux", c.rule.crux) } else { c.rule.crux.clone() }
+            out.push(ma_lang_args("§7", "tooltip.mysticalagriculture.requires_crux", "Requires %s Below", name, ""))
         }
         if adv { out.push(ma_lang_args("§8", "tooltip.mysticalagriculture.crop_id", "Crop ID: %s", c.key, "")) }
         return out
@@ -149,7 +154,7 @@ priv fn gear_tooltip(mut out: Vec<str>, cat: MaCatalog, cfg: MaConfig, ts: Tinke
         let bd: str = "+${ts.bonus_dmg_tenths / 10u16}.${ts.bonus_dmg_tenths % 10u16}"
         out.push(ma_lang_args("§7", "tooltip.mysticalagriculture.draw_speed_bonus", "Draw Speed: %s  Bonus Damage: %s", "§f${ds}", "§f${bd}"))
     }
-    if ts.mat_tier == 6u8 && ts.gear_kind >= 13u8 && cfg.awakened_supremium_set_bonus {
+    if ts.mat_tier == 6u8 && (ts.type_mask & ATYPE_ARMOR) != 0u32 && cfg.awakened_supremium_set_bonus {
         let bonus: str = ma_lang("§6", "tooltip.mysticalagriculture.awakened_supremium_set_bonus", "Plant Growth AOE")
         out.push(ma_lang_args("§7", "tooltip.mysticalagriculture.set_bonus", "Set Bonus: %s", bonus, ""))
     }

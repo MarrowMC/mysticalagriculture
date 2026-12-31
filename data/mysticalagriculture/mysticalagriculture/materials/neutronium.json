@@ -1,0 +1,15 @@
+{
+  "tag": "c:ingots/neutronium",
+  "recipes": [
+    {
+      "shape": "full",
+      "output": "c:nuggets/neutronium",
+      "count": 3
+    }
+  ],
+  "crux": {
+    "top": "c:ingots/neutronium",
+    "side": "c:ingots/neutronium",
+    "bottom": "c:ingots/neutronium"
+  }
+}

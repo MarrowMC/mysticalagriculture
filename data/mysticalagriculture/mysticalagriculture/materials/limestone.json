@@ -1,0 +1,12 @@
+{
+  "tag": "c:stones/limestone",
+  "recipes": [
+    {
+      "shape": "row",
+      "count": 6
+    },
+    {
+      "count": 16
+    }
+  ]
+}

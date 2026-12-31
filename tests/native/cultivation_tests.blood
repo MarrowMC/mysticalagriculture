@@ -13,10 +13,11 @@ priv fn convert_ring(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, esse
     stack_from_handle(out.result)
 }
 
-test "optional essence conversions require live tags or an installed provider AND a registered output" {
+test "optional essence conversions require live tags or a registered explicit output" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
     let ingot = content.id_hash("example", "tin_ingot")
+    select_integrations(sim, r#"{"crops":["tin","zinc"],"conversions":["quarry:asurine"]}"#, 1u64)
     let tin = ma_hash("tin_essence")
     let stone = ma_hash("stone_essence")
     let zinc = ma_hash("zinc_essence")
@@ -31,19 +32,23 @@ test "optional essence conversions require live tags or an installed provider AN
         std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut host: marrow.SimState| {
             host.screen_meta.mod_ids.insert(0u32, "create")
         })
-        on_world_load()
-        assert stack_is_empty(convert_ring(sim, stone, zinc))
         marrow.sim_set_registry_ids(sim, mc_hash("item"), ["minecraft:air", "create:asurine"])
         on_world_load()
-        assert convert_ring(sim, stone, zinc) == stack_new(content.id_hash("create", "asurine"), 16u32, 0u32)
+        assert stack_is_empty(convert_ring(sim, stone, zinc))
+        marrow.sim_set_registry_ids(sim, mc_hash("item"), ["minecraft:air", "create:asurine", "quarry:asurine"])
+        on_world_load()
+        assert convert_ring(sim, stone, zinc) == stack_new(content.id_hash("quarry", "asurine"), 16u32, 0u32)
     }
 }
 
-test "Thermal souls and the Botania agglomeratio require their providers" {
+test "pack bindings keep the soul jar index, enable extraction and replace the old flower ingredient" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
     let cat = MaCatalog.new()
     let rb = build_recipe_book(cat.crops.view_of())
+    let selection = no_integrations()
+    let _ = selection.crops.insert("mystical_flower")
+    let _ = selection.crops.insert("blizz")
     let rod = stack_new(content.id_hash("thermal", "blizz_rod"), 1u32, 0u32)
     let slots = Vec.new<marrow.StackHandle>()
     let flowers: [str; 4] = ["cyan_mystical_flower", "orange_mystical_flower", "pink_mystical_flower", "red_mystical_flower"]
@@ -54,19 +59,41 @@ test "Thermal souls and the Botania agglomeratio require their providers" {
     }
     let grid = marrow.CraftInput { recipe_hash: ma_hash("essence_conversion"), width: 2u8, height: 2u8, slots }
     provide { marrow.SimHost(sim) } {
-        refresh_crop_availability(mut cat, loaded_mods())
+        let .Some(mob) = cat_find_crop_by_seed(cat, ma_hash("blizz_seeds")) else { assert false; return }
+        let .Some(flower) = cat_find_crop_by_seed(cat, ma_hash("mystical_flower_seeds")) else { assert false; return }
+        refresh_crop_availability(mut cat, selection, true)
+        assert !cat.crops[mob].enabled && !cat.souls[SOUL_BLIZZ.to_u64()].enabled
+        assert !cat.crops[flower].enabled && cat.crops[flower].rule.material == ing_tag(0u64)
         assert match_soul_extraction(cat, rb, rod).is_none()
         assert conversion_result(cat, rb, grid).is_none()
-        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut host: marrow.SimState| {
-            host.screen_meta.mod_ids.insert(0u32, "botania")
-            host.screen_meta.mod_ids.insert(1u32, "thermal")
-        })
-        refresh_crop_availability(mut cat, loaded_mods())
+        let .Some(soul) = parse_material(r#"{"tag":"pack:rods","entity":"pack:frost","extraction":"thermal:blizz_rod","recipes":[{"count":6}]}"#) else { assert false; return }
+        let .Some(petal) = parse_material(r#"{"tag":"pack:flowers","recipes":[{"shape":"row","count":6}]}"#) else { assert false; return }
+        selection.materials.insert(cat.crops[mob].seed_hash, move soul)
+        selection.materials.insert(cat.crops[flower].seed_hash, move petal)
+        refresh_crop_availability(mut cat, selection, false)
+        refresh_mob_bindings(mut cat, mut rb, selection)
+        assert cat.crops[mob].enabled && cat.crops[mob].rule.material == ing_soul_jar(SOUL_BLIZZ)
+        assert cat.crops[flower].enabled && cat.crops[flower].rule.material == ing_tag(full_hash("pack:flowers"))
         let .Some(r) = match_soul_extraction(cat, rb, rod) else { assert false; return }
         assert cat.souls[r.soul_idx.to_u64()].id == "blizz" && r.souls_milli == 500u32
-        assert conversion_result(cat, rb, grid) == .Some(stack_new(ma_hash("mystical_flower_agglomeratio"), 1u32, 0u32))
-        grid.slots[2u64] = marrow.stack_handle_empty()
         assert conversion_result(cat, rb, grid).is_none()
+        let colors = ["cyan", "orange", "pink", "red"]
+        i = 0u64
+        while i < 4u64 {
+            let color = colors[i]
+            marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:mystical_flowers/${color}", [grid.slots[i].key.bits])
+            i += 1u64
+        }
+        let agglomeratio = stack_new(ma_hash("mystical_flower_agglomeratio"), 1u32, 0u32)
+        assert conversion_result(cat, rb, grid) == .Some(agglomeratio)
+        grid.slots.swap(0u64, 1u64)
+        assert conversion_result(cat, rb, grid).is_none()
+        grid.slots.swap(2u64, 3u64)
+        assert conversion_result(cat, rb, grid) == .Some(agglomeratio)
+        refresh_crop_availability(mut cat, no_integrations(), false)
+        assert conversion_result(cat, rb, grid).is_none()
+        assert !cat.souls[SOUL_BLIZZ.to_u64()].enabled && cat.crops[mob].rule.material == ing_soul_jar(SOUL_BLIZZ)
+        assert match_soul_extraction(cat, rb, rod).is_none()
     }
 }
 
@@ -76,7 +103,7 @@ test "crop availability, reprocessing and ore material resolution are independen
     let cat = MaCatalog.new()
     let rb = build_recipe_book(cat.crops.view_of())
     provide { marrow.SimHost(sim) } {
-        refresh_crop_availability(mut cat, loaded_mods())
+        refresh_crop_availability(mut cat, no_integrations(), true)
         let i: u64 = 0u64
         let enabled: u64 = 0u64
         while i < cat.crops.len() {
@@ -84,7 +111,11 @@ test "crop availability, reprocessing and ore material resolution are independen
             assert match_reprocessor(cat, rb, cat.crops[i].seed_hash).is_some() == cat.crops[i].enabled
             i += 1u64
         }
-        assert enabled == 77u64
+        assert enabled == 53u64
+        assert match_reprocessor(cat, rb, ma_hash("tin_seeds")).is_none()
+        let selection = no_integrations()
+        let _ = selection.crops.insert("tin")
+        refresh_crop_availability(mut cat, selection, false)
         assert rb.ore_infusion.len() == 39u64
         assert match_reprocessor(cat, rb, ma_hash("tin_seeds")).is_some()
         assert match_reprocessor(cat, rb, ma_hash("draconium_seeds")).is_none()

@@ -1,0 +1,64 @@
+namespace mysticalagriculture
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct OreRuleFile { recipes: Vec<OreRule> }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct OreRule { base: str, cost: u32, result: str }
+
+priv const MAX_INFUSION_COST: u32 = 64u32
+
+priv fn ore_block_item(id: str) -> Option<u64> needs { marrow.WorldRead } {
+    let .Some(item) = resource_key(id) else { return .None }
+    if item == mc_hash("air") || (marrow.WorldRead.item_to_block(item) ?? 0u32) == 0u32 { return .None }
+    .Some(item)
+}
+
+// Parse a whole crop at once. Never expose the valid prefix of a bad file.
+priv fn read_ore_recipes(raw: [u8], essence: u64, essences: Set<u64>, mut names: Map<u64, str>) -> Option<Vec<OreInfusionRecipe>> needs { marrow.WorldRead } {
+    let .Ok { value: text } = try std.text.from_utf8_slice(raw) else { return .None }
+    let .Ok { value: file } = try std.json.decode<OreRuleFile>(text) else { return .None }
+    let bases = Set.new<u64>()
+    let rows = Vec.with_capacity<OreInfusionRecipe>(file.recipes.len())
+    for rule in file.recipes {
+        if rule.cost == 0u32 || rule.cost > MAX_INFUSION_COST { return .None }
+        let .Some(base) = ore_block_item(rule.base) else { return .None }
+        // Both orders are accepted. Do not let a second essence reverse the roles.
+        if essences.contains(base) || !bases.insert(base) { return .None }
+        let result = if rule.result.starts_with("#") {
+            let .Some(tag) = resource_key(rule.result[1u64..rule.result.len()]) else { return .None }
+            names.insert(tag, rule.result[1u64..rule.result.len()].clone())
+            ing_tag(tag)
+        } else {
+            let .Some(item) = ore_block_item(rule.result) else { return .None }
+            ing_item(item)
+        }
+        rows.push(OreInfusionRecipe { base, essence, cost: rule.cost, result })
+    }
+    .Some(move rows)
+}
+
+priv fn load_ore_rules(files: [PackEntry], cat: MaCatalog, addons: [CropSpec], mut names: Map<u64, str>, mut report: PackReport) -> Option<OreOverrides> needs { marrow.Data, marrow.WorldRead } {
+    let overrides = no_ore_overrides()
+    if files.is_empty() { return .Some(move overrides) }
+    // Only the incoming addon set is authoritative, not last revision's indexes.
+    let essences = Set.new<u64>()
+    for i in 0u64..cat.crop_index.builtin_count { let _ = essences.insert(cat.crops[i].essence_hash) }
+    for crop in addons { let _ = essences.insert(crop.essence_hash) }
+    let raw = Vec.new<u8>()
+    for file in files {
+        let essence = content.id_hash(file.owner, "${file.path}_essence")
+        if !essences.contains(essence) {
+            pack_warning(mut report, file.id, "unknown ore crop; use the namespace and stem of a registered crop")
+            continue
+        }
+        let .Some(n) = read_rule(file, mut raw) else { return .None }
+        let _ = overrides.replaced.insert(essence)
+        let .Some(rows) = read_ore_recipes(raw.view_of()[0u64..n], essence, essences, mut names) else {
+            pack_warning(mut report, file.id, "ore recipes disabled; check unique block bases, cost 1-64 and result blocks or tags")
+            continue
+        }
+        overrides.rows.append_move(rows)
+    }
+    .Some(move overrides)
+}

@@ -1,0 +1,95 @@
+namespace mysticalagriculture
+
+priv fn crystal_grid(essence: u64, core: u64) -> [marrow.StackHandle; 9] {
+    let e = stack_to_handle(stack_new(essence, 1u32, 0u32))
+    let s = stack_to_handle(stack_new(ma_hash("prosperity_shard"), 1u32, 0u32))
+    let c = stack_to_handle(stack_new(core, 1u32, 0u32))
+    [e, s, e, s, c, s, e, s, e]
+}
+
+test "tiered crystals never bypass the previous catalyst or the selected master cost" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let recipe = ma_hash("tiered_crystal")
+    let diamond = mc_hash("diamond")
+    let ordinary = crystal_grid(ma_hash("inferium_essence"), diamond)
+    let master = crystal_grid(ma_hash("supremium_essence"), ma_hash("supremium_gemstone"))
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:gems/diamond", [diamond])
+    provide { marrow.SimHost(sim) } {
+        assert craft_crystal(cat, cat.h_crystal, ordinary) == .Some(cat.h_crystal)
+        assert craft_crystal(cat, cat.h_master_crystal, master) == .Some(cat.h_master_crystal)
+        let grid = crystal_grid(ma_hash("inferium_essence"), ma_hash("inferium_gemstone"))
+        assert craft_crystal(cat, recipe, grid).is_none()
+        cat.tiered_crystals = true
+        assert craft_crystal(cat, cat.h_crystal, ordinary).is_none()
+        assert craft_crystal(cat, cat.h_master_crystal, master).is_none()
+        let i = 0u64
+        while i < cat.crystals.len() {
+            assert craft_crystal(cat, recipe, grid) == .Some(cat.crystals[i])
+            grid[4u64] = stack_to_handle(stack_new(cat.h_crystal, 1u32, 0u32))
+            assert craft_crystal(cat, recipe, grid).is_none()
+            if i + 1u64 < cat.crystals.len() { grid = crystal_grid(cat.tier_essences[i + 1u64], cat.crystals[i]) }
+            i += 1u64
+        }
+        let last = cat.crystals[4u64]
+        let supreme = crystal_grid(ma_hash("supremium_essence"), last)
+        let insane = crystal_grid(ma_hash("insanium_essence"), last)
+        assert craft_crystal(cat, cat.h_master_crystal, supreme) == .Some(cat.h_master_crystal)
+        assert craft_crystal(cat, cat.h_master_crystal, insane).is_none()
+        cat.agradditions_enabled = true
+        assert craft_crystal(cat, cat.h_master_crystal, supreme).is_none()
+        assert craft_crystal(cat, cat.h_master_crystal, insane) == .Some(cat.h_master_crystal)
+    }
+}
+
+test "tiered crystals enforce the input tier and share wear between grid and automation" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let json = r#"{"modules":["automation","tiered_crystals"],"crystal_uses":{"inferium":2,"prudentium":0}}"#
+    let .Some(selection) = parse_selection(json) else { assert false; return }
+    select_integrations(sim, json, 1u64)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        refresh_crop_availability(mut cat, selection, true)
+        let normal = ma_hash("inferium_essence")
+        let input = stack_to_handle(stack_new(normal, 1u32, 0u32))
+        let blank = marrow.stack_handle_empty()
+        let grid = [blank, input, blank, input, blank, input, blank, input, blank]
+        let recipe = ma_hash("prudentium_essence")
+        for wrong in [cat.h_crystal, cat.crystals[1u64]] {
+            grid[4u64] = stack_to_handle(stack_new(wrong, 1u32, 0u32))
+            let slots = Vec.new<marrow.StackHandle>()
+            for handle in grid { slots.push(handle) }
+            marrow.sim_set_craft_input(sim, .Some(marrow.CraftInput { recipe_hash: recipe, width: 3u8, height: 3u8, slots }))
+            on_craft_eval()
+            assert marrow.sim_take_craft_output(sim).is_none()
+        }
+        grid[4u64] = stack_to_handle(stack_new(cat.crystals[0u64], 1u32, 0u32))
+        let slots = Vec.new<marrow.StackHandle>()
+        for handle in grid { slots.push(handle) }
+        marrow.sim_set_craft_input(sim, .Some(marrow.CraftInput { recipe_hash: recipe, width: 3u8, height: 3u8, slots }))
+        on_craft_eval()
+        let .Some(out) = marrow.sim_take_craft_output(sim) else { assert false; return }
+        let worn = stack_from_handle(out.remainders[4u64])
+        assert read_crystal_uses(cat, worn.meta_id) == 1u32
+        let n = new_infuser()
+        let rates = machine_rates(BE_INFUSER, TIER_AWAKENED)
+        n.energy = rates.cost * 2i32
+        n.slots[1u64] = stack_new(normal, 4u32, 0u32)
+        let unlimited = stack_new(cat.crystals[1u64], 1u32, 0u32)
+        n.slots[0u64] = unlimited
+        assert !tick_infuser(cat, mut n, rates, 1000u32)
+        assert n.slots[1u64].count == 4u32
+        n.slots[0u64] = worn
+        assert tick_infuser(cat, mut n, rates, 1000u32)
+        assert stack_is_empty(n.slots[0u64])
+        assert n.slots[8u64].item_hash == ma_hash("prudentium_essence")
+        assert crystal_remainder(cat, unlimited, 1000u32) == .Some(unlimited)
+        let master = stack_new(cat.h_master_crystal, 1u32, 0u32)
+        assert crystal_limit(cat, master.item_hash, 1u32) == 0u32
+        assert crystal_remainder(cat, master, 1u32) == .Some(master)
+    }
+}

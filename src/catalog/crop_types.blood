@@ -1,77 +1,59 @@
 namespace mysticalagriculture
 
-/// Crop crafting-material kind: exact item ID.
-pub const MAT_ITEM: u8 = 0u8
-/// Crop crafting-material kind: item tag ID.
-pub const MAT_TAG: u8 = 1u8
-/// Crop crafting-material kind: full soul jar of `mat_soul_idx`.
-pub const MAT_SOUL_JAR: u8 = 2u8
-/// Crop crafting-material kind: full experience capsule (1200 XP).
-pub const MAT_XP_CAPSULE: u8 = 3u8
+pub const CROP_MATURE_AGE: i32 = 7i32
+pub const DEFAULT_REPROCESS_YIELD: u32 = 2u32
+pub const MAX_REPROCESS_YIELD: u32 = 64u32
 
-/// A crop has one registered block, planting item and harvested essence.
-pub struct CropSpec {
-    /// Built-in path or qualified addon ID; only the built-in `inferium` gets special rules.
-    pub id: str
-    /// Fully qualified stem used for state names and advanced tooltips.
-    pub key: str
-    /// English display name (e.g. `"Iron"`).
-    pub display: str
-    /// Block ID hash of `<key>_crop`.
-    pub crop_hash: u64
-    /// Item ID hash of `<key>_seeds`.
-    pub seed_hash: u64
-    /// Item ID hash of `<key>_essence`.
-    pub essence_hash: u64
-    /// Tier ordinal (`0` elemental, `1..=5` tiers 1..5).
+/// Availability is separate from the ingredient. A tag is never permission.
+pub enum CropSource {
+    Base
+    Shared
+    Mob
+    Material
+    Addon
+}
+
+/// Both the bundled catalog and pack rules compile through define_crop.
+pub struct CropDefinition {
     pub tier: u8
-    /// Effective numeric tier value (`1..=5`, elemental is `1`).
+    pub material: IngSpec
+    pub source: CropSource
+    pub reprocess: u32 = DEFAULT_REPROCESS_YIELD
+    pub agradditions: bool = false
+    /// A required block two blocks below the plant. Empty means no crux.
+    pub crux: str = ""
+}
+
+/// Runtime keys are derived once, never maintained alongside the declaration.
+pub struct CropSpec {
+    pub id: str
+    pub key: str
+    pub crop_hash: u64
+    pub seed_hash: u64
+    pub essence_hash: u64
+    pub rule: CropDefinition
+    pub crux_hash: u64
+    /// Elemental crops use the first tier for soil and seed recipes.
     pub tier_val: u8
-    /// Whether this is a mob crop (uses `soulium_seed_base`).
-    pub is_mob: bool
-    /// Whether this crop is always enabled in standalone vanilla.
-    pub core_vanilla: bool
-    /// Material kind (`MAT_*`).
-    pub mat_kind: u8
-    /// Material item or tag hash (0 for soul jar / xp capsule).
-    pub mat_hash: u64
-    /// Soul type index (`0..23`) when `mat_kind == MAT_SOUL_JAR`, else `255`.
-    pub mat_soul_idx: u8
-    /// Primary required mod ID when mod-gated (empty if none).
-    pub req_mod_a: str
-    /// Secondary optional required mod ID (empty if none).
-    pub req_mod_b: str
-    /// Runtime enabled flag (updated on `on_world_load`).
     pub enabled: bool
 }
 
-// Only the pinned upstream table needs mob jars, XP capsules and optional mod gates.
-priv fn mk_crop(
-    id: str, display: str, tier: u8, is_mob: bool, core_vanilla: bool,
-    mat_kind: u8, mat_hash: u64, mat_soul_idx: u8, req_a: str, req_b: str,
-) -> CropSpec {
-    let crop = resource_crop(MA_NS, id, tier, mat_kind, mat_hash)
-    crop.display = display.clone()
-    crop.is_mob = is_mob
-    crop.core_vanilla = core_vanilla
-    crop.mat_soul_idx = mat_soul_idx
-    crop.req_mod_a = req_a.clone()
-    crop.req_mod_b = req_b.clone()
-    crop.enabled = req_a.is_empty()
-    crop
+/// An empty ingredient marks the starter crop: it uses the existing essence,
+/// grows without tiered soil and has no seed infusion.
+priv fn starter_crop(crop: CropSpec) -> bool {
+    crop.rule.material.kind == ING_EMPTY
 }
 
-priv fn resource_crop(owner: str, path: str, tier: u8, mat_kind: u8, mat_hash: u64) -> CropSpec {
+pub fn define_crop(owner: str, path: str, move rule: CropDefinition) -> CropSpec {
+    let tier_val = if rule.tier == TIER_ELEMENTAL { TIER_INFERIUM } else { rule.tier }
+    let crux_hash = if rule.crux.is_empty() { 0u64 } else { full_hash(rule.crux) }
+    let enabled = !rule.agradditions && ((rule.source is .Base) || (rule.source is .Addon))
     CropSpec {
-        id: if owner == MA_NS { path.clone() } else { "${owner}:${path}" }
-        key: "${owner}:${path}"
-        display: path.clone()
-        crop_hash: content.id_hash(owner, "${path}_crop")
-        seed_hash: content.id_hash(owner, "${path}_seeds")
-        essence_hash: content.id_hash(owner, "${path}_essence")
-        tier, tier_val: if tier == 0u8 { 1u8 } else { tier },
-        mat_kind, mat_hash, mat_soul_idx: 255u8,
-        is_mob: false, core_vanilla: false, req_mod_a: "", req_mod_b: "", enabled: true,
+        id: if owner == MA_NS { path.clone() } else { "${owner}:${path}" }, key: "${owner}:${path}",
+        crop_hash: content.id_hash(owner, "${path}_crop"),
+        seed_hash: content.id_hash(owner, "${path}_seeds"),
+        essence_hash: content.id_hash(owner, "${path}_essence"),
+        rule, tier_val, crux_hash, enabled,
     }
 }
 

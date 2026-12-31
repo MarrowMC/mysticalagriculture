@@ -1,0 +1,22 @@
+{
+  "modules": [
+    "agradditions",
+    "bloodium",
+    "automation",
+    "tiered_crystals"
+  ],
+  "crops": [
+    "nether_star",
+    "dragon_egg"
+  ],
+  "tiers": {
+    "dragon_egg": 7
+  },
+  "crystal_uses": {
+    "inferium": 1024,
+    "prudentium": 512,
+    "tertium": 128,
+    "imperium": 32,
+    "supremium": 8
+  }
+}

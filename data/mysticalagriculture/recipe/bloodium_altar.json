@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "mysticalagriculture:awakening_altar"
+  ],
+  "result": {
+    "id": "mysticalagriculture:bloodium_altar"
+  }
+}

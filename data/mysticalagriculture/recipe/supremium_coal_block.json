@@ -1,0 +1,14 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "EEE",
+    "EEE",
+    "EEE"
+  ],
+  "key": {
+    "E": "mysticalagriculture:supremium_coal"
+  },
+  "result": {
+    "id": "mysticalagriculture:supremium_coal_block"
+  }
+}

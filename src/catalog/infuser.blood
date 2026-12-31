@@ -1,0 +1,8 @@
+namespace mysticalagriculture
+
+// Always register the block so disabling automation never invalidates a save.
+priv fn register_infuser(mut b: content.ContentPackBuilder) {
+    let flags = content.BLK_OPAQUE | content.BLK_REQUIRES_TOOL | content.BLK_HAS_COMPARATOR
+    add_blk_with_item(mut b, "infuser", ma_blk(3.5f32, 3.5f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, flags, content.STATE_FACING, 0x606060FFu32), .Metal)
+    link_prop(mut b, "infuser", "running")
+}

@@ -1,0 +1,47 @@
+namespace mysticalagriculture
+
+priv fn enabled_soul_mask(cat: MaCatalog) -> u32 {
+    let mask: u32 = 0u32
+    let i: u64 = 0u64
+    while i < cat.souls.len() && i < 32u64 {
+        if cat.souls[i].enabled {
+            mask = mask | (1u32 << i.to_u32())
+        }
+        i += 1u64
+    }
+    mask
+}
+
+// Additive snapshot: stable soul mask and Bloodium flag, followed by one flag
+// per built-in crop in registry order. Addon IDs and visibility belong to their
+// registering mod, not to the server's transient list of addon recipes.
+priv fn encode_crop_visibility(cat: MaCatalog) -> Vec<u8> {
+    let out = prim.ByteWriter.with_capacity(6u64 + cat.crop_index.builtin_count)
+    out.push_u8(S2C_CROP_VISIBILITY)
+    out.push_u32_le(enabled_soul_mask(cat))
+    out.push_u8(if cat.bloodium_enabled { 1u8 } else { 0u8 })
+    for i in 0u64..cat.crop_index.builtin_count {
+        out.push_u8(if cat.crops[i].enabled { 1u8 } else { 0u8 })
+    }
+    out.into_vec()
+}
+
+// Validate the entire snapshot before changing the remote client's catalog.
+// Never apply a remote snapshot to the shared integrated-server state.
+priv fn apply_crop_visibility(mut cat: MaCatalog, packet: [u8]) -> bool {
+    if packet.len() != 6u64 + cat.crop_index.builtin_count || packet[0u64] != S2C_CROP_VISIBILITY || packet[5u64] > 1u8 { return false }
+    let mask = wire.get_u32_le(packet, 1u64)
+    if cat.souls.len() < 32u64 && (mask >> cat.souls.len().to_u32()) != 0u32 { return false }
+    for i in 0u64..cat.crop_index.builtin_count {
+        let flag = packet[i + 6u64]
+        if flag > 1u8 || (flag == 0u8 && (cat.crops[i].rule.source is .Base)) { return false }
+    }
+    cat.bloodium_enabled = packet[5u64] == 1u8
+    for i in 0u64..cat.crop_index.builtin_count { cat.crops[i].enabled = packet[i + 6u64] == 1u8 }
+    let i = 0u64
+    while i < cat.souls.len() && i < 32u64 {
+        cat.souls[i].enabled = (mask & (1u32 << i.to_u32())) != 0u32
+        i += 1u64
+    }
+    true
+}

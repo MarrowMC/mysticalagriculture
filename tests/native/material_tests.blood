@@ -1,0 +1,121 @@
+namespace mysticalagriculture
+
+priv const OSMIUM_RULE: str = "mysticalagriculture:mysticalagriculture/materials/osmium.json"
+
+test "only the selected material crop can use a binding and reload replaces the entire route" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cold = full_hash("foundry:cold")
+    let hot = full_hash("kiln:hot")
+    let output = full_hash("mill:plate")
+    let edge = ma_hash("imperium_essence")
+    let seed = ma_hash("osmium_seeds")
+    let essence = ma_hash("osmium_essence")
+    let domain = marrow.DATA_DOMAIN_SERVER
+    let initial = r#"{"tag":"c:ingots/osmium","recipes":[{"count":4}]}"#
+    marrow.sim_push_data_resource(sim, domain, OSMIUM_RULE, initial)
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/osmium", [cold, hot])
+    marrow.sim_push_data_resource(sim, domain, OUTPUT_FILE, r#"{"version":1,"prefer":{"c:ingots/osmium":"kiln:hot"}}"#)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        marrow.Save.cfg_set("ma.seedCraftingRecipes", "true")
+        on_world_load()
+        on_server_tick()
+        assert seed_grid(sim, hot, edge, false) == 0u64
+        assert stack_is_empty(convert_ring(sim, essence, 0u64))
+        select_integrations(sim, r#"{"crops":["osmium"]}"#, 2u64)
+        on_server_tick()
+        assert seed_grid(sim, cold, edge, false) == seed && seed_grid(sim, hot, edge, false) == seed
+        assert convert_ring(sim, essence, 0u64) == stack_new(hot, 4u32, 0u32)
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/osmium", [cold])
+        assert convert_ring(sim, essence, 0u64) == stack_new(cold, 4u32, 0u32)
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:raw_materials/osmium", [hot])
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:plates/osmium", [output])
+        marrow.sim_push_data_resource(sim, domain, OSMIUM_RULE, r#"{"tag":"c:raw_materials/osmium","recipes":[{"output":"c:plates/osmium","count":2}]}"#)
+        marrow.sim_set_data_revision(sim, 3u64)
+        on_server_tick()
+        assert seed_grid(sim, cold, edge, false) == 0u64 && seed_grid(sim, hot, edge, false) == seed
+        assert convert_ring(sim, essence, 0u64) == stack_new(output, 2u32, 0u32)
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:plates/osmium", [])
+        marrow.sim_set_data_revision(sim, 4u64)
+        on_server_tick()
+        assert seed_grid(sim, hot, edge, false) == 0u64
+        assert stack_is_empty(convert_ring(sim, essence, 0u64))
+        marrow.sim_push_data_resource(sim, domain, OSMIUM_RULE, initial)
+        marrow.sim_set_data_revision(sim, 5u64)
+        on_server_tick()
+        assert seed_grid(sim, cold, edge, false) == seed
+        marrow.sim_push_data_resource(sim, domain, OSMIUM_RULE, r#"{"tag":"c:ingots/osmium","recipes":[]}"#)
+        marrow.sim_set_data_revision(sim, 6u64)
+        on_server_tick()
+        assert seed_grid(sim, cold, edge, false) == 0u64
+        assert stack_is_empty(convert_ring(sim, essence, 0u64))
+    }
+}
+
+test "material rules are atomic, typed and limited to the registered material slots" {
+    let cat = MaCatalog.new()
+    let bound = 0u64
+    for crop in cat.crops {
+        if crop.rule.source is .Material {
+            assert !crop.enabled && !starter_crop(crop)
+            bound += 1u64
+        }
+    }
+    assert bound == 60u64
+    for raw in [r#"{"tag":"c:x","recipes":[{"count":4},{"count":0}]}"#,
+                r#"{"tag":"c:x","recipes":[{"count":1,"output":""}]}"#,
+                r#"{"tag":"c:x","recipes":[{"count":1,"center":""}]}"#,
+                r#"{"tag":"c:x","recipes":[{"count":1,"shape":"full","center":"foo:x"}]}"#,
+                r#"{"tag":"c:x","recipes":[{"count":1,"center":"foo:x"}]}"#,
+                r#"{"tag":"c:x","recipes":[{"count":1,"output":"minecraft:air"}]}"#,
+                r#"{"tag":"c:x","recipes":[{"count":65}]}"#,
+                r#"{"tag":"c:x","recipes":[{"count":1,"output":"c:../a"}]}"#,
+                r#"{"tag":"c:x","recipes":[],"wrong":true}"#] {
+        assert parse_material(raw).is_none()
+    }
+    let .Some(binding) = parse_material(r##"{"tag":"c:gems/quartz","recipes":[{"shape":"row","count":3},{"count":1,"center":"#c:ingots/gold","output":"c:presses/logic"}]}"##) else { assert false; return }
+    assert binding.outputs[0u64].pattern == "EEE" && binding.outputs[0u64].tag == binding.tag
+    assert binding.outputs[1u64].pattern == "EEEEMEEEE" && binding.outputs[1u64].center == ing_tag(full_hash("c:ingots/gold"))
+}
+
+test "an endgame binding needs its module, nugget output and all crux tags" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let ingot = full_hash("foundry:alloy")
+    let nugget = full_hash("foundry:bit")
+    let block = full_hash("foundry:compressed")
+    let essence = ma_hash("awakened_draconium_essence")
+    let tier = ma_hash("insanium_essence")
+    let key = "mysticalagriculture:mysticalagriculture/materials/awakened_draconium.json"
+    let raw = r#"{"tag":"c:ingots/alloy","crux":{"top":"c:ingots/alloy","side":"c:blocks/alloy","bottom":"c:blocks/alloy"},"recipes":[{"count":3,"shape":"full","output":"c:nuggets/alloy"}]}"#
+    marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, key, raw)
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:ingots/alloy", [ingot])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:nuggets/alloy", [nugget])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:storage_blocks/diamond", [mc_hash("diamond_block")])
+    select_integrations(sim, r#"{"modules":["agradditions"],"crops":["awakened_draconium"]}"#, 1u64)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        marrow.Save.cfg_set("ma.seedCraftingRecipes", "true")
+        on_world_load()
+        on_server_tick()
+        assert seed_grid(sim, ingot, tier, false) == 0u64
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:blocks/alloy", [block])
+        marrow.sim_set_data_revision(sim, 2u64)
+        on_server_tick()
+        assert seed_grid(sim, ingot, tier, false) == ma_hash("awakened_draconium_seeds")
+        assert convert_ring(sim, essence, essence) == stack_new(nugget, 3u32, 0u32)
+        let slots = Vec.new<marrow.StackHandle>()
+        for item in [tier, ingot, tier, block, mc_hash("diamond_block"), block, tier, block, tier] {
+            slots.push(stack_to_handle(stack_new(item, 1u32, 0u32)))
+        }
+        marrow.sim_set_craft_input(sim, .Some(marrow.CraftInput { recipe_hash: ma_hash("essence_conversion"), width: 3u8, height: 3u8, slots }))
+        on_craft_eval()
+        let .Some(output) = marrow.sim_take_craft_output(sim) else { assert false; return }
+        assert output.result.key.bits == ma_hash("awakened_draconium_crux")
+        select_integrations(sim, r#"{"crops":["awakened_draconium"]}"#, 3u64)
+        on_server_tick()
+        assert seed_grid(sim, ingot, tier, false) == 0u64
+        assert stack_is_empty(convert_ring(sim, essence, essence))
+    }
+}

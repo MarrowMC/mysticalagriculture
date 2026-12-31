@@ -1,0 +1,21 @@
+namespace mysticalagriculture
+
+priv fn apply_dimension_ores() needs { marrow.WorldWrite, marrow.Save } {
+    enable_item(ma_hash("nether_prosperity_ore"), cfg_bool("ma.generateNetherProsperityOre", true))
+    enable_item(ma_hash("nether_inferium_ore"), cfg_bool("ma.generateNetherInferiumOre", true))
+    enable_item(ma_hash("end_prosperity_ore"), cfg_bool("ma.generateEndProsperityOre", true))
+    enable_item(ma_hash("end_inferium_ore"), cfg_bool("ma.generateEndInferiumOre", true))
+}
+
+// Mystical Agradditions Nether/End ores, registered in the Mystical Agriculture
+// namespace. Upstream BaseOreBlock: hardness 3.0, resistance 3.0, XP 2-5. Prosperity
+// ores are in needs_iron_tool, Inferium ores in needs_stone_tool. Registration is
+// unconditional so disabled worlds keep stable block IDs; generation is opt-out via
+// the config-gated entries in data/mysticalagriculture/marrow_worldgen/biome_modifiers.json.
+priv fn register_dimension_ores(mut b: content.ContentPackBuilder) {
+    let solid_req: u32 = content.BLK_OPAQUE | content.BLK_TICKLESS | content.BLK_REQUIRES_TOOL
+    add_blk_with_item(mut b, "nether_prosperity_ore", ma_blk(3.0f32, 3.0f32, content.TOOL_TIER_IRON, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x8C9CA0FFu32), .Stone)
+    add_blk_with_item(mut b, "nether_inferium_ore", ma_blk(3.0f32, 3.0f32, content.TOOL_TIER_STONE, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x748E00FFu32), .Stone)
+    add_blk_with_item(mut b, "end_prosperity_ore", ma_blk(3.0f32, 3.0f32, content.TOOL_TIER_IRON, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x8C9CA0FFu32), .Stone)
+    add_blk_with_item(mut b, "end_inferium_ore", ma_blk(3.0f32, 3.0f32, content.TOOL_TIER_STONE, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x748E00FFu32), .Stone)
+}

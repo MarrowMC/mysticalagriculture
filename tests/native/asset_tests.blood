@@ -12,18 +12,25 @@ priv layer CountProviders(reads: std.sync.Shared<std.sync.Mutex<u32>>): marrow.C
     ..
 }
 
-test "world load reads each provider once for crops, souls and conversion recipes" {
+test "world load never scans provider IDs or enables unbound soul conversions" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
     let reads = std.sync.Shared.new_mutex<u32>(0u32)
     defer std.sync.Shared.release_mutex<u32>(move reads)
+    select_integrations(sim, r#"{"crops":["blizz"]}"#, 1u64)
     let rod = content.id_hash("thermal", "blizz_rod")
     marrow.sim_set_registry_ids(sim, mc_hash("item"), ["thermal:blizz_rod"])
     provide { marrow.SimHost(sim) } {
         on_init()
         provide { CountProviders(reads) } { on_world_load() }
-        std.sync.Shared.with_mutex<u32, ()>(reads, |mut n: u32| { assert n == 64u32 })
+        std.sync.Shared.with_mutex<u32, ()>(reads, |mut n: u32| { assert n == 0u32 })
+        assert stack_is_empty(convert_ring(sim, ma_hash("blizz_essence"), 0u64))
+        marrow.sim_push_data_resource(sim, marrow.DATA_DOMAIN_SERVER, "mysticalagriculture:mysticalagriculture/materials/blizz.json",
+            r#"{"entity":"pack:frost","tag":"c:rods/blizz","recipes":[{"count":6}]}"#)
+        marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:rods/blizz", [rod])
+        on_world_load()
         assert convert_ring(sim, ma_hash("blizz_essence"), 0u64) == stack_new(rod, 6u32, 0u32)
+        select_integrations(sim, "{}", 2u64)
         on_world_load()
         assert stack_is_empty(convert_ring(sim, ma_hash("blizz_essence"), 0u64))
     }
@@ -59,8 +66,9 @@ test "a server revision lists all pack rules once and steady ticks never relist"
 priv layer LargePackIndex: marrow.Data needs { marrow.Data } {
     fn list_data_resources(_domain: u8, folder: str, suffix: str, mut out: [u8]) -> i64 {
         if folder == MA_NS && suffix == ".json" { return marrow.DATA_RES_ERR_OVERSIZED }
-        let path = if folder == MA_NS { "essence_vessel_colors" } else { "nested/ruby" }
-        let row = "garden:${folder}/${path}.json\t2\n"
+        let owner = if folder == MA_NS { MA_NS } else { "garden" }
+        let file = if folder == MA_NS { suffix } else { "nested/ruby.json" }
+        let row = "${owner}:${folder}/${file}\t2\n"
         let bytes: [u8] = row
         let i = 0u64
         while i < bytes.len() { out[i] = bytes[i]; i += 1u64 }
@@ -74,11 +82,14 @@ test "oversized shared listings use folder queries and preserve nested IDs and l
     defer marrow.sim_close(move sim)
     provide { marrow.SimHost(sim) } {
         provide { LargePackIndex } {
-            let .Some(files) = discover_rules(".json") else { assert false; return }
+            let .Some(files) = discover_rules() else { assert false; return }
             assert files.colors.len() == 1u64 && files.crops.len() == 1u64
             assert files.plants.len() == 1u64 && files.outputs.len() == 1u64
             assert files.crops[0u64].path == "nested/ruby" && files.crops[0u64].owner == "garden"
             assert files.outputs[0u64].layer_index == 1u32
+            assert files.ores.len() == 1u64 && files.ores[0u64].path == "nested/ruby"
+            let .Some(selection) = files.selection else { assert false; return }
+            assert selection.id == INTEGRATIONS_FILE && selection.layer_index == 1u32
         }
     }
 }
@@ -93,7 +104,7 @@ test "a short rule after a large transfer sees only its own bytes" {
     marrow.sim_push_data_resource(sim, domain, OUTPUT_FILE, padded)
     marrow.sim_push_data_resource(sim, domain, "kitchen:mysticalagriculture/outputs/other.json", "{}")
     provide { marrow.SimHost(sim) } {
-        let .Some(files) = discover_rules(".json") else { assert false; return }
+        let .Some(files) = discover_rules() else { assert false; return }
         let raw = Vec.new<u8>()
         let .Some(n) = read_rule(files.outputs[0u64], mut raw) else { assert false; return }
         assert n == padded.len() && pack_object(raw.view_of()[0u64..n])

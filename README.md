@@ -6,8 +6,13 @@ Grow resources from seeds, automate harvests, and turn essence into equipment an
 
 ## Playing with other mods
 
-- **Two mods supply the same ingot?** Both can supply the same seed recipe through a common item tag. [Choose the essence output](docs/CROP_ADDONS.md#choose-a-tagged-output) without replacing that tag.
+- **Playing standalone?** [Follow the seven tiers](docs/PROGRESSION.md) from Inferium to Bloodium with four-to-one essence upgrades and tiered crafting crystals. The automatic Infuser uses a crystal and power to run those upgrades. The dedicated Bloodium Altar unlocks the last tier. Pack authors can replace the [base profile](data/mysticalagriculture/mysticalagriculture/base_progression.json).
+- **Starting a pack?** [Export the current defaults](docs/CROP_ADDONS.md#start-from-the-shipped-profile) with `blood run -- --init my_pack` from `.packtools/`. Preview the result before replacing the server selection.
+- **Upgrading a pack?** [Select optional crops](docs/CROP_ADDONS.md#select-bundled-integrations) explicitly. Installing another mod or filling a tag no longer activates them.
+- **Supplying a material from Blood?** [Use a shared item tag](docs/MATERIALS.md) for both the seed and the essence output. The pack chooses which crops to enable.
+- **Two mods supply the same ingot?** Once selected, a crop can use both through a common item tag. [Set a provider order and per-tag exceptions](docs/CROP_ADDONS.md#choose-a-tagged-output). Ambiguous outputs pause instead of silently choosing an item.
 - **Already have a plant?** [Add a farming rule](docs/CROP_ADDONS.md#farming-adapter) so harvesters, scythes and fertilizer recognize its growth stages. The supplying mod keeps its loot and random ticks.
+- **Want custom machine recipes?** [Define Ore Infuser recipes](docs/CROP_ADDONS.md#ore-infuser-recipes) by crop, base, essence cost and output.
 - **Need a new seed?** [Generate a companion](docs/CROP_ADDONS.md#generate-a-companion) from a list of resources. The generator is written in Blood and runs offline.
 
 Use matching builds on clients and servers. The [manifest](marrow.blood) declares the supported game and SDK targets. For gameplay decisions and limitations, see [parity](PARITY.md).

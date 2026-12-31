@@ -1,0 +1,109 @@
+namespace mysticalagriculture
+
+priv fn new_infuser() -> MaNode {
+    MaNode.new(pos_key(0i32, 2i32, 64i32, 3i32), BE_INFUSER, 2u8)
+}
+
+test "automation infuser gates powered slots, sided transfer and menu routing" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        let cat = MaCatalog.new()
+        let n = new_infuser()
+        let essence = stack_new(ma_hash("inferium_essence"), 128u32, 0u32)
+        let crystal = stack_new(cat.h_crystal, 1u32, 0u32)
+        let rates = node_machine_stats(cat, n)
+        assert cat_be_kind(cat, ma_hash("infuser")) == BE_INFUSER
+        assert rates.fuel_slot == 7u64 && rates.cost == 20i32 && rates.ticks == 100i32
+        assert node_insert_energy(cat, mut n, 100i64, false) == 0i64
+        assert node_port_insert_item(cat, mut n, 1u8, essence, false, 64u32, false) == 0u32
+        cat.automation_enabled = true
+        assert node_insert_energy(cat, mut n, 100i64, false) == 100i64
+        assert node_port_insert_item(cat, mut n, 1u8, essence, false, 64u32, true) == 128u32
+        assert stack_is_empty(n.slots[1u64])
+        assert node_port_insert_item(cat, mut n, 1u8, essence, false, 64u32, false) == 128u32
+        assert node_port_insert_item(cat, mut n, 2u8, crystal, false, 1u32, false) == 0u32
+        assert node_port_insert_item(cat, mut n, 1u8, crystal, false, 1u32, false) == 1u32
+        assert node_side_insert_allowed(cat, n, 2u8, 7u64, mc_hash("coal"), true)
+        assert !node_side_insert_allowed(cat, n, 1u8, 7u64, mc_hash("coal"), true)
+        assert !node_can_insert_gui(cat, n, 8u64, essence.item_hash, false)
+        assert !node_can_insert_gui(cat, n, 6u64, ma_hash("awakened_supremium_essence"), false)
+        assert !node_side_extract_allowed(BE_INFUSER, 0u8, 0u64)
+        assert node_side_extract_allowed(BE_INFUSER, 0u8, 8u64)
+        let rb = build_recipe_book(cat.crops.view_of())
+        let inv = [stack_empty(); 36]
+        inv[0u64] = stack_new(ma_hash("tertium_essence"), 8u32, 0u32)
+        assert apply_machine_quick_move(cat, rb, mut n, mut inv, VSLOT_PLAYER_BASE, mt_ctx(false)).changed
+        assert stack_is_empty(inv[0u64]) && n.slots[3u64].count == 8u32
+        cat.automation_enabled = false
+        let before = n
+        assert !tick_infuser(cat, mut n, rates, 10u32)
+        assert before == n
+    }
+}
+
+test "automation infuser cascades four to one, spends crystal uses only on success and respects the optional tier" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        let cat = MaCatalog.new()
+        cat.automation_enabled = true
+        let n = new_infuser()
+        let rates = machine_rates(BE_INFUSER, TIER_AWAKENED)
+        assert rates.ticks == 1i32
+        n.energy = rates.cost * 3i32
+        n.slots[0u64] = stack_new(cat.h_crystal, 1u32, 0u32)
+        n.slots[1u64] = stack_new(cat.tier_essences[0u64], 4u32, 0u32)
+        n.slots[2u64] = stack_new(cat.tier_essences[1u64], 3u32, 0u32)
+        assert select_infuser_target(cat, mut n, 3u64)
+        assert tick_infuser(cat, mut n, rates, 2u32)
+        assert n.slots[2u64].count == 4u32 && stack_is_empty(n.slots[1u64])
+        assert read_crystal_uses(cat, n.slots[0u64].meta_id) == 1u32
+        n.slots[8u64] = stack_new(cat.tier_essences[2u64], 64u32, 0u32)
+        let blocked = n
+        assert !tick_infuser(cat, mut n, rates, 2u32)
+        assert n == blocked
+        n.slots[8u64] = stack_empty()
+        assert tick_infuser(cat, mut n, rates, 2u32)
+        assert n.slots[8u64] == stack_new(cat.tier_essences[2u64], 1u32, 0u32)
+        assert stack_is_empty(n.slots[0u64]) && stack_is_empty(n.slots[2u64])
+        assert !select_infuser_target(cat, mut n, 6u64)
+        cat.agradditions_enabled = true
+        assert select_infuser_target(cat, mut n, 6u64)
+        let master = stack_new(cat.h_master_crystal, 1u32, 0u32)
+        n.slots[0u64] = master
+        n.slots[5u64] = stack_new(cat.tier_essences[4u64], 4u32, 0u32)
+        assert !tick_infuser(cat, mut n, rates, 2u32)
+        n.slots[8u64] = stack_empty()
+        assert tick_infuser(cat, mut n, rates, 2u32)
+        assert n.slots[0u64] == master && n.energy == 0i32
+        assert n.slots[8u64] == stack_new(ma_hash("insanium_essence"), 1u32, 0u32)
+    }
+}
+
+test "automation infuser saves the paid tier and accepts only its own container screen, not config" {
+    let cat = MaCatalog.new()
+    cat.automation_enabled = true
+    let w = MaWorld.new()
+    let n = new_infuser()
+    assert select_infuser_target(cat, mut n, 4u64)
+    n.slots[0u64] = stack_new(cat.h_master_crystal, 1u32, 0u32)
+    n.slots[1u64] = stack_new(cat.tier_essences[0u64], 512u32, 0u32)
+    n.energy = 100i32
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        assert tick_infuser(cat, mut n, node_machine_stats(cat, n), 10u32)
+    }
+    let ni = world_upsert_node(mut w, n.pos, n.kind, n.facing)
+    w.nodes[ni] = n
+    let .Some(raw) = world_encode_v2(w, []) else { assert false; return }
+    let .Some(save) = world_decode_with_meta(raw.view_of()) else { assert false; return }
+    let loaded = save.world.nodes[0u64]
+    assert loaded == n && infuser_target(loaded) == 4u64 && loaded.progress == 1i32
+    let packet = [0u8; 9]
+    for sid in [SCREEN_INFUSER, SCREEN_CONFIG] {
+        assert encode_c2s(.Click { screen_id: sid, vslot: 12i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut packet) == 9u64
+        assert decode_c2s(packet).is_some() == (sid == SCREEN_INFUSER)
+    }
+}

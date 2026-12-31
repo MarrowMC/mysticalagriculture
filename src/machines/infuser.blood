@@ -1,0 +1,100 @@
+namespace mysticalagriculture
+
+// Slot zero is the catalyst; slots 1..6 are indexed by essence tier. The
+// sixth gear tier (Awakened Supremium) is not an infusion ingredient.
+@budget(max_heap_allocs: 0)
+priv fn infuser_input_slot(cat: MaCatalog, item: u64) -> Option<u64> {
+    if item == cat.h_bloodium_crystal && cat.bloodium_enabled { return .Some(0u64) }
+    if item == cat.h_master_crystal || (!cat.tiered_crystals && item == cat.h_crystal) { return .Some(0u64) }
+    if cat.tiered_crystals && crystal_tier(cat, item) != 0u8 { return .Some(0u64) }
+    let material = cat_essence_tier(cat, item)
+    if material == 0u8 || material == TIER_AWAKENED || material == SOIL_BLOODIUM { return .None }
+    .Some(material_crop_tier(material).to_u64())
+}
+
+priv fn infuser_essence(cat: MaCatalog, tier: u64) -> u64 {
+    crop_essence(cat, tier.to_u8())
+}
+
+// Reuse the persisted machine cursor: tens = selected output tier, units =
+// tier being processed (zero when idle). Fresh nodes default to Prudentium.
+priv fn infuser_target(n: MaNode) -> u64 {
+    let target = n.scan_index / 10i32
+    if target < 2i32 || target > CROP_TIER_BLOODIUM.to_i32() || n.scan_index % 10i32 >= target { return 2u64 }
+    target.to_u64()
+}
+
+priv fn select_infuser_target(cat: MaCatalog, mut n: MaNode, tier: u64) -> bool {
+    if n.kind != BE_INFUSER || !cat.automation_enabled || tier < 2u64 || tier > active_crop_tier(cat).to_u64() { return false }
+    if tier == infuser_target(n) { return false }
+    let source = n.scan_index % 10i32
+    n.scan_index = tier.to_i32() * 10i32
+    if source > 0i32 && source < tier.to_i32() { n.scan_index += source } else { n.progress = 0i32 }
+    true
+}
+
+priv fn ready_infuser_input(cat: MaCatalog, n: MaNode, tier: u64) -> bool {
+    let stack = n.slots[tier]
+    stack.count >= ESSENCE_UPGRADE_COST && stack.item_hash == infuser_essence(cat, tier)
+}
+
+priv fn infuser_source(cat: MaCatalog, n: MaNode, target: u64) -> u64 {
+    let crystal = n.slots[0u64]
+    if crystal.count != 1u32 || infuser_input_slot(cat, crystal.item_hash) != .Some(0u64) { return 0u64 }
+    if target > active_crop_tier(cat).to_u64() { return 0u64 }
+    let bloodium = crystal.item_hash == cat.h_bloodium_crystal
+    if target == CROP_TIER_BLOODIUM.to_u64() && !bloodium { return 0u64 }
+    if cat.tiered_crystals && !bloodium && crystal.item_hash != cat.h_master_crystal {
+        let tier = crystal_tier(cat, crystal.item_hash).to_u64()
+        if tier == 0u64 || tier >= target { return 0u64 }
+        if !ready_infuser_input(cat, n, tier) { return 0u64 }
+        return tier
+    }
+    // Finish a paid operation before switching to a newly available higher tier.
+    let current = n.scan_index % 10i32
+    if n.progress > 0i32 && current > 0i32 && current < target.to_i32() {
+        if ready_infuser_input(cat, n, current.to_u64()) { return current.to_u64() }
+    }
+    let tier = target - 1u64
+    while tier > 0u64 {
+        if ready_infuser_input(cat, n, tier) { return tier }
+        tier -= 1u64
+    }
+    0u64
+}
+
+priv fn tick_infuser(cat: MaCatalog, mut n: MaNode, rates: MachineRates, uses: u32) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    if !cat.automation_enabled || n.energy < rates.cost { return false }
+    let target = infuser_target(n)
+    let source = infuser_source(cat, n, target)
+    let cursor = (target * 10u64 + source).to_i32()
+    let reset = n.progress != 0i32 && (source == 0u64 || n.scan_index != cursor)
+    if reset { n.progress = 0i32; n.scan_index = target.to_i32() * 10i32 }
+    if source == 0u64 { return reset }
+    let input = n.slots[source]
+    // Source was validated against this tier; the next tier is a direct lookup.
+    let item = infuser_essence(cat, source + 1u64)
+    let result = stack_new(item, 1u32, 0u32)
+    let slot = if source + 1u64 == target { 8u64 } else { source + 1u64 }
+    let previous = n.slots[slot]
+    if !stack_is_empty(previous) && !stack_same(previous, result) { return reset }
+    if previous.count > 0u32 && previous.count >= node_slot_limit(n.kind, slot, item_max_stack_live(cat, item, 0u32)) { return reset }
+
+    // Prepare the catalyst before debiting the final tick. A rejected component
+    // merge must not turn a regular crystal into a reusable master crystal.
+    if n.progress >= rates.ticks - 1i32 {
+        let crystal = n.slots[0u64]
+        let .Some(remainder) = crystal_remainder(cat, crystal, uses) else { return reset }
+        n.slots[0u64] = remainder
+        n.slots[source] = stack_new(input.item_hash, input.count - ESSENCE_UPGRADE_COST, input.meta_id)
+        n.slots[slot] = stack_new(item, previous.count + 1u32, 0u32)
+        n.progress = 0i32
+        n.scan_index = target.to_i32() * 10i32
+    } else {
+        n.scan_index = cursor
+        n.progress += 1i32
+    }
+    n.active = true
+    n.energy -= rates.cost
+    true
+}

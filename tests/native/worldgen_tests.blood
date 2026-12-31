@@ -1,6 +1,39 @@
 namespace mysticalagriculture
 
-// Vanilla handles Overworld ores and biome modifiers; the live worldgen
+test "Nether and End ores default on and respect each independent world opt-out" {
+    let keys: [str; 4] = [
+        "ma.generateNetherProsperityOre", "ma.generateNetherInferiumOre",
+        "ma.generateEndProsperityOre", "ma.generateEndInferiumOre",
+    ]
+    let disabled: u64 = 0u64
+    while disabled <= 4u64 {
+        let sim = marrow.sim_new()
+        defer marrow.sim_close(move sim)
+        provide { marrow.SimHost(sim) } {
+            if disabled < 4u64 { marrow.Save.cfg_set(keys[disabled], "false") }
+            config_save(config_load())
+            apply_dimension_ores()
+        }
+        let ok = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut host: marrow.SimState| -> bool {
+            let props = host.world_ops.item_runtime_props
+            let ores: [str; 4] = [
+                "nether_prosperity_ore", "nether_inferium_ore",
+                "end_prosperity_ore", "end_inferium_ore",
+            ]
+            let i: u64 = 0u64
+            while i < 4u64 {
+                let .Some(row) = props.lookup(ma_hash(ores[i])) else { return false }
+                if row.enabled != (i != disabled) { return false }
+                i += 1u64
+            }
+            true
+        })
+        assert ok
+        disabled += 1u64
+    }
+}
+
+// Vanilla handles ore placement and biome modifiers; the live worldgen
 // scenario exercises those registrations as well as this custom feature.
 const WGT_STONE: u32 = 10u32
 const WGT_NETHERRACK: u32 = 20u32

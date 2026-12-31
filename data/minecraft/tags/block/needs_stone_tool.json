@@ -17,6 +17,17 @@
     "mysticalagriculture:seed_reprocessor",
     "mysticalagriculture:soul_extractor",
     "mysticalagriculture:harvester",
-    "mysticalagriculture:soulium_spawner"
+    "mysticalagriculture:soulium_spawner",
+    "mysticalagriculture:insanium_ingot_block",
+    "mysticalagriculture:bloodium_ingot_block",
+    "mysticalagriculture:nether_star_crux",
+    "mysticalagriculture:dragon_egg_crux",
+    "mysticalagriculture:gaia_spirit_crux",
+    "mysticalagriculture:awakened_draconium_crux",
+    "mysticalagriculture:neutronium_crux",
+    "mysticalagriculture:nitro_crystal_crux",
+    "mysticalagriculture:nether_inferium_ore",
+    "mysticalagriculture:end_inferium_ore",
+    "mysticalagriculture:infuser"
   ]
 }

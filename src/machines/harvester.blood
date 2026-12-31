@@ -69,7 +69,7 @@ priv fn scan_crop(mut st: MaLiveState, mut n: MaNode, pos: PosKey, cost: i32) ne
     let sid = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z)
     let block = state_block_hash(sid)
     if cat_find_crop_by_block(st.cat, block) is .Some(ci) {
-        if state_int_prop(sid, "age") >= 7i32 && n.energy >= cost {
+        if st.cat.crops[ci].enabled && state_int_prop(sid, "age") >= CROP_MATURE_AGE && n.energy >= cost {
             harvest_essence_crop(mut st, mut n, pos, ci)
             n.energy -= cost
             return
@@ -95,7 +95,7 @@ pub fn tick_harvester(mut st: MaLiveState, mut n: MaNode, rates: MachineRates) -
     // Unlike processors, the harvester scans only *after* the threshold and
     // can start its next interval on the very same tick.
     // Awakened truncates 100 * 0.005 to zero for scans, not the displayed interval.
-    let threshold = if rates.tier == 6u8 { 0i32 } else { rates.ticks }
+    let threshold = if rates.tier == TIER_AWAKENED { 0i32 } else { rates.ticks }
     let due = n.progress > threshold
     if due {
         let range = 1i32 + upgrade_added_range(rates.tier)

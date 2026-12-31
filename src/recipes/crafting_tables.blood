@@ -15,28 +15,33 @@ priv fn shaped_recipe(id: u64, result: u64, mode: u8, corner: IngSpec, vertical:
     }
 }
 
+// Keep block and loose essence combines on the same progression path.
+priv fn push_essence_upgrade(mut recipes: Vec<ShapedCustomRecipe>, tier: u8) {
+    let name = tier_prefix(crop_material(tier))
+    let previous = tier_prefix(crop_material(tier - 1u8))
+    let block = ing_item(compound_ma_hash(previous, "block"))
+    let essence = ing_item(compound_ma_hash(previous, "essence"))
+    let output = compound_ma_hash(name, "essence")
+    let master = ing_item(if tier == CROP_TIER_BLOODIUM { ma_hash("bloodium_crystal") } else { ma_hash("master_infusion_crystal") })
+    let catalyst = if tier == CROP_TIER_BLOODIUM { master } else { ing_tag(ma_hash("infusion_crystals")) }
+    let packed = shaped_recipe(compound_ma_hash(name, "block_combine"), compound_ma_hash(name, "block"), COMBINE_CRYSTAL, ing_empty(), block, block, master)
+    let loose = shaped_recipe(output, output, COMBINE_CRYSTAL, ing_empty(), essence, essence, catalyst)
+    packed.required_tier = tier
+    loose.required_tier = tier
+    recipes.push(packed)
+    recipes.push(loose)
+}
+
 priv fn push_shaped_recipes(mut recipes: Vec<ShapedCustomRecipe>, gear: [(str, u64); 16]) {
     // Registry order is alphabetical, not progression order.
     let tiers = [4u8, 1u8, 2u8, 5u8, 3u8]
-    let master = ing_item(ma_hash("master_infusion_crystal"))
-    let crystals = ing_tag(ma_hash("infusion_crystals"))
     let empty = ing_empty()
-    let i = 0u64
-    while i < tiers.len() {
-        let tier = tiers[i]
-        i += 1u64
-        if tier == 1u8 { continue }
-        let name = tier_prefix(tier)
-        let previous = tier_prefix(tier - 1u8)
-        let block = ing_item(compound_ma_hash(previous, "block"))
-        let essence = ing_item(tier_essence_hash(tier - 1u8))
-        recipes.push(shaped_recipe(compound_ma_hash(name, "block_combine"), compound_ma_hash(name, "block"), COMBINE_CRYSTAL, empty, block, block, master))
-        let output = tier_essence_hash(tier)
-        recipes.push(shaped_recipe(output, output, COMBINE_CRYSTAL, empty, essence, essence, crystals))
+    for tier in tiers {
+        if tier > TIER_INFERIUM { push_essence_upgrade(mut recipes, tier) }
     }
 
     let fertilizer = ing_item(ma_hash("mystical_fertilizer"))
-    i = 0u64
+    let i = 0u64
     while i < tiers.len() {
         let tier = tiers[i]
         let name = tier_prefix(tier)
@@ -58,14 +63,21 @@ priv fn push_shaped_recipes(mut recipes: Vec<ShapedCustomRecipe>, gear: [(str, u
     let dagger = ma_hash("soulium_dagger")
     recipes.push(shaped_recipe(dagger, dagger, UPGRADE_GEAR, empty,
         ing_item(ma_hash("soulium_dust")), ing_item(ma_hash("soulium_ingot")), ing_item(mc_hash("golden_sword"))))
+    push_essence_upgrade(mut recipes, CROP_TIER_INSANIUM)
+    push_essence_upgrade(mut recipes, CROP_TIER_BLOODIUM)
 }
 
 priv fn push_farmland_recipes(mut v: Vec<FarmlandTillSpec>) {
-    v.push(FarmlandTillSpec { id_hash: ma_hash("awakened_supremium_farmland_till"), essence_hash: ma_hash("awakened_supremium_essence"), result_hash: ma_hash("awakened_supremium_farmland") })
-    v.push(FarmlandTillSpec { id_hash: ma_hash("farmland_till"), essence_hash: 0u64, result_hash: mc_hash("farmland") })
-    v.push(FarmlandTillSpec { id_hash: ma_hash("imperium_farmland_till"), essence_hash: ma_hash("imperium_essence"), result_hash: ma_hash("imperium_farmland") })
-    v.push(FarmlandTillSpec { id_hash: ma_hash("inferium_farmland_till"), essence_hash: ma_hash("inferium_essence"), result_hash: ma_hash("inferium_farmland") })
-    v.push(FarmlandTillSpec { id_hash: ma_hash("prudentium_farmland_till"), essence_hash: ma_hash("prudentium_essence"), result_hash: ma_hash("prudentium_farmland") })
-    v.push(FarmlandTillSpec { id_hash: ma_hash("supremium_farmland_till"), essence_hash: ma_hash("supremium_essence"), result_hash: ma_hash("supremium_farmland") })
-    v.push(FarmlandTillSpec { id_hash: ma_hash("tertium_farmland_till"), essence_hash: ma_hash("tertium_essence"), result_hash: ma_hash("tertium_farmland") })
+    // Preserve the legacy dispatch order. Awakened is a material, not a crop tier.
+    for material in [TIER_AWAKENED, 0u8, TIER_IMPERIUM, TIER_INFERIUM, TIER_PRUDENTIUM, TIER_SUPREMIUM, SOIL_INSANIUM, TIER_TERTIUM, SOIL_BLOODIUM] {
+        if material == 0u8 {
+            v.push(FarmlandTillSpec { id_hash: ma_hash("farmland_till"), essence_hash: 0u64, result_hash: mc_hash("farmland") })
+            continue
+        }
+        let prefix = tier_prefix(material)
+        v.push(FarmlandTillSpec {
+            id_hash: compound_ma_hash(prefix, "farmland_till"), essence_hash: tier_essence_hash(material),
+            result_hash: compound_ma_hash(prefix, "farmland"), required_tier: material_crop_tier(material),
+        })
+    }
 }

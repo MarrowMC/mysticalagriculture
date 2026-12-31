@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "ABC",
+    " S ",
+    " S "
+  ],
+  "key": {
+    "A": "mysticalagriculture:imperium_axe",
+    "B": "mysticalagriculture:imperium_pickaxe",
+    "C": "mysticalagriculture:imperium_shovel",
+    "S": "#c:rods/wooden"
+  },
+  "result": {
+    "id": "mysticalagriculture:imperium_paxel"
+  }
+}

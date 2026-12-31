@@ -1,58 +1,17 @@
 namespace mysticalagriculture
 
-priv fn ma_armor(
-    durability: u32,
-    slot: u8,
-    defense: f32,
-    toughness: f32,
-    enchantability: u16,
-) -> content.ItemDef {
-    let d: content.ItemDef = ma_item(1u16, durability, content.ITEM_ARMOR, 0.0f32, 0.0f32, 0.0f32, 0u8, enchantability, 0u32)
-    d.armor_slot = slot
-    d.armor_pts = defense
-    d.toughness = toughness
-    d
-}
-
-priv fn link_prop(mut b: content.ContentPackBuilder, blk: str, prop: str) {
-    let ps: [u64; 1] = [ma_hash(prop)]
-    let _: bool = b.set_block_state_props(MA_NS, blk, ps)
-}
-
-priv fn set_snd(mut b: content.ContentPackBuilder, blk: str, s: content.BlockSound) {
-    let _: bool = b.set_block_sound(MA_NS, blk, s)
-}
-
-priv fn set_shape_all(mut b: content.ContentPackBuilder, blk: str, boxes: [content.QuarterBox]) {
-    let sk: u16 = content.MSH2_STATE_DEFAULT
-    let _: bool = b.set_block_shape_msh2_channel(MA_NS, blk, sk, content.MSH2_CH_OUTLINE, boxes)
-    let _: bool = b.set_block_shape_msh2_channel(MA_NS, blk, sk, content.MSH2_CH_COLLISION, boxes)
-    let _: bool = b.set_block_shape_msh2_channel(MA_NS, blk, sk, content.MSH2_CH_RAYCAST, boxes)
-}
-
-priv fn qb(x0: i16, y0: i16, z0: i16, x1: i16, y1: i16, z1: i16) -> content.QuarterBox {
-    content.QuarterBox.from_pixels(x0, y0, z0, x1, y1, z1)
-}
-
-priv fn add_blk_with_item(mut b: content.ContentPackBuilder, path: str, def: content.BlockDef, snd: content.BlockSound) {
-    b.add_block(MA_NS, path, def)
-    set_snd(mut b, path, snd)
-    let it: content.ItemDef = ma_item(64u16, 0u32, content.ITEM_BLOCK_ITEM, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32)
-    b.add_item_in_tab(MA_NS, path, it, MA_NS, MA_TAB_PATH)
-}
-
-priv fn add_plain_item(mut b: content.ContentPackBuilder, path: str) {
-    b.add_item_in_tab(MA_NS, path, ma_item(64u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32), MA_NS, MA_TAB_PATH)
-}
-
-priv fn add_item_with_repair(mut b: content.ContentPackBuilder, path: str, def: content.ItemDef, repair_tag: str, mine_tag: str) {
-    b.add_item_in_tab(MA_NS, path, def, MA_NS, MA_TAB_PATH)
-    if !repair_tag.is_empty() || !mine_tag.is_empty() {
-        let ex: content.ItemExtras = content.item_extras_empty()
-        if !repair_tag.is_empty() { ex.repair_id = repair_tag.clone() }
-        if !mine_tag.is_empty() { ex.mineable_tag = mine_tag.clone() }
-        let _: bool = b.set_item_extras(MA_NS, path, ex)
-    }
+priv fn register_infused_soil(mut b: content.ContentPackBuilder, p: str, col: u32) {
+    let farm_flags: u32 = content.BLK_SUB_BOX_SHAPE | content.BLK_NO_SUFFOCATE | content.BLK_NO_REDSTONE_CONDUCT
+    let farm_box: [content.QuarterBox; 1] = [qb(0i16, 0i16, 0i16, 16i16, 15i16, 16i16)]
+    let fn_name: str = "${p}_farmland"
+    add_blk_with_item(mut b, fn_name, ma_blk(0.6f32, 0.6f32, 0u8, content.TOOL_SHOVEL, content.RENDER_SOLID, farm_flags, 0u16, col), .Gravel)
+    set_shape_all(mut b, fn_name, farm_box)
+    link_prop(mut b, fn_name, "moisture")
+    let fex: content.BlockExtras = content.block_extras_default()
+    fex.flags = content.MBLX_RANDOM_TICKS
+    let _: bool = b.set_block_extras(MA_NS, fn_name, fex)
+    let tint_argb: u32 = 0xFF00_0000u32 | (col >> 8u32)
+    b.set_block_tint(MA_NS, fn_name, content.BLOCK_TINT_CONSTANT, tint_argb)
 }
 
 priv fn register_storage_and_world_blocks(mut b: content.ContentPackBuilder) {
@@ -79,21 +38,11 @@ priv fn register_storage_and_world_blocks(mut b: content.ContentPackBuilder) {
     }
 
     // 6 Infused Farmlands (with static tintindex: 0 BlockTintSource) + 6 Growth Accelerators
-    let farm_flags: u32 = content.BLK_SUB_BOX_SHAPE | content.BLK_NO_SUFFOCATE | content.BLK_NO_REDSTONE_CONDUCT
-    let farm_box: [content.QuarterBox; 1] = [qb(0i16, 0i16, 0i16, 16i16, 15i16, 16i16)]
     let t: u8 = 1u8
     while t <= 6u8 {
         let p: str = tier_prefix(t)
         let col: u32 = mats[t.to_u64()].1
-        let fn_name: str = "${p}_farmland"
-        add_blk_with_item(mut b, fn_name, ma_blk(0.6f32, 0.6f32, 0u8, content.TOOL_SHOVEL, content.RENDER_SOLID, farm_flags, 0u16, col), .Gravel)
-        set_shape_all(mut b, fn_name, farm_box)
-        link_prop(mut b, fn_name, "moisture")
-        let fex: content.BlockExtras = content.block_extras_default()
-        fex.flags = content.MBLX_RANDOM_TICKS
-        let _: bool = b.set_block_extras(MA_NS, fn_name, fex)
-        let tint_argb: u32 = 0xFF00_0000u32 | (col >> 8u32)
-        b.set_block_tint(MA_NS, fn_name, content.BLOCK_TINT_CONSTANT, tint_argb)
+        register_infused_soil(mut b, p, col)
 
         let ga_name: str = "${p}_growth_accelerator"
         add_blk_with_item(mut b, ga_name, ma_blk(5.0f32, 8.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, content.BLK_OPAQUE | content.BLK_REQUIRES_TOOL, 0u16, col), .Stone)
@@ -172,8 +121,26 @@ priv fn register_storage_and_world_blocks(mut b: content.ContentPackBuilder) {
     let _: bool = b.set_block_extras(MA_NS, "witherproof_glass", wgex)
 }
 
+priv fn altar_flags() -> u32 {
+    content.BLK_SUB_BOX_SHAPE | content.BLK_REQUIRES_TOOL | content.BLK_HAS_COMPARATOR | content.BLK_NO_SUFFOCATE | content.BLK_NO_REDSTONE_CONDUCT
+}
+
+priv fn register_altar(mut b: content.ContentPackBuilder, id: str, color: u32) {
+    let boxes: [content.QuarterBox; 5] = [
+        qb(0i16, 0i16, 0i16, 16i16, 8i16, 16i16),
+        qb(1i16, 8i16, 1i16, 15i16, 10i16, 15i16),
+        qb(6i16, 10i16, 6i16, 10i16, 11i16, 10i16),
+        qb(5i16, 11i16, 5i16, 11i16, 13i16, 11i16),
+        qb(3i16, 13i16, 3i16, 13i16, 14i16, 13i16),
+    ]
+    let block = ma_blk(10.0f32, 12.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT, altar_flags(), 0u16, color)
+    if id == "bloodium_altar" { add_optional_block_with_item(mut b, id, block, .Stone) }
+    else { add_blk_with_item(mut b, id, block, .Stone) }
+    set_shape_all(mut b, id, boxes)
+}
+
 priv fn register_functional_blocks(mut b: content.ContentPackBuilder) {
-    let sub_be: u32 = content.BLK_SUB_BOX_SHAPE | content.BLK_REQUIRES_TOOL | content.BLK_HAS_COMPARATOR | content.BLK_NO_SUFFOCATE | content.BLK_NO_REDSTONE_CONDUCT
+    let sub_be = altar_flags()
     let ped_boxes: [content.QuarterBox; 10] = [
         qb(2i16, 0i16, 2i16, 5i16, 2i16, 5i16),
         qb(11i16, 0i16, 2i16, 14i16, 2i16, 5i16),
@@ -186,13 +153,7 @@ priv fn register_functional_blocks(mut b: content.ContentPackBuilder) {
         qb(3i16, 14i16, 5i16, 5i16, 16i16, 11i16),
         qb(11i16, 14i16, 5i16, 13i16, 16i16, 11i16),
     ]
-    let altar_boxes: [content.QuarterBox; 5] = [
-        qb(0i16, 0i16, 0i16, 16i16, 8i16, 16i16),
-        qb(1i16, 8i16, 1i16, 15i16, 10i16, 15i16),
-        qb(6i16, 10i16, 6i16, 10i16, 11i16, 10i16),
-        qb(5i16, 11i16, 5i16, 11i16, 13i16, 11i16),
-        qb(3i16, 13i16, 3i16, 13i16, 14i16, 13i16),
-    ]
+
     let vessel_boxes: [content.QuarterBox; 4] = [
         qb(3i16, 0i16, 3i16, 13i16, 2i16, 13i16),
         qb(4i16, 2i16, 4i16, 12i16, 11i16, 12i16),
@@ -213,12 +174,10 @@ priv fn register_functional_blocks(mut b: content.ContentPackBuilder) {
 
     add_blk_with_item(mut b, "infusion_pedestal", ma_blk(10.0f32, 12.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT, sub_be, 0u16, 0x808080FFu32), .Stone)
     set_shape_all(mut b, "infusion_pedestal", ped_boxes)
-    add_blk_with_item(mut b, "infusion_altar", ma_blk(10.0f32, 12.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT, sub_be, 0u16, 0x808080FFu32), .Stone)
-    set_shape_all(mut b, "infusion_altar", altar_boxes)
+    register_altar(mut b, "infusion_altar", 0x808080FFu32)
     add_blk_with_item(mut b, "awakening_pedestal", ma_blk(10.0f32, 12.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT, sub_be, 0u16, 0x56463BFFu32), .Stone)
     set_shape_all(mut b, "awakening_pedestal", ped_boxes)
-    add_blk_with_item(mut b, "awakening_altar", ma_blk(10.0f32, 12.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT, sub_be, 0u16, 0x56463BFFu32), .Stone)
-    set_shape_all(mut b, "awakening_altar", altar_boxes)
+    register_altar(mut b, "awakening_altar", 0x56463BFFu32)
     add_blk_with_item(mut b, "essence_vessel", ma_blk(10.0f32, 12.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_TRANSLUCENT, sub_be, 0u16, 0x56463BFFu32), .Stone)
     set_shape_all(mut b, "essence_vessel", vessel_boxes)
 
@@ -462,6 +421,29 @@ priv fn register_augments(mut b: content.ContentPackBuilder, augs: [AugmentSpec]
     }
 }
 
+priv fn register_endgame_material(mut b: content.ContentPackBuilder, name: str, color: u32) {
+    let solid = content.BLK_OPAQUE | content.BLK_TICKLESS | content.BLK_REQUIRES_TOOL
+    for suffix in ["block", "ingot_block", "gemstone_block"] {
+        let metal = suffix != "block"
+        let hardness = if metal { 5.0f32 } else { 4.0f32 }
+        let sound: content.BlockSound = if metal { .Metal } else { .Stone }
+        add_blk_with_item(mut b, "${name}_${suffix}", ma_blk(hardness, 6.0f32, content.TOOL_TIER_IRON, content.TOOL_PICKAXE, content.RENDER_SOLID, solid, 0u16, color), sound)
+    }
+    register_infused_soil(mut b, name, color)
+    for suffix in ["essence", "ingot", "nugget", "gemstone"] { add_plain_item(mut b, "${name}_${suffix}") }
+}
+
+priv fn register_agradditions(mut b: content.ContentPackBuilder, crops: [CropSpec]) {
+    let solid = content.BLK_OPAQUE | content.BLK_TICKLESS | content.BLK_REQUIRES_TOOL
+    let purple = 0x40005EFFu32
+    register_endgame_material(mut b, "insanium", purple)
+    for id in agradditions_materials() { add_plain_item(mut b, id) }
+    for crop in crops {
+        if !crop.rule.agradditions { continue }
+        add_optional_block_with_item(mut b, "${crop.id}_crux", ma_blk(5.0f32, 10.0f32, content.TOOL_TIER_IRON, content.TOOL_PICKAXE, content.RENDER_SOLID, solid, 0u16, purple), .Stone)
+    }
+}
+
 /// Marrow owns the pack header and seals the builder after registration.
 pub fn register_content(mut b: content.ContentPackBuilder) {
     register_crop_age(mut b, MA_NS)
@@ -472,10 +454,10 @@ pub fn register_content(mut b: content.ContentPackBuilder) {
     register_functional_blocks(mut b)
     register_base_items(mut b)
 
-    let crops: Vec<CropSpec> = build_crop_specs()
+    let crops = build_crop_specs()
     let i = 0u64
-    while i < crops.len() {
-        register_resource_crop(mut b, MA_NS, crops[i].id)
+    while i < crops.len() && !crops[i].rule.agradditions {
+        register_crop_items(mut b, MA_NS, crops[i].id, !starter_crop(crops[i]), !crops[i].enabled)
         i += 1u64
     }
 
@@ -511,4 +493,21 @@ pub fn register_content(mut b: content.ContentPackBuilder) {
     }
     b.add_enchantment(MA_NS, "mystical_enlightenment", enchantment_def)
     b.add_enchantment(MA_NS, "soul_siphoner", enchantment_def)
+
+    // Append optional content after the stable base registry, even when disabled.
+    register_agradditions(mut b, crops.view_of())
+    while i < crops.len() {
+        register_crop_items(mut b, MA_NS, crops[i].id, true, true)
+        i += 1u64
+    }
+    register_agradditions_gear(mut b)
+    register_dimension_ores(mut b)
+    register_infuser(mut b)
+    for path in ["inferium_crystal", "prudentium_crystal", "tertium_crystal", "imperium_crystal", "supremium_crystal"] {
+        b.add_item_in_tab(MA_NS, path, ma_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, content.ITEM_NO_ANVIL), MA_NS, MA_TAB_PATH)
+    }
+    register_endgame_material(mut b, "bloodium", 0xCE1748FFu32)
+    let crystal = ma_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, content.ITEM_NO_ANVIL)
+    b.add_item_in_tab(MA_NS, "bloodium_crystal", crystal, MA_NS, MA_TAB_PATH)
+    register_altar(mut b, "bloodium_altar", 0xCE1748FFu32)
 }

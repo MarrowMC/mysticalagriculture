@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "ABC",
+    " S ",
+    " S "
+  ],
+  "key": {
+    "A": "mysticalagriculture:supremium_axe",
+    "B": "mysticalagriculture:supremium_pickaxe",
+    "C": "mysticalagriculture:supremium_shovel",
+    "S": "#c:rods/wooden"
+  },
+  "result": {
+    "id": "mysticalagriculture:supremium_paxel"
+  }
+}

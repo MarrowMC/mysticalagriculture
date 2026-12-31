@@ -158,10 +158,10 @@ test "crystal tint, XP math, and upgrade multipliers" {
     assert xp_capsule_fill_stage(0i32) == 0u32
     assert xp_capsule_fill_stage(600i32) == 5u32
     assert xp_capsule_fill_stage(1200i32) == 10u32
-    assert upgrade_op_time(200i32, 0u8) == 200i32
-    assert upgrade_op_time(200i32, 5u8) == 5i32
-    assert upgrade_op_time(200i32, 6u8) == 1i32
-    assert upgrade_fuel_usage(20i32, 6u8) == 1920i32
+    assert machine_rates(BE_FURNACE, 0u8).ticks == 200i32
+    assert machine_rates(BE_FURNACE, 5u8).ticks == 5i32
+    assert machine_rates(BE_FURNACE, 6u8).ticks == 1i32
+    assert machine_rates(BE_FURNACE, 6u8).cost == 1920i32
     assert upgrade_fuel_cap(80000i32, 6u8) == 560000i32
 }
 
