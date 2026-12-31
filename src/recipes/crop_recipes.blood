@@ -1,26 +1,45 @@
 namespace mysticalagriculture
 
+priv fn seed_essence(tier: u8) -> IngSpec {
+    ing_item(tier_essence_hash(crop_material(tier)))
+}
+
+// Reapply the full selection on reload, including removed overrides. Both the
+// altar and the crafting grid consume these same indexed recipes.
+priv fn refresh_seed_recipes(cat: MaCatalog, mut book: MaRecipeBook) {
+    let i = 0u64
+    while i < book.infusion.len() {
+        let index = i
+        i += 1u64
+        let .Some(crop) = book.infusion[index].crop_idx else { continue }
+        if crop >= cat.crop_index.builtin_count { continue }
+        let essence = seed_essence(cat.crops[crop].tier_val)
+        let material = cat.crops[crop].rule.material
+        let j = 0u64
+        while j < book.infusion[index].ings.len() {
+            book.infusion[index].ings[j] = material
+            book.infusion[index].ings[j + 1u64] = essence
+            j += 2u64
+        }
+    }
+}
+
 priv fn append_crop_recipes(mut v: Vec<InfusionRecipe>, mut reprocessor: Vec<ReprocessorRecipe>, crops: [CropSpec], start: u64) {
     let pros_base: u64 = ma_hash("prosperity_seed_base")
     let soul_base: u64 = ma_hash("soulium_seed_base")
     let i = start
     while i < crops.len() {
         let c: view CropSpec = crops[i]
-        reprocessor.push(ReprocessorRecipe { input_hash: c.seed_hash, result_hash: c.essence_hash, result_count: 2u32 })
-        if c.id != "inferium" {
-            let ess_h: u64 = tier_essence_hash(c.tier_val)
-            let base_h: u64 = if c.is_mob { soul_base } else { pros_base }
-            let mat: IngSpec = match c.mat_kind {
-                MAT_TAG => ing_tag(c.mat_hash),
-                MAT_SOUL_JAR => ing_soul_jar(c.mat_soul_idx),
-                MAT_XP_CAPSULE => ing_xp_cap(),
-                _ => ing_item(c.mat_hash),
-            }
-            let ess: IngSpec = ing_item(ess_h)
+        reprocessor.push(ReprocessorRecipe { input_hash: c.seed_hash, result_hash: c.essence_hash, result_count: c.rule.reprocess })
+        if !starter_crop(c) {
+            let mat = c.rule.material
+            let base_h = if mat.kind == ING_SOUL_JAR { soul_base } else { pros_base }
+            let ess = seed_essence(c.tier_val)
+            let ring = [mat, ess, mat, ess, mat, ess, mat, ess]
             v.push(InfusionRecipe {
                 input: ing_item(base_h)
-                count: 8u8
-                ings: [mat, ess, mat, ess, mat, ess, mat, ess]
+                count: ring.len().to_u8()
+                ings: ring
                 result_hash: c.seed_hash
                 result_count: 1u32
                 transfer_components: false

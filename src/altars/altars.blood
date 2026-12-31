@@ -22,6 +22,7 @@ priv struct AltarCraft {
     output: MaStack
     nodes: [i64; 8]
     vessel_cost: [u32; 4]
+    consume_center: bool = false
 }
 
 /// True when the chunk containing `pos` is loaded. Upstream altars stop recipe
@@ -110,13 +111,17 @@ priv fn altar_craft(st: MaLiveState, n: MaNode) -> Option<AltarCraft> needs { ma
     }
     let .Some((ri, mapping)) = match_awakening(st.cat, st.rb, center, peds, vessels) else { return .None }
     let r = st.rb.awakening[ri]
+    // The placed block distinguishes the rituals, including after reload or /setblock.
+    let sid = marrow.WorldRead.get_block(n.pos.dim, n.pos.x, n.pos.y, n.pos.z)
+    let bloodium_altar = state_block_hash(sid) == st.cat.h_bloodium_altar
+    if bloodium_altar != (r.result_hash == st.cat.h_bloodium_crystal) { return .None }
     i = 0u64
     while i < 4u64 {
         vessel_cost[mapping[i].to_u64()] = r.ess_count[i]
         i += 1u64
     }
     let meta = if r.transfer_components { center.meta_id } else { 0u32 }
-    .Some(AltarCraft { output: stack_new(r.result_hash, r.result_count, meta), nodes, vessel_cost })
+    .Some(AltarCraft { output: stack_new(r.result_hash, r.result_count, meta), nodes, vessel_cost, consume_center: r.consume_center })
 }
 
 priv fn crafting_remainder(s: MaStack) -> Option<MaStack> needs { marrow.WorldRead } {
@@ -138,7 +143,11 @@ priv fn finish_altar(mut st: MaLiveState, mut n: MaNode, craft: AltarCraft) need
         }
         j += 1u64
     }
-    let .Some(center) = crafting_remainder(n.slots[0u64]) else { return }
+    let center = stack_empty()
+    if !craft.consume_center {
+        let .Some(rem) = crafting_remainder(n.slots[0u64]) else { return }
+        center = rem
+    }
     let next: [MaStack; 8] = [stack_empty(); 8]
     let i: u64 = 0u64
     while i < 8u64 {
@@ -178,7 +187,7 @@ priv fn finish_altar(mut st: MaLiveState, mut n: MaNode, craft: AltarCraft) need
     let _: bool = marrow.WorldWrite.spawn_particle(pos.dim, mc_hash("happy_villager"), marrow.Vec3d { x: pos.x.to_f64() + 0.5, y: pos.y.to_f64() + 1.1, z: pos.z.to_f64() + 0.5 }, marrow.Vec3d { x: 0.25, y: 0.2, z: 0.25 }, 0.05f32, 10u32, 0u64, 0u32)
 }
 
-/// Both altars share activation, preview, progress, effects and completion rules.
+/// All altars share activation, preview, progress, effects and completion rules.
 pub fn tick_altar(mut st: MaLiveState, ni: u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
     let n = st.world.nodes[ni]
     if !altar_loaded(n.pos) { return }

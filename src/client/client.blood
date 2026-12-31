@@ -1,18 +1,5 @@
 namespace mysticalagriculture
 
-priv fn enabled_soul_mask(cat: MaCatalog) -> u32 needs { marrow.Core } {
-    let mods = loaded_mods()
-    let mask: u32 = 0u32
-    let i: u64 = 0u64
-    while i < cat.souls.len() && i < 32u64 {
-        if cat.souls[i].req_mod.is_empty() || mods.contains(cat.souls[i].req_mod) {
-            mask = mask | (1u32 << i.to_u32())
-        }
-        i += 1u64
-    }
-    mask
-}
-
 priv fn refresh_creative_tab(mut st: MaLiveState) needs { marrow.Core, marrow.Ui } {
     let .Some(due) = st.settings.creative_tab_due else { return }
     if st.client_tick < due { return }

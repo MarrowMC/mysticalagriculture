@@ -23,7 +23,10 @@ priv struct PackFiles {
     crops: Vec<PackEntry>
     plants: Vec<PackEntry>
     outputs: Vec<PackEntry>
+    ores: Vec<PackEntry>
+    materials: Vec<PackEntry>
     colors: Vec<PackEntry>
+    selection: Option<PackEntry>
 }
 
 // ResourceManager lists sorted namespace:path and stack depth, not each layer.
@@ -38,6 +41,12 @@ priv fn index_resource(mut files: PackFiles, row: str) {
     if !path.starts_with(prefix) || !path.ends_with(".json") || path.len() <= prefix.len() + 5u64 { return }
     let relative = path[prefix.len()..path.len() - 5u64]
     let file = PackEntry { id: id.clone(), owner: id[0u64..colon].clone(), path: "", layer_index: depth - 1u32 }
+    // An explicit pack always wins, even if its selection is empty. Do not
+    // merge the shipped economy into existing packs or select external mods.
+    if file.owner == MA_NS && (relative == "integrations" || (relative == "base_progression" && files.selection.is_none())) {
+        files.selection = .Some(move file)
+        return
+    }
     if relative == "essence_vessel_colors" {
         files.colors.push(move file)
         return
@@ -49,6 +58,8 @@ priv fn index_resource(mut files: PackFiles, row: str) {
         "crops" => files.crops.push(move file),
         "plants" => files.plants.push(move file),
         "outputs" => files.outputs.push(move file),
+        "ores" => files.ores.push(move file),
+        "materials" => { if file.owner == MA_NS { files.materials.push(move file) } },
         _ => (),
     }
 }
@@ -61,9 +72,13 @@ priv fn list_rules(mut files: PackFiles, folder: str, suffix: str) -> bool needs
     if size == marrow.DATA_RES_ERR_CHANGED { return false }
     if size == marrow.DATA_RES_ERR_OVERSIZED && folder == MA_NS && suffix == ".json" {
         return list_rules(mut files, MA_NS, "essence_vessel_colors.json")
+            && list_rules(mut files, MA_NS, "base_progression.json")
+            && list_rules(mut files, MA_NS, "integrations.json")
             && list_rules(mut files, "mysticalagriculture/crops", suffix)
             && list_rules(mut files, "mysticalagriculture/plants", suffix)
             && list_rules(mut files, "mysticalagriculture/outputs", suffix)
+            && list_rules(mut files, "mysticalagriculture/ores", suffix)
+            && list_rules(mut files, "mysticalagriculture/materials", suffix)
     }
     if size <= 0i64 { return true }
     if size > marrow.DATA_RESOURCE_MAX_LISTING_BYTES.to_i64() { return false }
@@ -80,26 +95,31 @@ priv fn index_listing(mut files: PackFiles, bytes: [u8]) -> bool {
     true
 }
 
-priv fn discover_rules(suffix: str) -> Option<PackFiles> needs { marrow.Data } {
+priv fn discover_rules() -> Option<PackFiles> needs { marrow.Data } {
     let files = PackFiles {
         crops: Vec.new<PackEntry>(), plants: Vec.new<PackEntry>(),
-        outputs: Vec.new<PackEntry>(), colors: Vec.new<PackEntry>(),
+        outputs: Vec.new<PackEntry>(), ores: Vec.new<PackEntry>(),
+        colors: Vec.new<PackEntry>(), materials: Vec.new<PackEntry>(), selection: .None,
     }
-    if !list_rules(mut files, MA_NS, suffix) { return .None }
+    if !list_rules(mut files, MA_NS, ".json") { return .None }
     .Some(move files)
 }
 
 // Reuse one transfer buffer across a batch. Only the returned prefix belongs
 // to this entry; shorter overrides must never see a previous file's suffix.
 priv fn read_rule(file: PackEntry, mut buf: Vec<u8>) -> Option<u64> needs { marrow.Data } {
+    read_rule_layer(file.id, file.layer_index, mut buf)
+}
+
+priv fn read_rule_layer(id: str, layer: u32, mut buf: Vec<u8>) -> Option<u64> needs { marrow.Data } {
     if buf.is_empty() { buf = Vec.filled<u8>(1024u64, 0u8) }
-    let size = marrow.Data.read_data_resource(marrow.DATA_DOMAIN_SERVER, file.id, file.layer_index, mut buf.view_of_mut())
+    let size = marrow.Data.read_data_resource(marrow.DATA_DOMAIN_SERVER, id, layer, mut buf.view_of_mut())
     if size == marrow.DATA_RES_ERR_CHANGED { return .None }
     if size <= 0i64 || size > marrow.DATA_RESOURCE_MAX_BYTES.to_i64() { return .Some(0u64) }
     let n = size.to_u64()
     if n > buf.len() {
         buf = Vec.filled<u8>(n, 0u8)
-        if marrow.Data.read_data_resource(marrow.DATA_DOMAIN_SERVER, file.id, file.layer_index, mut buf.view_of_mut()) != size { return .None }
+        if marrow.Data.read_data_resource(marrow.DATA_DOMAIN_SERVER, id, layer, mut buf.view_of_mut()) != size { return .None }
     }
     .Some(n)
 }

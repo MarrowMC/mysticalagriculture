@@ -1,0 +1,132 @@
+namespace packtools
+
+priv const BASE_PROFILE: str = "../data/mysticalagriculture/mysticalagriculture/base_progression.json"
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct Integrations {
+    @std.Json(omit_empty) crops: Vec<str>,
+    @std.Json(omit_empty) conversions: Vec<str>,
+    @std.Json(omit_empty) modules: Vec<str>,
+    @std.Json(omit_empty) tiers: Map<str, u64>,
+    @std.Json(omit_empty) crystal_uses: Map<str, u64>,
+    fertilizable_tier_six: bool = false,
+    fertilizable_tier_seven: bool = false,
+    withering_soul_chance_bps: u64 = 3500,
+    dragon_scales: u64 = 8,
+}
+
+@derive(Copy, std.Json)
+priv struct InferiumCost { per_essence: u64, per_normal_seed: u64 }
+
+// Preview metadata is deliberately separate from the raw selection emitted
+// by generate. A companion that omits integrations must never replace a pack.
+@derive(std.Json)
+priv struct Profile {
+    source: str,
+    enabled_modules: Vec<str>,
+    disabled_modules: Vec<str>,
+    selected_crops: Vec<str>,
+    tier_overrides: Map<str, u64>,
+}
+
+@derive(std.Json)
+priv struct Starter { mod: str, @std.Json(raw) integrations: str }
+
+priv fn starter_spec(name: str) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
+    check_namespace(name)?
+    let raw = std.sys.Fs.read_text(BASE_PROFILE)?
+    let _ = check_integrations(raw, "base")?
+    std.json.format_pretty(std.json.encode(Starter { mod: name.clone(), integrations: raw }))?
+}
+
+priv fn preview_profile(selection: str) -> Profile needs { std.sys.Fs } fails { Invalid, std.json.Bad } {
+    if !selection.is_empty() { return check_integrations(selection, "replacement")? }
+    let raw = try { std.sys.Fs.read_text(BASE_PROFILE)? } catch {
+        std.sys.IoError { .. } => return Profile {
+            source: "unavailable", enabled_modules: Vec.new<str>(), disabled_modules: Vec.new<str>(),
+            selected_crops: Vec.new<str>(), tier_overrides: Map.new<str, u64>(),
+        },
+        std.Malformed { .. } => fail Invalid { message: "invalid base progression file" },
+    }
+    check_integrations(raw, "base")?
+}
+
+priv fn progression_costs(profile: Profile) -> Map<str, InferiumCost> {
+    if profile.source == "unavailable" { return Map.new<str, InferiumCost>() }
+    let tiers: Vec<str> = ["inferium", "prudentium", "tertium", "imperium", "supremium"]
+    if profile.enabled_modules.contains("agradditions") { tiers.push("insanium") }
+    if profile.enabled_modules.contains("bloodium") { tiers.push("bloodium") }
+    let costs = Map.new<str, InferiumCost>()
+    let total: u64 = 1
+    for name in tiers {
+        costs.insert(name.clone(), InferiumCost { per_essence: total, per_normal_seed: total * 4 })
+        total *= 4
+    }
+    costs
+}
+
+// Map decoding keeps the last value. Check decoded member names before
+// accepting a plan so equivalent JSON escapes cannot hide an override.
+priv fn unique_settings(raw: str, group: str) fails { Invalid, std.json.Bad } {
+    let fields = std.json.Cursor.new(raw).field(group)?
+    let names = Set.new<str>()
+    loop {
+        let .Some(field) = fields.next_field()? else { break }
+        let name = field.key_str()?
+        if !names.insert(name.clone()) { fail Invalid { message: "duplicate $group entry: $name" } }
+    }
+}
+
+priv fn check_bundled_crop(name: str) needs { std.sys.Fs } fails { Invalid } {
+    identifier(name)?
+    let path = "../assets/$MA/blockstates/${name}_crop.json"
+    let stat = std.sys.Fs.stat(path) ?? fail Invalid { message: "unknown bundled crop: $name" }
+    if stat.kind != .File { fail Invalid { message: "invalid crop blockstate: $name" } }
+}
+
+priv fn check_integrations(raw: str, source: str) -> Profile needs { std.sys.Fs } fails { Invalid, std.json.Bad } {
+    let rules = std.json.decode<Integrations>(raw)?
+    let known: Vec<str> = ["agradditions", "bloodium", "automation", "tiered_crystals"]
+    let modules = Set.new<str>()
+    for name in rules.modules {
+        if !known.contains(name) { fail Invalid { message: "unknown module: $name" } }
+        if !modules.insert(name.clone()) { fail Invalid { message: "duplicate module: $name" } }
+    }
+    if modules.contains("bloodium") && !modules.contains("agradditions") {
+        fail Invalid { message: "bloodium requires the agradditions module" }
+    }
+    if !rules.crystal_uses.is_empty() { unique_settings(raw, "crystal_uses")? }
+    for (tier, uses) in rules.crystal_uses.entries() {
+        if tier != "inferium" && tier != "prudentium" && tier != "tertium" && tier != "imperium" && tier != "supremium" {
+            fail Invalid { message: "unknown crystal tier: $tier" }
+        }
+        if uses > 2147483647 { fail Invalid { message: "crystal use limit too high: $tier" } }
+    }
+    if rules.withering_soul_chance_bps > 10000 { fail Invalid { message: "withering_soul_chance_bps must be from 0 to 10000" } }
+    if rules.dragon_scales > 64 { fail Invalid { message: "dragon_scales must be from 0 to 64" } }
+    if !rules.tiers.is_empty() { unique_settings(raw, "tiers")? }
+    for (name, tier) in rules.tiers.entries() {
+        check_bundled_crop(name)?
+        if name == "inferium" { fail Invalid { message: "cannot override inferium tier" } }
+        check_tier(name, tier)?
+        if tier == 6 && !modules.contains("agradditions") { fail Invalid { message: "tier six requires the agradditions module" } }
+        if tier == 7 && !modules.contains("bloodium") { fail Invalid { message: "tier seven requires the bloodium module" } }
+    }
+    let seen = Set.new<str>()
+    for name in rules.crops {
+        if !rules.tiers.contains(name) { check_bundled_crop(name)? }
+        if !seen.insert(name.clone()) { fail Invalid { message: "duplicate integration crop: $name" } }
+    }
+    for id in rules.conversions {
+        item(id)?
+        if !seen.insert(id.clone()) { fail Invalid { message: "duplicate integration conversion: $id" } }
+    }
+    let disabled = Vec.new<str>()
+    for name in known {
+        if !modules.contains(name) { disabled.push(name.clone()) }
+    }
+    Profile {
+        source: source.clone(), enabled_modules: rules.modules, disabled_modules: disabled,
+        selected_crops: rules.crops, tier_overrides: rules.tiers,
+    }
+}

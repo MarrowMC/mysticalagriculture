@@ -1,5 +1,6 @@
 {
-  "type": "minecraft:crafting_shaped",
+  "type": "marrow:custom_crafting",
+  "id": "mysticalagriculture:infusion_crystal",
   "pattern": [
     "%#%",
     "#X#",

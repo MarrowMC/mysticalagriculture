@@ -93,9 +93,7 @@ pub struct SoulTypeSpec {
     pub color_rgb: u32
     /// Whether this mob is passive for Soulium Dagger attunement.
     pub passive: bool
-    /// Optional required mod ID (empty for vanilla mobs).
-    pub req_mod: str
-    /// Snapshot of the current world’s mod requirements.
+    /// Pack-bound souls follow the availability of their corresponding crops.
     pub enabled: bool
 }
 
@@ -123,7 +121,7 @@ priv fn mk_aug(id: str, display: str, kind: u8, tier: u8, amp: u8, type_mask: u3
     }
 }
 
-priv fn mk_soul(id: str, display: str, req: u32, color_rgb: u32, passive: bool, req_mod: str) -> SoulTypeSpec {
+priv fn mk_soul(id: str, display: str, req: u32, color_rgb: u32, passive: bool, enabled: bool) -> SoulTypeSpec {
     SoulTypeSpec {
         id: id.clone()
         display: display.clone()
@@ -131,8 +129,7 @@ priv fn mk_soul(id: str, display: str, req: u32, color_rgb: u32, passive: bool, 
         req_milli: req * 1000u32
         color_rgb
         passive
-        req_mod: req_mod.clone()
-        enabled: req_mod.is_empty()
+        enabled
     }
 }
 
@@ -197,69 +194,113 @@ pub fn build_augment_specs() -> Vec<AugmentSpec> {
     v
 }
 
-/// Builds the complete 23-entry mob soul type table.
+// Soul indices are stored in jars and inventories. Append new IDs; never renumber.
+/// Persisted soul index for pig.
+pub const SOUL_PIG: u8 = 0u8
+/// Persisted soul index for chicken.
+pub const SOUL_CHICKEN: u8 = 1u8
+/// Persisted soul index for cow.
+pub const SOUL_COW: u8 = 2u8
+/// Persisted soul index for sheep.
+pub const SOUL_SHEEP: u8 = 3u8
+/// Persisted soul index for squid.
+pub const SOUL_SQUID: u8 = 4u8
+/// Persisted soul index for fish.
+pub const SOUL_FISH: u8 = 5u8
+/// Persisted soul index for slime.
+pub const SOUL_SLIME: u8 = 6u8
+/// Persisted soul index for turtle.
+pub const SOUL_TURTLE: u8 = 7u8
+/// Persisted soul index for armadillo.
+pub const SOUL_ARMADILLO: u8 = 8u8
+/// Persisted soul index for zombie.
+pub const SOUL_ZOMBIE: u8 = 9u8
+/// Persisted soul index for skeleton.
+pub const SOUL_SKELETON: u8 = 10u8
+/// Persisted soul index for creeper.
+pub const SOUL_CREEPER: u8 = 11u8
+/// Persisted soul index for spider.
+pub const SOUL_SPIDER: u8 = 12u8
+/// Persisted soul index for phantom.
+pub const SOUL_PHANTOM: u8 = 13u8
+/// Persisted soul index for rabbit.
+pub const SOUL_RABBIT: u8 = 14u8
+/// Persisted soul index for breeze.
+pub const SOUL_BREEZE: u8 = 15u8
+/// Persisted soul index for blaze.
+pub const SOUL_BLAZE: u8 = 16u8
+/// Persisted soul index for ghast.
+pub const SOUL_GHAST: u8 = 17u8
+/// Persisted soul index for enderman.
+pub const SOUL_ENDERMAN: u8 = 18u8
+/// Persisted soul index for wither skeleton.
+pub const SOUL_WITHER_SKELETON: u8 = 19u8
+/// Persisted soul index for blizz.
+pub const SOUL_BLIZZ: u8 = 20u8
+/// Persisted soul index for blitz.
+pub const SOUL_BLITZ: u8 = 21u8
+/// Persisted soul index for basalz.
+pub const SOUL_BASALZ: u8 = 22u8
+
+/// Ordered by the persisted soul IDs above.
 pub fn build_soul_type_specs() -> Vec<SoulTypeSpec> {
     let v: Vec<SoulTypeSpec> = Vec.with_capacity<SoulTypeSpec>(23u64)
-    v.push(mk_soul("pig", "Pig", 8u32, 0xF0A5A2u32, true, ""))
-    v.push(mk_soul("chicken", "Chicken", 8u32, 0xA1A1A1u32, true, ""))
-    v.push(mk_soul("cow", "Cow", 8u32, 0x443626u32, true, ""))
-    v.push(mk_soul("sheep", "Sheep", 8u32, 0xE7E7E7u32, true, ""))
-    v.push(mk_soul("squid", "Squid", 6u32, 0x223B4Du32, true, ""))
-    v.push(mk_soul("fish", "Fish", 6u32, 0xC1A76Au32, true, ""))
-    v.push(mk_soul("slime", "Slime", 12u32, 0x51A03Eu32, false, ""))
-    v.push(mk_soul("turtle", "Turtle", 6u32, 0x00AFAFu32, true, ""))
-    v.push(mk_soul("armadillo", "Armadillo", 6u32, 0xB67B76u32, true, ""))
-    v.push(mk_soul("zombie", "Zombie", 10u32, 0x799C65u32, false, ""))
-    v.push(mk_soul("skeleton", "Skeleton", 10u32, 0xC1C1C1u32, false, ""))
-    v.push(mk_soul("creeper", "Creeper", 10u32, 0x0DA70Bu32, false, ""))
-    v.push(mk_soul("spider", "Spider", 10u32, 0x342D27u32, false, ""))
-    v.push(mk_soul("phantom", "Phantom", 6u32, 0x374377u32, false, ""))
-    v.push(mk_soul("rabbit", "Rabbit", 6u32, 0x995F40u32, true, ""))
-    v.push(mk_soul("breeze", "Breeze", 4u32, 0x7982C7u32, false, ""))
-    v.push(mk_soul("blaze", "Blaze", 10u32, 0xF6B201u32, false, ""))
-    v.push(mk_soul("ghast", "Ghast", 4u32, 0xF9F9F9u32, false, ""))
-    v.push(mk_soul("enderman", "Enderman", 8u32, 0x161616u32, false, ""))
-    v.push(mk_soul("wither_skeleton", "Wither Skeleton", 8u32, 0x141414u32, false, ""))
-    v.push(mk_soul("blizz", "Blizz", 6u32, 0x7BD4FFu32, false, "thermal"))
-    v.push(mk_soul("blitz", "Blitz", 6u32, 0xECFEFCu32, false, "thermal"))
-    v.push(mk_soul("basalz", "Basalz", 6u32, 0x363840u32, false, "thermal"))
+    v.push(mk_soul("pig", "Pig", 8u32, 0xF0A5A2u32, true, true))
+    v.push(mk_soul("chicken", "Chicken", 8u32, 0xA1A1A1u32, true, true))
+    v.push(mk_soul("cow", "Cow", 8u32, 0x443626u32, true, true))
+    v.push(mk_soul("sheep", "Sheep", 8u32, 0xE7E7E7u32, true, true))
+    v.push(mk_soul("squid", "Squid", 6u32, 0x223B4Du32, true, true))
+    v.push(mk_soul("fish", "Fish", 6u32, 0xC1A76Au32, true, true))
+    v.push(mk_soul("slime", "Slime", 12u32, 0x51A03Eu32, false, true))
+    v.push(mk_soul("turtle", "Turtle", 6u32, 0x00AFAFu32, true, true))
+    v.push(mk_soul("armadillo", "Armadillo", 6u32, 0xB67B76u32, true, true))
+    v.push(mk_soul("zombie", "Zombie", 10u32, 0x799C65u32, false, true))
+    v.push(mk_soul("skeleton", "Skeleton", 10u32, 0xC1C1C1u32, false, true))
+    v.push(mk_soul("creeper", "Creeper", 10u32, 0x0DA70Bu32, false, true))
+    v.push(mk_soul("spider", "Spider", 10u32, 0x342D27u32, false, true))
+    v.push(mk_soul("phantom", "Phantom", 6u32, 0x374377u32, false, true))
+    v.push(mk_soul("rabbit", "Rabbit", 6u32, 0x995F40u32, true, true))
+    v.push(mk_soul("breeze", "Breeze", 4u32, 0x7982C7u32, false, true))
+    v.push(mk_soul("blaze", "Blaze", 10u32, 0xF6B201u32, false, true))
+    v.push(mk_soul("ghast", "Ghast", 4u32, 0xF9F9F9u32, false, true))
+    v.push(mk_soul("enderman", "Enderman", 8u32, 0x161616u32, false, true))
+    v.push(mk_soul("wither_skeleton", "Wither Skeleton", 8u32, 0x141414u32, false, true))
+    v.push(mk_soul("blizz", "Blizz", 6u32, 0x7BD4FFu32, false, false))
+    v.push(mk_soul("blitz", "Blitz", 6u32, 0xECFEFCu32, false, false))
+    v.push(mk_soul("basalz", "Basalz", 6u32, 0x363840u32, false, false))
     v
 }
 
 /// Builds the entity-type-hash to mob-soul-type index mapping.
 pub fn build_soul_entity_map() -> Vec<SoulEntityMap> {
     let v: Vec<SoulEntityMap> = Vec.with_capacity<SoulEntityMap>(32u64)
-    v.push(SoulEntityMap { entity_hash: mc_hash("pig"), soul_idx: 0u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("chicken"), soul_idx: 1u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("cow"), soul_idx: 2u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("sheep"), soul_idx: 3u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("squid"), soul_idx: 4u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("cod"), soul_idx: 5u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("salmon"), soul_idx: 5u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("tropical_fish"), soul_idx: 5u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("pufferfish"), soul_idx: 5u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("slime"), soul_idx: 6u8 })
-    v.push(SoulEntityMap { entity_hash: content.id_hash("tconstruct", "earth_slime"), soul_idx: 6u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("turtle"), soul_idx: 7u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("armadillo"), soul_idx: 8u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("zombie"), soul_idx: 9u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("zombie_villager"), soul_idx: 9u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("husk"), soul_idx: 9u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("drowned"), soul_idx: 9u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("skeleton"), soul_idx: 10u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("stray"), soul_idx: 10u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("creeper"), soul_idx: 11u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("spider"), soul_idx: 12u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("cave_spider"), soul_idx: 12u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("phantom"), soul_idx: 13u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("rabbit"), soul_idx: 14u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("breeze"), soul_idx: 15u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("blaze"), soul_idx: 16u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("ghast"), soul_idx: 17u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("enderman"), soul_idx: 18u8 })
-    v.push(SoulEntityMap { entity_hash: mc_hash("wither_skeleton"), soul_idx: 19u8 })
-    v.push(SoulEntityMap { entity_hash: content.id_hash("thermal", "blizz"), soul_idx: 20u8 })
-    v.push(SoulEntityMap { entity_hash: content.id_hash("thermal", "blitz"), soul_idx: 21u8 })
-    v.push(SoulEntityMap { entity_hash: content.id_hash("thermal", "basalz"), soul_idx: 22u8 })
+    v.push(SoulEntityMap { entity_hash: mc_hash("pig"), soul_idx: SOUL_PIG })
+    v.push(SoulEntityMap { entity_hash: mc_hash("chicken"), soul_idx: SOUL_CHICKEN })
+    v.push(SoulEntityMap { entity_hash: mc_hash("cow"), soul_idx: SOUL_COW })
+    v.push(SoulEntityMap { entity_hash: mc_hash("sheep"), soul_idx: SOUL_SHEEP })
+    v.push(SoulEntityMap { entity_hash: mc_hash("squid"), soul_idx: SOUL_SQUID })
+    v.push(SoulEntityMap { entity_hash: mc_hash("cod"), soul_idx: SOUL_FISH })
+    v.push(SoulEntityMap { entity_hash: mc_hash("salmon"), soul_idx: SOUL_FISH })
+    v.push(SoulEntityMap { entity_hash: mc_hash("tropical_fish"), soul_idx: SOUL_FISH })
+    v.push(SoulEntityMap { entity_hash: mc_hash("pufferfish"), soul_idx: SOUL_FISH })
+    v.push(SoulEntityMap { entity_hash: mc_hash("slime"), soul_idx: SOUL_SLIME })
+    v.push(SoulEntityMap { entity_hash: mc_hash("turtle"), soul_idx: SOUL_TURTLE })
+    v.push(SoulEntityMap { entity_hash: mc_hash("armadillo"), soul_idx: SOUL_ARMADILLO })
+    v.push(SoulEntityMap { entity_hash: mc_hash("zombie"), soul_idx: SOUL_ZOMBIE })
+    v.push(SoulEntityMap { entity_hash: mc_hash("zombie_villager"), soul_idx: SOUL_ZOMBIE })
+    v.push(SoulEntityMap { entity_hash: mc_hash("husk"), soul_idx: SOUL_ZOMBIE })
+    v.push(SoulEntityMap { entity_hash: mc_hash("drowned"), soul_idx: SOUL_ZOMBIE })
+    v.push(SoulEntityMap { entity_hash: mc_hash("skeleton"), soul_idx: SOUL_SKELETON })
+    v.push(SoulEntityMap { entity_hash: mc_hash("stray"), soul_idx: SOUL_SKELETON })
+    v.push(SoulEntityMap { entity_hash: mc_hash("creeper"), soul_idx: SOUL_CREEPER })
+    v.push(SoulEntityMap { entity_hash: mc_hash("spider"), soul_idx: SOUL_SPIDER })
+    v.push(SoulEntityMap { entity_hash: mc_hash("cave_spider"), soul_idx: SOUL_SPIDER })
+    v.push(SoulEntityMap { entity_hash: mc_hash("phantom"), soul_idx: SOUL_PHANTOM })
+    v.push(SoulEntityMap { entity_hash: mc_hash("rabbit"), soul_idx: SOUL_RABBIT })
+    v.push(SoulEntityMap { entity_hash: mc_hash("breeze"), soul_idx: SOUL_BREEZE })
+    v.push(SoulEntityMap { entity_hash: mc_hash("blaze"), soul_idx: SOUL_BLAZE })
+    v.push(SoulEntityMap { entity_hash: mc_hash("ghast"), soul_idx: SOUL_GHAST })
+    v.push(SoulEntityMap { entity_hash: mc_hash("enderman"), soul_idx: SOUL_ENDERMAN })
+    v.push(SoulEntityMap { entity_hash: mc_hash("wither_skeleton"), soul_idx: SOUL_WITHER_SKELETON })
     v
 }

@@ -1,0 +1,27 @@
+namespace mysticalagriculture
+
+test "material patterns preserve columns, empty cells, centers and diagnostics" {
+    let .Some(rule) = parse_material(r#"{"tag":"c:logs/menril","recipes":[{"shape":"pattern","pattern":["E","E","E"],"count":8,"output":"c:berries/menril"},{"shape":"row","count":16},{"shape":"pattern","pattern":["EME"],"center":"mysticalagriculture:nature_essence","count":8},{"shape":"pattern","pattern":[" E ","EEE","  E"],"count":1}]}"#) else { assert false; return }
+    assert rule.outputs[0u64].width == 1u8 && rule.outputs[0u64].pattern == "EEE"
+    assert rule.outputs[0u64].tag_name == "c:berries/menril"
+    assert rule.outputs[1u64].width == 3u8 && rule.outputs[1u64].pattern == "EEE"
+    assert rule.outputs[1u64].tag_name == "c:logs/menril"
+    assert rule.outputs[2u64].pattern == "EME" && rule.outputs[2u64].center == ing_item(ma_hash("nature_essence"))
+    assert rule.outputs[3u64].width == 3u8 && rule.outputs[3u64].pattern == " E EEE  E"
+    let .Some(nitro) = parse_material(r#"{"tag":"c:x","crux":{"top":"c:x","side":"c:y","bottom":"c:x"},"recipes":[{"center":"minecraft:nether_star","count":12}]}"#) else { assert false; return }
+    assert nitro.outputs[0u64].width == 3u8 && nitro.outputs[0u64].pattern == "EEEEMEEEE"
+}
+
+test "material patterns reject ragged, untrimmed and mismatched center definitions" {
+    for fields in [r#""pattern":["EE"]"#, r#""shape":"pattern""#, r#""shape":"pattern","pattern":null"#,
+                   r#""shape":"pattern","pattern":[]"#, r#""shape":"pattern","pattern":[""]"#,
+                   r#""shape":"pattern","pattern":["EEEE"]"#, r#""shape":"pattern","pattern":["E","E","E","E"]"#,
+                   r#""shape":"pattern","pattern":["E","EE"]"#, r#""shape":"pattern","pattern":["E?"]"#,
+                   r#""shape":"pattern","pattern":[" E"," E"]"#, r#""shape":"pattern","pattern":["E "]"#,
+                   r#""shape":"pattern","pattern":[" ","E"]"#, r#""shape":"pattern","pattern":["E"," "]"#,
+                   r#""shape":"pattern","pattern":["EM"]"#, r#""shape":"pattern","pattern":["M"],"center":"a:b""#,
+                   r#""shape":"pattern","pattern":["EMM"],"center":"a:b""#, r#""shape":"pattern","pattern":["E"],"center":"a:b""#] {
+        let raw = "{\"tag\":\"c:x\",\"recipes\":[{\"count\":1},{\"count\":1,${fields}}]}"
+        assert parse_material(raw).is_none()
+    }
+}

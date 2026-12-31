@@ -1,0 +1,97 @@
+namespace mysticalagriculture
+
+// Mystical Agradditions f376538 and Cucumber BasePaxelItem (MIT, BlakeBr0;
+// see LICENSE-UPSTREAM). The last food/fuel tier is not the last tool tier.
+priv fn agradditions_material(tier: u8) -> str {
+    if tier == 6u8 { "insanium" } else { tier_prefix(tier) }
+}
+
+priv fn register_essence_fuel(mut b: content.ContentPackBuilder, material: str, ticks: u32, color: u32) {
+    let coal: str = "${material}_coal"
+    let block: str = "${material}_coal_block"
+    add_plain_item(mut b, coal)
+    let flags: u32 = content.BLK_OPAQUE | content.BLK_TICKLESS | content.BLK_REQUIRES_TOOL
+    add_blk_with_item(mut b, block, ma_blk(5.0f32, 6.0f32, content.TOOL_TIER_WOOD, content.TOOL_PICKAXE, content.RENDER_SOLID, flags, 0u16, color), .Stone)
+    let fuel = content.item_extras_empty()
+    fuel.fuel_burn_ticks = ticks
+    let _: bool = b.set_item_extras(MA_NS, coal, fuel)
+    let packed = content.item_extras_empty()
+    packed.fuel_burn_ticks = ticks * 9u32
+    let _: bool = b.set_item_extras(MA_NS, block, packed)
+}
+
+priv fn register_essence_apple(mut b: content.ContentPackBuilder, material: str, tier: u8, hunger: u16, saturation: f32) {
+    let path: str = "${material}_apple"
+    let apple = ma_item(64u16, 0u32, content.ITEM_FOOD, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, content.ITEM_GLINT)
+    apple.nutrition = hunger
+    apple.saturation = saturation
+    b.add_item_in_tab(MA_NS, path, apple, MA_NS, MA_TAB_PATH)
+    let effects: [str; 6] = [
+        "minecraft:absorption", "minecraft:speed", "minecraft:resistance",
+        "minecraft:regeneration", "minecraft:strength", "minecraft:haste",
+    ]
+    let ex = content.item_extras_empty()
+    ex.flags = content.MITX_FLAG_ALWAYS_EDIBLE
+    // Native consume effects refresh rather than add to the remaining duration.
+    let i: u64 = 0u64
+    while i < tier.to_u64() {
+        ex.consume_effects.push(content.ItemExtraEffect {
+            effect_id: effects[i].clone(), duration_ticks: 3600i32,
+            amplifier: 1u16, chance_bps: 10000u16, flags: 0u8,
+        })
+        i += 1u64
+    }
+    let _: bool = b.set_item_extras(MA_NS, path, ex)
+}
+
+priv fn register_agradditions_gear(mut b: content.ContentPackBuilder) {
+    let foods: [(u16, f32, u32); 6] = [
+        (6u16, 0.3f32, 0x748E00FFu32), (8u16, 0.4f32, 0x008C23FFu32),
+        (10u16, 0.5f32, 0xB74900FFu32), (12u16, 0.6f32, 0x007FDBFFu32),
+        (16u16, 0.7f32, 0xC40000FFu32), (20u16, 0.8f32, 0x40005EFFu32),
+    ]
+    // Material durability, mining speed, base damage and enchantability.
+    let tools: [(u32, f32, f32, u16); 6] = [
+        (2000u32, 9.0f32, 4.0f32, 12u16), (2800u32, 11.0f32, 6.0f32, 14u16),
+        (4000u32, 14.0f32, 9.0f32, 16u16), (6000u32, 19.0f32, 13.0f32, 18u16),
+        (0u32, 25.0f32, 20.0f32, 20u16), (0u32, 30.0f32, 25.0f32, 22u16),
+    ]
+    let ticks: u32 = 2400u32
+    let i: u64 = 0u64
+    while i < 6u64 {
+        let tier: u8 = i.to_u8() + 1u8
+        let material = agradditions_material(tier)
+        let (hunger, saturation, color) = foods[i]
+        register_essence_fuel(mut b, material, ticks, color)
+        register_essence_apple(mut b, material, tier, hunger, saturation)
+        let (dur, speed, damage, ench) = tools[i]
+        let p = tier_prefix(tier)
+        let paxel = ma_item(1u16, dur * 3u32 / 2u32, content.ITEM_TOOL, 5.0f32 + damage, -3.2f32, speed, 4u8, ench, 0u32)
+        add_item_with_repair(mut b, "${p}_paxel", paxel, "#mysticalagriculture:${p}_tool_materials", "mysticalagriculture:mineable/paxel")
+        // MIT2 supports one block transformer. Cucumber tries axe actions first.
+        let ext = content.item_ext2_empty()
+        ext.block_transformer_id = "minecraft:axe"
+        b.set_item_ext2(MA_NS, "${p}_paxel", ext)
+        ticks *= 2u32
+        i += 1u64
+    }
+}
+
+priv fn set_agradditions_gear_enabled(enabled: bool) needs { marrow.WorldWrite } {
+    let tier: u8 = 1u8
+    while tier <= 6u8 {
+        let material = agradditions_material(tier)
+        let p = tier_prefix(tier)
+        let paxel = ma_hash("${p}_paxel")
+        let items: [u64; 4] = [ma_hash("${material}_coal"), ma_hash("${material}_coal_block"), ma_hash("${material}_apple"), paxel]
+        let i: u64 = 0u64
+        while i < 4u64 {
+            let _ = marrow.WorldWrite.item_set_runtime_props(items[i], marrow.ITEM_RT_ENABLED, -1i32, enabled)
+            i += 1u64
+        }
+        if tier >= 5u8 {
+            let _ = marrow.WorldWrite.item_set_default_components_snbt(paxel, "{\"minecraft:unbreakable\":{}}")
+        }
+        tier += 1u8
+    }
+}

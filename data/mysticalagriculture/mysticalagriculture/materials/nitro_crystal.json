@@ -1,0 +1,14 @@
+{
+  "tag": "c:gems/nitro_crystal",
+  "recipes": [
+    {
+      "center": "minecraft:nether_star",
+      "count": 12
+    }
+  ],
+  "crux": {
+    "top": "c:gems/nitro_crystal",
+    "side": "c:capacitors/nitro",
+    "bottom": "c:gems/nitro_crystal"
+  }
+}

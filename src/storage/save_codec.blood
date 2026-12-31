@@ -204,7 +204,7 @@ pub fn world_encode_v2(w: MaWorld, metas: [MaMetaEntry]) -> Option<Vec<u8>> {
     let i: u64 = 0u64
     while i < nc {
         let n: MaNode = w.nodes[i]
-        if n.kind < BE_INFUSION_PEDESTAL || n.kind > BE_ORE_INFUSER { return .None }
+        if n.kind < BE_INFUSION_PEDESTAL || n.kind > BE_INFUSER { return .None }
         if !stack_is_empty(n.upgrade) && n.upgrade.meta_id == META_ID_INVALID { return .None }
         let sc: u64 = be_slot_count(n.kind)
         let s: u64 = 0u64
@@ -242,7 +242,7 @@ priv fn decode_saved_node(src: [u8], start: u64) -> Option<(MaNode, u64)> {
     let facing: u8 = src[offset + 17u64]
     let active: u8 = src[offset + 18u64]
     let stored_slots: u8 = src[offset + 19u64]
-    if kind < BE_INFUSION_PEDESTAL || kind > BE_ORE_INFUSER { return .None }
+    if kind < BE_INFUSION_PEDESTAL || kind > BE_INFUSER { return .None }
     if active > 1u8 { return .None }
     let slot_count: u64 = be_slot_count(kind)
     if stored_slots.to_u64() != slot_count { return .None }

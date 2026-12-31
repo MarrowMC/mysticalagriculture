@@ -10,6 +10,10 @@
     "mysticalagriculture:imperium_gemstone_block",
     "mysticalagriculture:supremium_gemstone_block",
     "mysticalagriculture:awakened_supremium_gemstone_block",
-    "mysticalagriculture:soulium_gemstone_block"
+    "mysticalagriculture:soulium_gemstone_block",
+    "mysticalagriculture:insanium_gemstone_block",
+    "mysticalagriculture:bloodium_gemstone_block",
+    "mysticalagriculture:nether_prosperity_ore",
+    "mysticalagriculture:end_prosperity_ore"
   ]
 }

@@ -68,7 +68,7 @@ pub fn on_net_c2s() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, ma
 // notifications still travel over this channel, so filter only snapshots.
 priv fn apply_server_packet(mut st: MaLiveState, length: u64) needs { marrow.Ui } {
     let tag = st.transport.server_bytes[0u64]
-    if st.has_local_server && (tag == S2C_DISPLAY || tag == S2C_MENU || tag == S2C_VESSEL_COLORS) { return }
+    if st.has_local_server && (tag == S2C_DISPLAY || tag == S2C_MENU || tag == S2C_VESSEL_COLORS || tag == S2C_CROP_VISIBILITY) { return }
     let packet = st.transport.server_bytes.view_of()[0u64..length]
     if tag == S2C_DISPLAY {
         let _ = apply_display_packet(mut st.viewer.display, packet, false)
@@ -76,6 +76,8 @@ priv fn apply_server_packet(mut st: MaLiveState, length: u64) needs { marrow.Ui 
         if decode_menu(packet) is .Some(viewer) { show_menu(mut st.viewer.menu, viewer) }
     } else if tag == S2C_VESSEL_COLORS {
         if decode_vessel_colors(packet) is .Some(colors) { st.cat.vessel_colors = colors }
+    } else if tag == S2C_CROP_VISIBILITY {
+        if apply_crop_visibility(mut st.cat, packet) { invalidate_creative_tab(mut st.settings) }
     } else if tag == S2C_CONFIG && length == 25u64 {
         if config_decode(packet[1u64..25u64]) is .Some(cfg) {
             receive_config(mut st.settings, cfg)

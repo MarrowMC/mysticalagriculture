@@ -1,0 +1,14 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "EEE",
+    "EEE",
+    "EEE"
+  ],
+  "key": {
+    "E": "mysticalagriculture:prudentium_coal"
+  },
+  "result": {
+    "id": "mysticalagriculture:prudentium_coal_block"
+  }
+}

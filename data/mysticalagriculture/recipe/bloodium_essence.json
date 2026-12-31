@@ -1,0 +1,17 @@
+{
+  "type": "marrow:custom_crafting",
+  "id": "mysticalagriculture:bloodium_essence",
+  "category": "misc",
+  "pattern": [
+    " # ",
+    "#X#",
+    " # "
+  ],
+  "key": {
+    "#": "mysticalagriculture:insanium_essence",
+    "X": "mysticalagriculture:bloodium_crystal"
+  },
+  "result": {
+    "id": "mysticalagriculture:bloodium_essence"
+  }
+}

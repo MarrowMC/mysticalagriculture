@@ -1,0 +1,17 @@
+{
+  "type": "marrow:custom_crafting",
+  "id": "mysticalagriculture:bloodium_block_combine",
+  "category": "misc",
+  "pattern": [
+    " # ",
+    "#X#",
+    " # "
+  ],
+  "key": {
+    "#": "mysticalagriculture:insanium_block",
+    "X": "mysticalagriculture:bloodium_crystal"
+  },
+  "result": {
+    "id": "mysticalagriculture:bloodium_block"
+  }
+}

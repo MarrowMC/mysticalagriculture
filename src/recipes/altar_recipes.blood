@@ -142,6 +142,7 @@ pub fn match_awakening(
     while i < rb.awakening.len() {
         let recipe: view AwakeningRecipe = rb.awakening[i]
         if center_matches(mut tag, cat, recipe.input, center) && match_pedestals(mut tag, cat, recipe.ings, peds, all_pedestals) {
+            if recipe.required_tier > active_crop_tier(cat) { return .None }
             if match_vessels(recipe, vessels) is .Some(mapping) { return .Some((i, mapping)) }
         }
         i += 1u64

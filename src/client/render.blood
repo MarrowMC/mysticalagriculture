@@ -308,14 +308,37 @@ priv fn push_ghost_if_air(mut ghosts: Vec<marrow.WorldBlockInstance>, dim: i32, 
     }
 }
 
-/// Appends pre-filled `soul_jar` variant stacks for all bits set in `enabled_mask` to `mysticalagriculture:creative_tab`.
+// Append only the optional MCNT rows. Base crops and companion-provided items
+// already have permanent entries. Zero flags publish to both tab and search.
+priv fn append_creative_crops(cat: MaCatalog, mut stacks: Vec<marrow.CreativeTabStack>) {
+    for i in 0u64..cat.crop_index.builtin_count {
+        let crop: view CropSpec = cat.crops[i]
+        if !crop.enabled || (crop.rule.source is .Base) { continue }
+        stacks.push(marrow.CreativeTabStack { item_hash: crop.essence_hash, meta_id: 0u32, flags: 0u32 })
+        stacks.push(marrow.CreativeTabStack { item_hash: crop.seed_hash, meta_id: 0u32, flags: 0u32 })
+        if crop.rule.agradditions {
+            stacks.push(marrow.CreativeTabStack { item_hash: crop.crux_hash, meta_id: 0u32, flags: 0u32 })
+        }
+    }
+}
+
+/// A single override owns both selected crops and pre-filled soul jars.
 pub fn populate_creative_tab_soul_jars(cat: MaCatalog, enabled_mask: u32) -> bool needs { marrow.Ui } {
-    let stacks: Vec<marrow.CreativeTabStack> = Vec.with_capacity<marrow.CreativeTabStack>(cat.souls.len())
+    let stacks = Vec.with_capacity<marrow.CreativeTabStack>(cat.souls.len() + cat.crop_index.builtin_count * 2u64)
+    append_creative_crops(cat, mut stacks)
+    if cat.bloodium_enabled {
+        stacks.push(marrow.CreativeTabStack { item_hash: cat.h_bloodium_altar, meta_id: 0u32, flags: 0u32 })
+    }
     let i: u64 = 0u64
     while i < cat.souls.len() && i < 32u64 {
         if (enabled_mask & (1u32 << i.to_u32())) != 0u32 {
             let mid: u32 = write_soul_jar_client(cat, i.to_u8())
-            if mid == META_ID_INVALID { return false }
+            if mid == META_ID_INVALID {
+                // Component interning may not be ready yet. Publish bare crop
+                // items immediately, then retry the jars on the existing clock.
+                let _ = marrow.Ui.creative_tab_set_stacks(ma_hash(MA_TAB_PATH), 0u64, 0u32, 0u32, stacks.view_of())
+                return false
+            }
             stacks.push(marrow.CreativeTabStack {
                 item_hash: cat.h_soul_jar,
                 meta_id: mid,

@@ -17,6 +17,12 @@ test "garden generates both crops, assets and registration without overwriting" 
         assert manifest.contains("\"mysticalagriculture\"")
         let code = std.sys.Fs.read_text("$out/crops.blood")?
         let data = "$out/data/garden"
+        assert !std.sys.Fs.exists("$out/data/$MA/$MA/integrations.json")?
+        let ore = std.sys.Fs.read_text("$data/$MA/ores/honey.json")?
+        let row = std.json.Cursor.new(ore).field("recipes")?.index(0)?
+        assert row.field("base")?.as_str()? == "minecraft:clay" && row.field("cost")?.as_u64()? == 4
+        assert row.field("result")?.as_str()? == "minecraft:honey_block"
+        assert !std.sys.Fs.exists("$data/$MA/ores/quartz_glass.json")?
         let crops: Vec<(str, u64, str, str, u64)> = [
             ("honey", 2, "minecraft:honeycomb", "minecraft:honeycomb", 4),
             ("quartz_glass", 3, "#minecraft:sand", "minecraft:glass", 8),
@@ -25,7 +31,7 @@ test "garden generates both crops, assets and registration without overwriting" 
             assert code.contains("register_resource_crop(mut b, \"garden\", \"$name\")")
             let rule = std.sys.Fs.read_text("$data/$MA/crops/$name.json")?
             let crop = std.json.decode<Crop>(rule)?
-            assert crop.ingredient == ingredient && crop.tier == tier
+            assert crop.ingredient == ingredient && crop.tier == tier && crop.reprocess == ""
             let recipe_text = std.sys.Fs.read_text("$data/recipe/$name.json")?
             let recipe = std.json.Cursor.new(recipe_text)
             assert recipe.field("key")?.field("E")?.as_str()? == "garden:${name}_essence"
@@ -55,7 +61,9 @@ test "stdin preview and generation share defaults, preferences and first-wins wa
         let out = tmp.join("garden")?
         let text = r#"{"mod":"garden","crops":{
             "wax":{"tier":2,"ingredient":"minecraft:honeycomb"},
-            "honey":{"tier":2,"ingredient":"minecraft:honeycomb","yield":4}},
+            "honey":{"tier":2,"ingredient":"minecraft:honeycomb","yield":4,"reprocess":64}},
+            "integrations":{"crops":["tin","osmium"],"conversions":["create:crimsite"]},
+            "ore_infusions":{"garden:honey":[{"base":"minecraft:stone","cost":4,"result":"garden:honey_ore"}]},
             "prefer":{"c:ingots/tin":"alloys:tin_ingot"}}"#
         std.sys.Stdio.Capture.feed_text(text)
         assert cli(["-", "--preview"]) == 0
@@ -66,6 +74,19 @@ test "stdin preview and generation share defaults, preferences and first-wins wa
         std.sys.Stdio.Capture.feed_text(text)
         assert cli(["-", out.clone()]) == 0
         assert std.sys.Stdio.Capture.stderr_text()?.contains(preview.warnings[0])
+        let server = std.sys.Fs.read_text("$out/data/$MA/$MA/integrations.json")?
+        let integrations = std.json.decode<Integrations>(server)?
+        assert server == "${std.json.format_pretty(preview.integrations)?}\n"
+        assert integrations.crops[0] == "tin" && integrations.crops[1] == "osmium"
+        assert integrations.conversions[0] == "create:crimsite"
+        let ore = std.sys.Fs.read_text("$out/data/garden/$MA/ores/honey.json")?
+        let recipes = preview.ore_infusions.get("garden:honey")?
+        assert recipes[0].cost == 4 && recipes[0].result == "garden:honey_ore"
+        assert std.json.Cursor.new(ore).field("recipes")?.index(0)?.field("result")?.as_str()? == recipes[0].result
+        assert !std.sys.Fs.exists("$out/data/garden/$MA/ores/wax.json")?
+        let honey = std.sys.Fs.read_text("$out/data/garden/$MA/crops/honey.json")?
+        assert std.json.decode<Crop>(honey)?.reprocess == "64"
+        assert (preview.seeds.get("garden:honey_seeds")?.reprocess ?? 0) == 64
         for name in ["honey", "wax"] {
             let seed = preview.seeds.get("garden:${name}_seeds")?
             assert seed.model == "diamond"
@@ -88,7 +109,7 @@ test "data only writes existing plant and crop rules without companion assets" {
         defer std.r#test.TempDir.close(move tmp)?
         let out = tmp.join("orchard")?
         let text = r##"{"mod":"orchard","plants":{"shrub":{"seed":"orchard:kernel","property":"stage","max_age":3}},
-                    "crops":{"ruby":{"tier":4,"ingredient":"#c:gems/ruby"}}}"##
+                    "crops":{"ruby":{"tier":4,"ingredient":"#c:gems/ruby","reprocess":1}}}"##
         std.sys.Stdio.Capture.feed_text(text)
         assert cli(["--data-only", "-", out.clone()]) == 0
         let rules = "$out/data/orchard/$MA"
@@ -98,9 +119,168 @@ test "data only writes existing plant and crop rules without companion assets" {
         let plant = std.json.decode<Plant>(std.sys.Fs.read_text("$rules/plants/shrub.json")?)?
         assert plant.seed == "orchard:kernel" && plant.property == "stage" && plant.max_age == 3
         let rule = std.json.decode<Crop>(std.sys.Fs.read_text("$rules/crops/ruby.json")?)?
-        assert rule.tier == 4 && rule.ingredient == "#c:gems/ruby"
+        assert rule.tier == 4 && rule.ingredient == "#c:gems/ruby" && rule.reprocess == "1"
+        assert !std.sys.Fs.exists("$out/data/$MA")?
         assert cli(["../examples/kitchen.json", "--data-only", "--preview"]) == 0
         assert !std.json.decode<Plan>(std.sys.Stdio.Capture.stdout_text()?)?.rebuild
+    }
+}
+
+test "endgame example opts into both crops without changing tiers" {
+    provide { TestHost } {
+        assert cli(["--data-only", "../examples/endgame.json", "--preview"]) == 0
+        let preview = std.json.decode<Plan>(std.sys.Stdio.Capture.stdout_text()?)?
+        let rules = std.json.decode<Integrations>(preview.integrations)?
+        assert preview.mod == "endgame" && !preview.rebuild && preview.seeds.len() == 0
+        assert rules.modules.len() == 2 && rules.modules[0] == "agradditions" && rules.modules[1] == "automation"
+        assert rules.crops.len() == 2 && rules.crops[0] == "nether_star" && rules.crops[1] == "dragon_egg"
+        assert rules.tiers.len() == 0 && !rules.fertilizable_tier_six
+    }
+}
+
+test "bloodium example promotes both endgame crops without enabling fertilizer" {
+    provide { TestHost } {
+        assert cli(["--data-only", "../examples/bloodium.json", "--preview"]) == 0
+        let preview = std.json.decode<Plan>(std.sys.Stdio.Capture.stdout_text()?)?
+        let rules = std.json.decode<Integrations>(preview.integrations)?
+        assert preview.mod == "bloodium_demo" && !preview.rebuild && preview.seeds.len() == 0
+        assert rules.modules.len() == 3 && rules.modules[0] == "agradditions" && rules.modules[1] == "bloodium" && rules.modules[2] == "automation"
+        assert rules.crops.len() == 2 && rules.crops[0] == "nether_star" && rules.crops[1] == "dragon_egg"
+        assert rules.tiers.len() == 2 && rules.tiers.get("nether_star")? == 7 && rules.tiers.get("dragon_egg")? == 7
+        assert !rules.fertilizable_tier_six && !rules.fertilizable_tier_seven
+    }
+}
+
+test "tier seven providers can ship separately from the server selection" {
+    provide { TestHost } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let text = r#"{"mod":"garden","crops":{"star":{"tier":7,"ingredient":"minecraft:nether_star"}}}"#
+        for (dir, data_only) in [("data", true), ("companion", false)] {
+            let out = tmp.join(dir)?
+            generate(plan(text, data_only)?, out)?
+            let crop = std.json.decode<Crop>(std.sys.Fs.read_text("$out/data/garden/$MA/crops/star.json")?)?
+            assert crop.tier == 7 && !std.sys.Fs.exists("$out/data/$MA/$MA/integrations.json")?
+        }
+        let selection = r#"{"mod":"garden","integrations":{"modules":["bloodium","agradditions"],"fertilizable_tier_seven":true}}"#
+        let rules = std.json.decode<Integrations>(plan(selection, true)?.integrations)?
+        assert rules.fertilizable_tier_seven && !rules.fertilizable_tier_six
+    }
+}
+
+test "tier overrides do not opt in and both generators preserve tier six crux rules" {
+    provide { TestHost } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let text = r#"{"mod":"garden","integrations":{"modules":["agradditions"],"tiers":{"tin":1,"diamond":6,"dragon_egg":5},
+            "fertilizable_tier_six":true,"withering_soul_chance_bps":10000,"dragon_scales":64},
+            "crops":{"star":{"tier":6,"ingredient":"minecraft:nether_star","crux":"minecraft:obsidian"}}}"#
+        for (dir, data_only) in [("data", true), ("companion", false)] {
+            let out = tmp.join(dir)?
+            let preview = plan(text, data_only)?
+            let seed = preview.seeds.get("garden:star_seeds")?
+            assert seed.tier == 6 && seed.crux == "minecraft:obsidian"
+            generate(preview, out)?
+            let rule = std.sys.Fs.read_text("$out/data/garden/$MA/crops/star.json")?
+            let crop = std.json.decode<Crop>(rule)?
+            assert crop.tier == seed.tier && std.json.decode<str>(crop.crux)? == seed.crux
+            let server = std.sys.Fs.read_text("$out/data/$MA/$MA/integrations.json")?
+            assert server == "${std.json.format_pretty(preview.integrations)?}\n"
+            let rules = std.json.decode<Integrations>(server)?
+            assert rules.tiers.get("tin")? == 1 && rules.tiers.get("diamond")? == 6 && rules.tiers.get("dragon_egg")? == 5
+            assert rules.modules.len() == 1 && rules.crops.len() == 0
+            assert rules.fertilizable_tier_six && rules.withering_soul_chance_bps == 10000 && rules.dragon_scales == 64
+        }
+    }
+}
+
+test "invalid module and tier options never write" {
+    provide { TestHost } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let out = tmp.join("bad")?
+        for fields in [
+            r#""crystal_uses":{"inferium":10,"inf\u0065rium":20}"#,
+            r#""crops":["unknown_crop"]"#,
+            r#""crystal_uses":{"insanium":2}"#, r#""crystal_uses":{"inferium":2147483648}"#,
+            r#""modules":["unknown"]"#, r#""modules":["automation","automation"]"#, r#""modules":[true]"#,
+            r#""modules":["bloodium"]"#, r#""modules":["agradditions"],"tiers":{"tin":7}"#,
+            r#""modules":["agradditions","bloodium"],"tiers":{"tin":8}"#, r#""fertilizable_tier_seven":1"#,
+            r#""tiers":{"diamond":6}"#, r#""tiers":{"inferium":1}"#, r#""tiers":{"mod:tin":3}"#, r#""tiers":{"unknown_crop":1}"#,
+            r#""tiers":{"tin":1,"t\u0069n":2}"#, r#""tiers":{"tin":0}"#, r#""tiers":{"tin":7}"#,
+            r#""tiers":{"tin":1.5}"#, r#""tiers":{"tin":"2"}"#, r#""fertilizable_tier_six":1"#,
+            r#""withering_soul_chance_bps":10001"#, r#""withering_soul_chance_bps":-1"#,
+            r#""dragon_scales":65"#, r#""dragon_scales":0.5"#,
+        ] {
+            std.sys.Stdio.Capture.feed_text("{\"mod\":\"garden\",\"integrations\":{$fields}}")
+            assert cli(["--data-only", "-", out.clone()]) != 0
+            assert !std.sys.Fs.exists(out)?
+        }
+    }
+}
+
+test "data only accepts standalone integrations and explicit disable" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        for (out, rules) in [("on", r#"{"crops":[],"conversions":["create:crimsite"]}"#), ("off", "{}")] {
+            let spec = "{\"mod\":\"garden\",\"integrations\":$rules}"
+            let preview = plan(spec, true)?
+            assert preview.integrations == rules
+            std.sys.Stdio.Capture.feed_text(spec)
+            assert cli(["--data-only", "-", out.clone()]) == 0
+            assert std.sys.Fs.list("$out/data")?.len() == 1
+            let server = "$out/data/$MA/$MA"
+            assert std.sys.Fs.list(server)?.len() == 1
+            assert std.sys.Fs.read_text("$server/integrations.json")? == "${std.json.format_pretty(rules)?}\n"
+        }
+    }
+}
+
+test "standalone ore infusions preserve target namespaces, order and explicit disables" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let spec = r##"{"mod":"kitchen","ore_infusions":{"mysticalagriculture:tin":[
+            {"base":"minecraft:stone","cost":1,"result":"#c:ores/tin"},
+            {"base":"minecraft:deepslate","cost":64,"result":"alloys:deep_tin_ore"}],"garden:honey":[]}}"##
+        std.sys.Stdio.Capture.feed_text(spec)
+        assert cli(["--data-only", "-", "--preview"]) == 0
+        let preview = std.json.decode<Plan>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert !preview.rebuild && preview.ore_infusions.get("garden:honey")?.len() == 0
+        std.sys.Stdio.Capture.feed_text(spec)
+        assert cli(["--data-only", "-", "out"]) == 0
+        assert std.sys.Fs.list("out/data")?.len() == 2
+        assert std.sys.Fs.list("out/data/$MA/$MA")?.len() == 1
+        let tin = std.sys.Fs.read_text("out/data/$MA/$MA/ores/tin.json")?
+        let recipes = std.json.Cursor.new(tin).field("recipes")?
+        assert recipes.index(0)?.field("base")?.as_str()? == "minecraft:stone"
+        assert recipes.index(0)?.field("cost")?.as_u64()? == 1
+        assert recipes.index(0)?.field("result")?.as_str()? == "#c:ores/tin"
+        assert recipes.index(1)?.field("cost")?.as_u64()? == 64
+        let disabled = std.sys.Fs.read_text("out/data/garden/$MA/ores/honey.json")?
+        assert disabled.trim() == std.json.format_pretty(r#"{"recipes":[]}"#)?
+    }
+}
+
+test "invalid ore infusions fail before creating output" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        for fields in [
+            r#""tin":[]"#, r#""minecraft:tin":[]"#, r#""bad-name:tin":[]"#, r#""a:../tin":[]"#, r#""a:b:c":[]"#,
+            r#""a:x":[],"a:\u0078":[]"#, r#""a:x":null"#, r#""a:x":{}"#,
+            r#""a:x":[{"base":"a:s","cost":1,"result":"a:x"},{"base":"a:s","cost":2,"result":"a:y"}]"#,
+            r##""a:x":[{"base":"#c:s","cost":1,"result":"a:x"}]"##,
+            r##""a:x":[{"base":"a:s","cost":1,"result":"#c:../x"}]"##,
+            r#""a:x":[{"base":"a:s","cost":1,"result":"minecraft:air"}]"#,
+            r#""a:x":[{"cost":1,"result":"a:x"}]"#, r#""a:x":[{"base":"a:s","result":"a:x"}]"#,
+            r#""a:x":[{"base":"a:s","cost":1}]"#,
+            r#""a:x":[{"base":"a:s","cost":1,"cost":2,"result":"a:x"}]"#,
+            r#""a:x":[{"base":"a:s","cost":1,"result":"a:x","extra":1}]"#,
+            r#""a:x":[{"base":"a:s","cost":0,"result":"a:x"}]"#,
+            r#""a:x":[{"base":"a:s","cost":65,"result":"a:x"}]"#,
+            r#""a:x":[{"base":"a:s","cost":1.5,"result":"a:x"}]"#,
+            r#""a:x":[{"base":"a:s","cost":"1","result":"a:x"}]"#,
+        ] {
+            std.sys.Stdio.Capture.feed_text("{\"mod\":\"test\",\"ore_infusions\":{$fields}}")
+            assert cli(["--data-only", "-", "out"]) != 0
+            assert !std.sys.Fs.exists("out")?
+        }
     }
 }
 
@@ -118,6 +298,15 @@ test "duplicate or unsafe rules never write" {
             r#"{"mod":"test","crops":{"a":{"tier":1,"ingredient":"a:s"},"a":{"tier":2,"ingredient":"a:t"}}}"#,
             r#"{"mod":"test","crops":{"a":{"tier":1,"ingredient":"a:s","yield":1}}}"#,
             r#"{"mod":"test","crops":{"a":{"tier":1,"ingredient":"a:s"}},"plants":{"a_crop":{"seed":"a:s","property":"stage","max_age":3}}}"#,
+            r#"{"mod":"test","crops":{"a":{"tier":1,"ingredient":"a:s","reprocess":0}}}"#,
+            r#"{"mod":"test","crops":{"a":{"tier":1,"ingredient":"a:s","reprocess":null}}}"#,
+            r#"{"mod":"test","integrations":null}"#,
+            r#"{"mod":"test","integrations":{"crop":["tin"]}}"#,
+            r#"{"mod":"test","integrations":{"crops":["tin"],"crops":[]}}"#,
+            r#"{"mod":"test","integrations":{"crops":["tin","t\u0069n"]}}"#,
+            r#"{"mod":"test","integrations":{"crops":["example:tin"]}}"#,
+            r#"{"mod":"test","integrations":{"conversions":["create:crimsite","create:crimsite"]}}"#,
+            r#"{"mod":"test","integrations":{"conversions":["crimsite"]}}"#,
             r#"{"mod":"minecraft","prefer":{"c:x":"mod:x"}}"#,
         ] {
             std.sys.Stdio.Capture.feed_text(text)
@@ -135,8 +324,15 @@ test "invalid companions leave no output" {
         for crop in [
             r#""honey":{"tier":true,"ingredient":"a:b"}"#,
             r#""honey":{"tier":0,"ingredient":"a:b"}"#,
-            r#""honey":{"tier":6,"ingredient":"a:b"}"#,
+            r#""honey":{"tier":8,"ingredient":"a:b"}"#,
+            r##""honey":{"tier":6,"ingredient":"a:b","crux":"#c:stone"}"##,
+            r#""honey":{"tier":6,"ingredient":"a:b","crux":"minecraft:air"}"#,
+            r#""honey":{"tier":6,"ingredient":"a:b","crux":"bad"}"#,
+            r#""honey":{"tier":6,"ingredient":"a:b","crux":""}"#,
+            r#""honey":{"tier":6,"ingredient":"a:b","crux":null}"#,
             r#""honey":{"tier":2,"ingredient":"a:b","yield":65}"#,
+            r#""honey":{"tier":2,"ingredient":"a:b","reprocess":65}"#,
+            r#""honey":{"tier":2,"ingredient":"a:b","reprocess":1.5}"#,
             r##""honey":{"tier":2,"ingredient":"#c:gems/ruby"}"##,
             r#""honey":{"tier":2,"ingredient":"../bad"}"#,
             r#""honey":{"tier":2,"ingredient":"a:b","result":"minecraft:air"}"#,
@@ -148,5 +344,89 @@ test "invalid companions leave no output" {
             assert cli(["-", out.clone()]) != 0
             assert !std.sys.Fs.exists(out)?
         }
+    }
+}
+
+test "preview distinguishes the shipped selection, a replacement and an explicit opt-out" {
+    provide { TestHost } {
+        let garden = plan(std.sys.Fs.read_text("../examples/garden.json")?, false)?
+        let shipped = std.json.decode<Integrations>(std.sys.Fs.read_text(BASE_PROFILE)?)?
+        assert garden.profile.source == "base" && garden.integrations.is_empty()
+        assert garden.profile.enabled_modules.len() == shipped.modules.len()
+        for name in shipped.modules { assert garden.profile.enabled_modules.contains(name) }
+        assert garden.profile.selected_crops.len() == shipped.crops.len()
+        for (crop, tier) in shipped.tiers.entries() { assert garden.profile.tier_overrides.get(crop)? == tier }
+        let partial = plan(r#"{"mod":"garden","integrations":{"modules":["agradditions"],"crops":["tin"]}}"#, true)?
+        assert partial.profile.source == "replacement"
+        assert partial.profile.enabled_modules.len() == 1 && partial.profile.disabled_modules.len() == 3
+        assert partial.profile.disabled_modules.contains("bloodium")
+        assert partial.profile.selected_crops.len() == 1 && partial.profile.selected_crops[0] == "tin"
+        assert partial.profile.tier_overrides.is_empty() && !partial.inferium_costs.contains("bloodium")
+        let off = plan(r#"{"mod":"garden","integrations":{}}"#, true)?
+        assert off.profile.source == "replacement" && off.profile.disabled_modules.len() == 4
+        assert off.profile.enabled_modules.is_empty() && off.integrations == "{}"
+    }
+}
+
+test "a missing base is not reported as an explicit opt-out" {
+    provide { std.sys.MemFs } {
+        let pack = plan(r#"{"mod":"garden","prefer":{"c:ingots/tin":"alloys:tin_ingot"}}"#, true)?
+        assert pack.profile.source == "unavailable" && pack.profile.disabled_modules.is_empty()
+        assert pack.inferium_costs.is_empty() && pack.integrations.is_empty()
+    }
+}
+
+test "init prints the real standalone profile and the generated override round trips" {
+    provide { TestHost } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let out = tmp.join("rules")?
+        let shipped = std.sys.Fs.read_text("../data/$MA/$MA/base_progression.json")?
+        assert cli(["--init", "my_pack"]) == 0
+        let starter = std.sys.Stdio.Capture.stdout_text()?
+        let spec = std.json.decode<Spec>(starter)?
+        assert spec.mod == "my_pack"
+        assert std.json.format_pretty(spec.integrations)? == std.json.format_pretty(shipped)?
+        let pack = plan(starter, true)?
+        generate(pack, out)?
+        let file = std.sys.Fs.read_text("$out/data/$MA/$MA/integrations.json")?
+        assert file == "${std.json.format_pretty(shipped)?}\n"
+    }
+}
+
+test "init refuses missing defaults, unsafe names and extra arguments without writing" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert cli(["--init", "garden"]) != 0
+        assert cli(["--init"]) != 0
+        assert cli(["--init", "garden", "output"]) != 0
+        assert !std.sys.Fs.exists("output")?
+        assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+    }
+    provide { TestHost } {
+        assert cli(["--init", "../oops"]) != 0
+        assert cli(["--init", MA]) != 0
+        assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+    }
+}
+
+test "base crystal durability is independent of four-to-one essence upgrades" {
+    provide { TestHost } {
+        let raw = std.sys.Fs.read_text("../data/$MA/$MA/base_progression.json")?
+        let rules = std.json.decode<Integrations>(raw)?
+        assert rules.modules.contains("tiered_crystals")
+        let limits: [(str, u64); 5] = [("inferium", 1024), ("prudentium", 512), ("tertium", 128), ("imperium", 32), ("supremium", 8)]
+        for (tier, limit) in limits {
+            assert rules.crystal_uses.get(tier)? == limit
+        }
+        let costs = progression_costs(preview_profile(raw)?)
+        let previous: u64 = 1
+        for tier in ["prudentium", "tertium", "imperium", "supremium", "insanium", "bloodium"] {
+            let price = costs.get(tier)?
+            assert price.per_essence == previous * 4
+            assert price.per_normal_seed == price.per_essence * 4
+            previous = price.per_essence
+        }
+        let garden = plan(std.sys.Fs.read_text("../examples/garden.json")?, false)?
+        assert garden.integrations.is_empty() && garden.inferium_costs.get("bloodium")?.per_essence == 4096
     }
 }

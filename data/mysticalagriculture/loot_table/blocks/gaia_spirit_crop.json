@@ -1,0 +1,34 @@
+{
+  "type": "minecraft:block",
+  "modifier": {
+    "type": "minecraft:explosion_decay"
+  },
+  "pools": [
+    {
+      "rolls": 1,
+      "entries": [
+        {
+          "type": "minecraft:item",
+          "name": "mysticalagriculture:gaia_spirit_seeds"
+        }
+      ]
+    },
+    {
+      "rolls": 1,
+      "condition": {
+        "type": "minecraft:match_block",
+        "blocks": "mysticalagriculture:gaia_spirit_crop",
+        "state": {
+          "age": "7"
+        }
+      },
+      "entries": [
+        {
+          "type": "minecraft:item",
+          "name": "mysticalagriculture:gaia_spirit_essence"
+        }
+      ]
+    }
+  ],
+  "random_sequence": "mysticalagriculture:blocks/gaia_spirit_crop"
+}

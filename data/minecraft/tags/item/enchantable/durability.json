@@ -25,6 +25,12 @@
     "mysticalagriculture:supremium_crossbow",
     "mysticalagriculture:tertium_bow",
     "mysticalagriculture:tertium_crossbow",
-    "mysticalagriculture:infusion_crystal"
+    "mysticalagriculture:infusion_crystal",
+    "mysticalagriculture:inferium_paxel",
+    "mysticalagriculture:prudentium_paxel",
+    "mysticalagriculture:tertium_paxel",
+    "mysticalagriculture:imperium_paxel",
+    "mysticalagriculture:supremium_paxel",
+    "mysticalagriculture:awakened_supremium_paxel"
   ]
 }

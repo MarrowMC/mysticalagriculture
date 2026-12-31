@@ -2,7 +2,7 @@
   "version": 1,
   "id": "ma_01_working_slice_720p",
   "title": "Mystical Agriculture Working Slice E2E (1280x720, guiScale 2)",
-  "description": "Verifies 210 blocks, 593 items, crops, farmland conversion, Mystical Fertilizer, Scythe AOE harvest, Infusion & Awakening Altars with 3D items/vessels/particles, Tinkering Table, Seed Reprocessor, Harvester, Enchanter, Config screen, Awakened Supremium 3D armor, and save/quit/relaunch persistence.",
+  "description": "Verifies crops, farmland conversion, Mystical Fertilizer, Scythe AOE harvest, Infusion & Awakening Altars with 3D items/vessels/particles, Tinkering Table, Seed Reprocessor, Harvester, Enchanter, Config screen, Awakened Supremium 3D armor, and save/quit/relaunch persistence.",
   "mods": [
     "mysticalagriculture"
   ],
@@ -740,7 +740,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/give @p mysticalagriculture:infusion_crystal 1"
+        "text": "/give @p mysticalagriculture:inferium_crystal 1"
       }
     },
     {
@@ -756,7 +756,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/give @p mysticalagriculture:mystical_fertilizer 8"
+        "text": "/item replace entity @p hotbar.3 with mysticalagriculture:mystical_fertilizer 8"
       }
     },
     {
@@ -764,7 +764,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/give @p mysticalagriculture:supremium_scythe 1"
+        "text": "/item replace entity @p hotbar.4 with mysticalagriculture:supremium_scythe 1"
       }
     },
     {
@@ -4129,7 +4129,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/give @p mysticalagriculture:infusion_crystal 1"
+        "text": "/give @p mysticalagriculture:inferium_crystal 1"
       }
     },
     {

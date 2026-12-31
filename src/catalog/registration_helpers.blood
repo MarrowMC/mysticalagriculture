@@ -1,0 +1,56 @@
+namespace mysticalagriculture
+
+priv fn ma_armor(
+    durability: u32,
+    slot: u8,
+    defense: f32,
+    toughness: f32,
+    enchantability: u16,
+) -> content.ItemDef {
+    let d: content.ItemDef = ma_item(1u16, durability, content.ITEM_ARMOR, 0.0f32, 0.0f32, 0.0f32, 0u8, enchantability, 0u32)
+    d.armor_slot = slot
+    d.armor_pts = defense
+    d.toughness = toughness
+    d
+}
+
+priv fn link_prop(mut b: content.ContentPackBuilder, blk: str, prop: str) {
+    let ps: [u64; 1] = [ma_hash(prop)]
+    let _: bool = b.set_block_state_props(MA_NS, blk, ps)
+}
+
+priv fn set_snd(mut b: content.ContentPackBuilder, blk: str, s: content.BlockSound) {
+    let _: bool = b.set_block_sound(MA_NS, blk, s)
+}
+
+priv fn set_shape_all(mut b: content.ContentPackBuilder, blk: str, boxes: [content.QuarterBox]) {
+    let sk: u16 = content.MSH2_STATE_DEFAULT
+    let _: bool = b.set_block_shape_msh2_channel(MA_NS, blk, sk, content.MSH2_CH_OUTLINE, boxes)
+    let _: bool = b.set_block_shape_msh2_channel(MA_NS, blk, sk, content.MSH2_CH_COLLISION, boxes)
+    let _: bool = b.set_block_shape_msh2_channel(MA_NS, blk, sk, content.MSH2_CH_RAYCAST, boxes)
+}
+
+priv fn qb(x0: i16, y0: i16, z0: i16, x1: i16, y1: i16, z1: i16) -> content.QuarterBox {
+    content.QuarterBox.from_pixels(x0, y0, z0, x1, y1, z1)
+}
+
+priv fn add_blk_with_item(mut b: content.ContentPackBuilder, path: str, def: content.BlockDef, snd: content.BlockSound) {
+    b.add_block(MA_NS, path, def)
+    set_snd(mut b, path, snd)
+    let it: content.ItemDef = ma_item(64u16, 0u32, content.ITEM_BLOCK_ITEM, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32)
+    b.add_item_in_tab(MA_NS, path, it, MA_NS, MA_TAB_PATH)
+}
+
+priv fn add_plain_item(mut b: content.ContentPackBuilder, path: str) {
+    b.add_item_in_tab(MA_NS, path, ma_item(64u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u32), MA_NS, MA_TAB_PATH)
+}
+
+priv fn add_item_with_repair(mut b: content.ContentPackBuilder, path: str, def: content.ItemDef, repair_tag: str, mine_tag: str) {
+    b.add_item_in_tab(MA_NS, path, def, MA_NS, MA_TAB_PATH)
+    if !repair_tag.is_empty() || !mine_tag.is_empty() {
+        let ex: content.ItemExtras = content.item_extras_empty()
+        if !repair_tag.is_empty() { ex.repair_id = repair_tag.clone() }
+        if !mine_tag.is_empty() { ex.mineable_tag = mine_tag.clone() }
+        let _: bool = b.set_item_extras(MA_NS, path, ex)
+    }
+}

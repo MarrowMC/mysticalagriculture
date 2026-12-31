@@ -1,8 +1,6 @@
 namespace packtools
 
-priv const MA: str = "mysticalagriculture"
-priv const USAGE: str = "usage: packtools [--data-only] SPEC|- (--preview | NEW_DIRECTORY)"
-priv struct Invalid { message: str }
+priv const USAGE: str = "usage: packtools --init PACK_NAME\n       packtools [--data-only] SPEC|- (--preview | NEW_DIRECTORY)"
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
 priv struct Spec {
@@ -10,17 +8,26 @@ priv struct Spec {
     @std.Json(omit_empty) crops: Map<str, Crop>,
     @std.Json(omit_empty) plants: Map<str, Plant>,
     @std.Json(omit_empty) prefer: Map<str, str>,
+    @std.Json(raw, omit_empty) providers: str = "",
+    @std.Json(raw) integrations: str = "",
+    @std.Json(omit_empty) ore_infusions: Map<str, Vec<OreInfusion>>,
+    @std.Json(omit_empty) materials: Map<str, Material>,
 }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct OreInfusion { base: str, cost: u64, result: str }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
 priv struct Plant { seed: str, property: str, max_age: u64 }
 
 // Raw optional fields distinguish omission from explicit null or an explicit default.
-// Data-only rules must omit all three, even if their values match the defaults.
+// Data-only rules must omit result, yield and model.
 @derive(std.Json) @std.Json(deny_unknown_fields)
 priv struct Crop {
     ingredient: str,
     tier: u64,
+    @std.Json(raw) crux: str = "",
+    @std.Json(raw) reprocess: str = "",
     @std.Json(raw) result: str = "",
     @std.Json(raw, rename: "yield") amount: str = "",
     @std.Json(raw) model: str = "",
@@ -33,6 +40,8 @@ priv struct Conversion { id: str, count: u64 }
 priv struct Seed {
     ingredient: str,
     tier: u64,
+    @std.Json(omit_empty) crux: str = "",
+    @std.Json(omit_empty) reprocess: Option<u64> = .None,
     @std.Json(omit_empty) conversion: Option<Conversion> = .None,
     @std.Json(omit_empty) model: str = "",
 }
@@ -44,47 +53,50 @@ priv struct Plan {
     seeds: Map<str, Seed>,
     plants: Map<str, Plant>,
     prefer: Map<str, str>,
+    @std.Json(raw, omit_empty) providers: str = "",
+    @std.Json(raw, omit_empty) integrations: str = "",
+    @std.Json(omit_empty) ore_infusions: Map<str, Vec<OreInfusion>>,
+    @std.Json(omit_empty) materials: Map<str, Material>,
+    @std.Json(omit_empty) material_preview: Map<str, Material>,
+    profile: Profile,
+    inferium_costs: Map<str, InferiumCost>,
     warnings: Vec<str>,
 }
 
-priv fn identifier(name: str) fails { Invalid } {
-    if name.is_empty() || name.len() > 48 || name.byte(0) < 'a' || name.byte(0) > 'z' {
-        fail Invalid { message: "invalid name: $name" }
-    }
-    for c in name.chars() {
-        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
-            fail Invalid { message: "invalid name: $name" }
-        }
-    }
-}
-
-priv fn item(id: str) fails { Invalid } {
-    let parts = id.split(":")
-    if parts.len() != 2 || parts[0].is_empty() || parts[0].len() > 128 || parts[1].len() > 128 || parts[0].contains("/") || id == "minecraft:air" {
-        fail Invalid { message: "expected namespace:item, got $id" }
-    }
-    for c in id.chars() {
-        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-' || c == '/' || c == ':') {
-            fail Invalid { message: "invalid resource: $id" }
-        }
-    }
-    for segment in parts[1].split("/") {
-        if segment == "" || segment == "." || segment == ".." { fail Invalid { message: "invalid resource: $id" } }
+priv fn check_ore_infusions(key: str, recipes: Vec<OreInfusion>) fails { Invalid } {
+    let parts = key.split(":")
+    if parts.len() != 2 || parts[0] == "minecraft" { fail Invalid { message: "invalid ore infusion crop: $key" } }
+    identifier(parts[0])?
+    identifier(parts[1])?
+    let bases = Set.new<str>()
+    for recipe in recipes {
+        item(recipe.base)?
+        if !bases.insert(recipe.base.clone()) { fail Invalid { message: "$key: duplicate ore base: ${recipe.base}" } }
+        if recipe.cost < 1 || recipe.cost > 64 { fail Invalid { message: "$key: cost must be an integer from 1 to 64" } }
+        item_or_tag(recipe.result)?
     }
 }
 
 priv fn seed_rule(name: str, crop: Crop, data_only: bool) -> Seed fails { Invalid, std.json.Bad } {
-    if crop.tier < 1 || crop.tier > 5 { fail Invalid { message: "$name: tier must be an integer from 1 to 5" } }
-    let tagged = crop.ingredient.starts_with("#")
-    if tagged { item(crop.ingredient[1..crop.ingredient.len()])? } else { item(crop.ingredient)? }
+    check_tier(name, crop.tier)?
+    item_or_tag(crop.ingredient)?
     let seed = Seed { ingredient: crop.ingredient.clone(), tier: crop.tier }
+    if crop.crux != "" {
+        seed.crux = std.json.decode<str>(crop.crux)?
+        item(seed.crux)?
+    }
+    if crop.reprocess != "" {
+        let count = std.json.decode<u64>(crop.reprocess)?
+        if count < 1 || count > 64 { fail Invalid { message: "$name: reprocess must be an integer from 1 to 64" } }
+        seed.reprocess = .Some(count)
+    }
     if data_only {
         if crop.result != "" || crop.amount != "" || crop.model != "" {
-            fail Invalid { message: "$name: only tier and ingredient allowed with --data-only" }
+            fail Invalid { message: "$name: only tier, ingredient, crux and reprocess allowed with --data-only" }
         }
         return seed
     }
-    if tagged && crop.result == "" { fail Invalid { message: "$name: a tagged ingredient needs a concrete result item" } }
+    if crop.ingredient.starts_with("#") && crop.result == "" { fail Invalid { message: "$name: a tagged ingredient needs a concrete result item" } }
     let id = if crop.result == "" { crop.ingredient.clone() } else { std.json.decode<str>(crop.result)? }
     item(id)?
     let count: u64 = if crop.amount == "" { 1 } else { std.json.decode<u64>(crop.amount)? }
@@ -96,20 +108,13 @@ priv fn seed_rule(name: str, crop: Crop, data_only: bool) -> Seed fails { Invali
     seed
 }
 
-priv fn check_model(name: str, model: str) needs { std.sys.Fs } fails { Invalid } {
-    for path in ["block/${model}_crop", "item/${model}_seeds", "item/${model}_essence"] {
-        let stat = std.sys.Fs.stat("../assets/$MA/models/$path.json") ?? fail Invalid { message: "$name: no built-in model $path" }
-        if stat.kind != .File { fail Invalid { message: "$name: invalid model $path" } }
-    }
-}
-
 priv fn plan(text: str, data_only: bool) -> Plan needs { std.sys.Fs } fails { Invalid, std.json.Bad } {
     let spec = std.json.decode<Spec>(text)?
     // Derived structs reject duplicate fields, but Map silently replaces equal keys.
     let root = std.json.Cursor.new(text)
     loop {
         let .Some(group) = root.next_field()? else { break }
-        if group.key_eq("mod") { continue }
+        if group.key_eq("mod") || group.key_eq("integrations") || group.key_eq("providers") { continue }
         let fields = group.value
         let seen = Set.new<str>()
         loop {
@@ -118,18 +123,19 @@ priv fn plan(text: str, data_only: bool) -> Plan needs { std.sys.Fs } fails { In
             if !seen.insert(key.clone()) { fail Invalid { message: "duplicate field: $key" } }
         }
     }
-    identifier(spec.mod)?
-    let reserved: Vec<str> = [MA, "minecraft", "marrow", "content", "std"]
-    if reserved.contains(spec.mod) {
-        fail Invalid { message: "reserved namespace: ${spec.mod}" }
-    }
-    if spec.crops.len() + spec.plants.len() + spec.prefer.len() == 0 {
-        fail Invalid { message: "supply at least one rule in crops, plants or prefer" }
+    check_namespace(spec.mod)?
+    let profile = preview_profile(spec.integrations)?
+    let inferium_costs = progression_costs(profile)
+    for (key, recipes) in spec.ore_infusions.entries() { check_ore_infusions(key, recipes)? }
+    for (name, material) in spec.materials.entries() { check_material(name, material)? }
+    if spec.crops.len() + spec.plants.len() + spec.prefer.len() + spec.ore_infusions.len() + spec.materials.len() == 0 && spec.integrations == "" && spec.providers == "" {
+        fail Invalid { message: "supply crops, plants, prefer, providers, integrations, ore_infusions or materials" }
     }
     if !data_only && (spec.plants.len() > 0 || spec.crops.len() == 0) {
-        fail Invalid { message: "use --data-only for registered plants or preferences without new crops" }
+        fail Invalid { message: "use --data-only for registered plants or packs without new crops" }
     }
     for (tag, output) in spec.prefer.entries() { item(tag)?; item(output)? }
+    if spec.providers != "" { check_providers(std.json.decode<Vec<str>>(spec.providers)?)? }
     for (name, plant) in spec.plants.entries() {
         identifier(name)?
         item(plant.seed)?
@@ -142,6 +148,7 @@ priv fn plan(text: str, data_only: bool) -> Plan needs { std.sys.Fs } fails { In
     let claims = Map.new<str, str>()
     let seeds = Map.new<str, Seed>()
     let warnings = Vec.new<str>()
+    let material_preview = preview_materials(profile.selected_crops.view_of(), spec.materials, mut warnings)?
     for name in names {
         identifier(name)?
         if spec.plants.contains("${name}_crop") { fail Invalid { message: "${name}_crop: choose either a plant adapter or a resource crop" } }
@@ -155,10 +162,20 @@ priv fn plan(text: str, data_only: bool) -> Plan needs { std.sys.Fs } fails { In
         } else { claims.insert(claim, key.clone()) }
         seeds.insert(key, rule)
     }
-    Plan { mod: spec.mod, rebuild: !data_only, seeds, plants: spec.plants, prefer: spec.prefer, warnings }
+    Plan {
+        mod: spec.mod, rebuild: !data_only, seeds, plants: spec.plants, prefer: spec.prefer, providers: spec.providers,
+        integrations: spec.integrations, ore_infusions: spec.ore_infusions, materials: spec.materials,
+        material_preview, profile, inferium_costs, warnings,
+    }
 }
 
 priv fn run(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
+    if args.len() > 0 && args[0] == "--init" {
+        if args.len() != 2 { fail Invalid { message: USAGE } }
+        let text = starter_spec(args[1])?
+        std.sys.Stdio.write_out("$text\n")?
+        return
+    }
     let preview = false
     let data_only = false
     let paths = Vec.new<str>()

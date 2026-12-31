@@ -85,8 +85,8 @@ priv fn push_static_infusions(mut recipes: Vec<InfusionRecipe>) {
     recipes.push(augment_recipe("water_breathing", "blank_augment", prudentium, four_of(ing_item(mc_hash("pufferfish")))))
     recipes.push(augment_recipe("weakness_resistance", "blank_augment", tertium, two_each(ing_item(mc_hash("quartz_block")), ing_item(mc_hash("iron_axe")))))
     recipes.push(augment_recipe("wither_resistance", "blank_augment", supremium, two_each(ing_item(mc_hash("wither_skeleton_skull")), ing_item(mc_hash("nether_star")))))
-    recipes.push(dagger_recipe("hostile_soulium_dagger", [9u8, 10u8, 11u8, 12u8]))
-    recipes.push(dagger_recipe("passive_soulium_dagger", [0u8, 1u8, 2u8, 3u8]))
+    recipes.push(dagger_recipe("hostile_soulium_dagger", [SOUL_ZOMBIE, SOUL_SKELETON, SOUL_CREEPER, SOUL_SPIDER]))
+    recipes.push(dagger_recipe("passive_soulium_dagger", [SOUL_PIG, SOUL_CHICKEN, SOUL_COW, SOUL_SHEEP]))
 }
 
 priv fn push_awakening_recipes(mut recipes: Vec<AwakeningRecipe>, gear: [(str, u64); 16]) {
@@ -102,13 +102,25 @@ priv fn push_awakening_recipes(mut recipes: Vec<AwakeningRecipe>, gear: [(str, u
         i += 1u64
     }
     recipes.push(awakening("watering_can", [ingot; 4], 40u32, true))
+    let paxel = awakening("paxel", [gem, ingot, gem, ingot], 40u32, true)
+    paxel.required_tier = CROP_TIER_INSANIUM
+    recipes.push(paxel)
+    let crystal = awakening_recipe(ma_hash("master_infusion_crystal"), ma_hash("bloodium_crystal"),
+        [ing_item(ma_hash("insanium_essence")); 4], ESSENCE_VESSEL_CAP, false)
+    crystal.required_tier = CROP_TIER_BLOODIUM
+    crystal.consume_center = true
+    recipes.push(crystal)
 }
 
 priv fn awakening(item: str, pedestals: [IngSpec; 4], cost: u32, transfer: bool) -> AwakeningRecipe {
+    awakening_recipe(compound_ma_hash("supremium", item), compound_ma_hash("awakened_supremium", item), pedestals, cost, transfer)
+}
+
+priv fn awakening_recipe(input: u64, result: u64, pedestals: [IngSpec; 4], cost: u32, transfer: bool) -> AwakeningRecipe {
     AwakeningRecipe {
-        input: ing_item(compound_ma_hash("supremium", item)), ings: pedestals,
+        input: ing_item(input), ings: pedestals,
         ess_hash: [ma_hash("air_essence"), ma_hash("earth_essence"), ma_hash("water_essence"), ma_hash("fire_essence")],
-        ess_count: [cost; 4], result_hash: compound_ma_hash("awakened_supremium", item), result_count: 1u32,
+        ess_count: [cost; 4], result_hash: result, result_count: 1u32,
         transfer_components: transfer,
     }
 }

@@ -40,24 +40,103 @@ priv fn add_extra_crops(mut cat: MaCatalog, mut extra: Vec<CropSpec>) {
     }
 }
 
-// ModCrops.withRequiredMods controls item availability, not material tags.
-// Seed recipes check the live item tag at match time so a pack reload takes effect.
-pub fn refresh_crop_availability(mut cat: MaCatalog, mods: Set<str>) needs { marrow.WorldWrite } {
-    let i: u64 = 0u64
-    while i < cat.souls.len() {
-        let enabled = cat.souls[i].req_mod.is_empty() || mods.contains(cat.souls[i].req_mod)
-        cat.souls[i].enabled = enabled
-        i += 1u64
+// Only explicitly selected optional crops may use a pack binding.
+priv struct CropSelection {
+    crops: Set<str>
+    conversions: Vec<str>
+    tiers: Map<str, u8>
+    materials: Map<u64, MaterialBinding>
+    agradditions: bool = false
+    bloodium: bool = false
+    automation: bool = false
+    tiered_crystals: bool = false
+    crystal_limits: [u32; 5] = DEFAULT_CRYSTAL_LIMITS
+    fertilizable_tier_six: bool = false
+    fertilizable_tier_seven: bool = false
+    withering_soul_chance_bps: u32 = DEFAULT_WITHERING_SOUL_BPS
+    dragon_scales: u32 = DEFAULT_DRAGON_SCALES
+}
+
+priv fn no_integrations() -> CropSelection {
+    CropSelection { crops: Set.new<str>(), conversions: Vec.new<str>(), tiers: Map.new<str, u8>(), materials: Map.new<u64, MaterialBinding>() }
+}
+
+priv fn crop_selected(crop: CropSpec, selection: CropSelection) -> bool {
+    if crop.rule.agradditions && !selection.agradditions { return false }
+    match crop.rule.source {
+        .Base | .Addon => true,
+        .Shared => selection.crops.contains(crop.id),
+        .Material | .Mob => selection.crops.contains(crop.id) && selection.materials.contains(crop.seed_hash),
     }
-    i = 0u64
+}
+
+priv fn enable_item(hash: u64, enabled: bool) needs { marrow.WorldWrite } {
+    let _ = marrow.WorldWrite.item_set_runtime_props(hash, marrow.ITEM_RT_ENABLED, -1i32, enabled)
+}
+
+priv fn enable_endgame_material(name: str, enabled: bool) needs { marrow.WorldWrite } {
+    for suffix in ["block", "ingot_block", "gemstone_block", "farmland", "essence", "ingot", "nugget", "gemstone"] {
+        enable_item(compound_ma_hash(name, suffix), enabled)
+    }
+}
+
+priv fn apply_modules(mut cat: MaCatalog, selection: CropSelection, force: bool) needs { marrow.WorldWrite } {
+    if force || cat.automation_enabled != selection.automation {
+        enable_item(ma_hash("infuser"), selection.automation)
+    }
+    if force || cat.agradditions_enabled != selection.agradditions {
+        for path in agradditions_materials() { enable_item(ma_hash(path), selection.agradditions) }
+        enable_endgame_material("insanium", selection.agradditions)
+        set_agradditions_gear_enabled(selection.agradditions)
+    }
+    if force || cat.bloodium_enabled != selection.bloodium {
+        enable_endgame_material("bloodium", selection.bloodium)
+        enable_item(cat.h_bloodium_crystal, selection.bloodium)
+        enable_item(cat.h_bloodium_altar, selection.bloodium)
+    }
+    if force || cat.tiered_crystals != selection.tiered_crystals {
+        enable_item(cat.h_crystal, !selection.tiered_crystals)
+        for hash in cat.crystals { enable_item(hash, selection.tiered_crystals) }
+    }
+    cat.tiered_crystals = selection.tiered_crystals
+    cat.crystal_limits = selection.crystal_limits
+    cat.automation_enabled = selection.automation
+    cat.agradditions_enabled = selection.agradditions
+    cat.bloodium_enabled = selection.bloodium
+    cat.fertilizable_tier_seven = selection.fertilizable_tier_seven
+    cat.withering_soul_chance_bps = selection.withering_soul_chance_bps
+    cat.dragon_scales = selection.dragon_scales
+    cat.fertilizable_tier_six = selection.fertilizable_tier_six
+}
+
+// Item availability and soul capture must agree with the same selection used
+// to build the conversion table. Never remove a registered ID from an old save.
+priv fn refresh_crop_availability(mut cat: MaCatalog, selection: CropSelection, force: bool) needs { marrow.WorldWrite } {
+    apply_modules(mut cat, selection, force)
+    let i = 0u64
     while i < cat.crop_index.builtin_count {
-        let crop: view CropSpec = cat.crops[i]
-        let enabled = crop.req_mod_a.is_empty() || mods.contains(crop.req_mod_a) || mods.contains(crop.req_mod_b)
-        cat.crops[i].enabled = enabled
-        let _: bool = marrow.WorldWrite.item_set_runtime_props(cat.crops[i].seed_hash, marrow.ITEM_RT_ENABLED, -1i32, enabled)
-        if cat.crops[i].id != "inferium" {
-            let _: bool = marrow.WorldWrite.item_set_runtime_props(cat.crops[i].essence_hash, marrow.ITEM_RT_ENABLED, -1i32, enabled)
-        }
+        let index = i
         i += 1u64
+        let declared = cat.crops[index].rule.tier
+        let tier = selection.tiers.lookup(cat.crops[index].id) ?? declared
+        cat.crops[index].tier_val = if tier == TIER_ELEMENTAL { TIER_INFERIUM } else { tier }
+        let enabled = crop_selected(cat.crops[index], selection)
+        // A pack can change the tag without changing the enabled bit.
+        if cat.crops[index].rule.source is .Material {
+            let seed = cat.crops[index].seed_hash
+            let tag = if selection.materials.get_view(seed) is .Some(binding) { binding.tag } else { 0u64 }
+            cat.crops[index].rule.material = ing_tag(tag)
+        } else if cat.crops[index].rule.source is .Mob {
+            let soul = cat.crops[index].rule.material.aux.to_u64()
+            cat.souls[soul].enabled = enabled
+        }
+        if !force && enabled == cat.crops[index].enabled { continue }
+        cat.crops[index].enabled = enabled
+        let crop: view CropSpec = cat.crops[index]
+        if crop.rule.agradditions { enable_item(crop.crux_hash, enabled) }
+        enable_item(crop.seed_hash, enabled)
+        if !starter_crop(crop) {
+            enable_item(crop.essence_hash, enabled)
+        }
     }
 }

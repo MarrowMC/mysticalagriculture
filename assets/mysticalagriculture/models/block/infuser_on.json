@@ -1,0 +1,6 @@
+{
+  "parent": "mysticalagriculture:block/infuser",
+  "textures": {
+    "front": "mysticalagriculture:block/infuser_front_on"
+  }
+}

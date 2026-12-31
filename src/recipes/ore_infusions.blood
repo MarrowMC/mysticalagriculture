@@ -1,0 +1,133 @@
+namespace mysticalagriculture
+
+/// One Ore Infuser recipe (2 sized ingredients -> ore block).
+@derive(Copy, Eq)
+pub struct OreInfusionRecipe {
+    pub base: u64
+    pub essence: u64
+    pub cost: u32
+    /// Exactly one item or tag. Tag outputs resolve against the mounted pack.
+    pub result: IngSpec
+    pub preferred: u64 = 0u64
+}
+
+// Replacements are scoped to a crop. An empty recipe list still claims it.
+priv struct OreOverrides {
+    replaced: Set<u64>
+    rows: Vec<OreInfusionRecipe>
+}
+
+priv fn no_ore_overrides() -> OreOverrides {
+    OreOverrides { replaced: Set.new<u64>(), rows: Vec.new<OreInfusionRecipe>() }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct OrePair { low: u64, high: u64 }
+
+priv fn ore_pair(a: u64, b: u64) -> OrePair {
+    if a < b { OrePair { low: a, high: b } } else { OrePair { low: b, high: a } }
+}
+
+/// Index both input orders together, but retain the roles for consumption.
+pub struct OreInfusions {
+    rows: Vec<OreInfusionRecipe>
+    pairs: Map<OrePair, u64>
+    inputs: Map<u64, Vec<u64>>
+}
+
+/// Returns the number of loaded Ore Infuser recipes.
+pub fn OreInfusions.len(table: OreInfusions) -> u64 { table.rows.len() }
+
+@budget(max_heap_allocs: 0)
+priv fn find_ore_recipe(table: OreInfusions, a: u64, b: u64) -> Option<OreInfusionRecipe> {
+    let .Some(index) = table.pairs.lookup(ore_pair(a, b)) else { return .None }
+    .Some(table.rows[index])
+}
+
+priv fn build_ore_infusions(move overrides: OreOverrides) -> OreInfusions {
+    let rows = builtin_ore_recipes()
+    if !overrides.replaced.is_empty() {
+        let keep = 0u64
+        for i in 0u64..rows.len() {
+            if overrides.replaced.contains(rows[i].essence) { continue }
+            if keep != i { rows.swap(keep, i) }
+            keep += 1u64
+        }
+        rows.truncate(keep)
+        rows.append_move(overrides.rows)
+    }
+    let pairs = Map.new<OrePair, u64>()
+    let inputs = Map.new<u64, Vec<u64>>()
+    for i in 0u64..rows.len() {
+        let recipe = rows[i]
+        pairs.insert(ore_pair(recipe.base, recipe.essence), i)
+    }
+    // Insertion only needs one viable recipe. Prefer fixed outputs so checking
+    // a common base such as stone need not resolve every optional ore tag.
+    for kind in [ING_ITEM, ING_TAG] {
+        for i in 0u64..rows.len() {
+            let recipe = rows[i]
+            if recipe.result.kind != kind { continue }
+            inputs.push_entry(recipe.base, i)
+            inputs.push_entry(recipe.essence, i)
+        }
+    }
+    OreInfusions { rows, pairs, inputs }
+}
+
+priv fn ore_infusion(base: u64, material: str, cost: u32, result: IngSpec) -> OreInfusionRecipe {
+    OreInfusionRecipe { base, essence: compound_ma_hash(material, "essence"), cost, result }
+}
+
+// Only explicit declarations use the common stone + essence -> ore tag shape.
+priv fn tagged_ore(material: str, cost: u32) -> OreInfusionRecipe {
+    ore_infusion(mc_hash("stone"), material, cost, ing_tag(content.id_hash("c", "ores/${material}")))
+}
+
+priv fn builtin_ore_recipes() -> Vec<OreInfusionRecipe> {
+    let stone = mc_hash("stone")
+    let sand = mc_hash("sand")
+    let deepslate = mc_hash("deepslate")
+    let netherrack = mc_hash("netherrack")
+    [
+        tagged_ore("certus_quartz", 4u32),
+        ore_infusion(sand, "aquamarine", 4u32, ing_tag(content.id_hash("c", "ores/aquamarine"))),
+        tagged_ore("rock_crystal", 8u32),
+        tagged_ore("aluminum", 3u32),
+        tagged_ore("iridium", 8u32),
+        tagged_ore("lead", 4u32),
+        tagged_ore("nickel", 6u32),
+        tagged_ore("platinum", 4u32),
+        tagged_ore("saltpeter", 3u32),
+        tagged_ore("sulfur", 3u32),
+        tagged_ore("tin", 4u32),
+        tagged_ore("uranium", 6u32),
+        tagged_ore("zinc", 4u32),
+        tagged_ore("draconium", 8u32),
+        tagged_ore("yellorium", 8u32),
+        tagged_ore("apatite", 6u32),
+        tagged_ore("peridot", 6u32),
+        tagged_ore("ruby", 6u32),
+        tagged_ore("sapphire", 6u32),
+        tagged_ore("fluorite", 6u32),
+        tagged_ore("osmium", 6u32),
+        ore_infusion(stone, "coal", 3u32, ing_item(mc_hash("coal_ore"))),
+        ore_infusion(stone, "copper", 4u32, ing_item(mc_hash("copper_ore"))),
+        ore_infusion(deepslate, "coal", 3u32, ing_item(mc_hash("deepslate_coal_ore"))),
+        ore_infusion(deepslate, "copper", 4u32, ing_item(mc_hash("deepslate_copper_ore"))),
+        ore_infusion(deepslate, "diamond", 8u32, ing_item(mc_hash("deepslate_diamond_ore"))),
+        ore_infusion(deepslate, "emerald", 8u32, ing_item(mc_hash("deepslate_emerald_ore"))),
+        ore_infusion(deepslate, "gold", 6u32, ing_item(mc_hash("deepslate_gold_ore"))),
+        ore_infusion(deepslate, "iron", 4u32, ing_item(mc_hash("deepslate_iron_ore"))),
+        ore_infusion(deepslate, "lapis_lazuli", 6u32, ing_item(mc_hash("deepslate_lapis_ore"))),
+        ore_infusion(deepslate, "redstone", 4u32, ing_item(mc_hash("deepslate_redstone_ore"))),
+        ore_infusion(stone, "diamond", 8u32, ing_item(mc_hash("diamond_ore"))),
+        ore_infusion(stone, "emerald", 8u32, ing_item(mc_hash("emerald_ore"))),
+        ore_infusion(stone, "gold", 6u32, ing_item(mc_hash("gold_ore"))),
+        ore_infusion(stone, "iron", 4u32, ing_item(mc_hash("iron_ore"))),
+        ore_infusion(stone, "lapis_lazuli", 6u32, ing_item(mc_hash("lapis_ore"))),
+        ore_infusion(netherrack, "gold", 4u32, ing_item(mc_hash("nether_gold_ore"))),
+        ore_infusion(netherrack, "nether_quartz", 4u32, ing_item(mc_hash("nether_quartz_ore"))),
+        ore_infusion(stone, "redstone", 4u32, ing_item(mc_hash("redstone_ore"))),
+    ]
+}

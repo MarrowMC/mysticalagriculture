@@ -1,0 +1,30 @@
+namespace mysticalagriculture
+
+// Never test the previous revision's dynamic mappings for conflicts. A pack
+// must be able to keep an entity while changing its extraction ingredient.
+priv fn claim_mob_entity(mut claimed: Set<u64>, entity: u64) -> bool {
+    if claimed.is_empty() {
+        for entry in build_soul_entity_map() { let _ = claimed.insert(entry.entity_hash) }
+    }
+    claimed.insert(entity)
+}
+
+priv fn clear_mob_bindings(mut cat: MaCatalog, mut book: MaRecipeBook) {
+    cat.soul_entities = build_soul_entity_map()
+    book.soul_extraction.clear()
+    push_soul_extractions(mut book.soul_extraction)
+}
+
+priv fn refresh_mob_bindings(mut cat: MaCatalog, mut book: MaRecipeBook, selection: CropSelection) {
+    clear_mob_bindings(mut cat, mut book)
+    for crop in cat.crops {
+        if !crop.enabled || !(crop.rule.source is .Mob) { continue }
+        let .Some(binding) = selection.materials.get_view(crop.seed_hash) else { continue }
+        let .Some(mob) = binding.mob else { continue }
+        let soul_idx = crop.rule.material.aux
+        cat.soul_entities.push(SoulEntityMap { entity_hash: mob.entity, soul_idx })
+        if mob.extraction.kind != ING_EMPTY {
+            book.soul_extraction.push(SoulExtractionRecipe { input: mob.extraction, soul_idx, souls_milli: 500u32 })
+        }
+    }
+}

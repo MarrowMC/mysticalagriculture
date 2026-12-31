@@ -1,0 +1,22 @@
+{
+  "tag": "c:berries/menril",
+  "recipes": [
+    {
+      "shape": "pattern",
+      "pattern": ["E", "E", "E"],
+      "count": 8
+    },
+    {
+      "shape": "row",
+      "output": "c:logs/menril",
+      "count": 16
+    },
+    {
+      "shape": "pattern",
+      "pattern": ["EME"],
+      "center": "mysticalagriculture:nature_essence",
+      "output": "c:saplings/menril",
+      "count": 8
+    }
+  ]
+}

@@ -40,13 +40,19 @@ pub fn on_world_load() needs { marrow.Core, marrow.WorldWrite, marrow.Data, marr
     MaRenderCache.reset_world_states(mut sl[0u64].rc)
     // WorldLoad runs on remote clients too. Initial colors must be ready for
     // early joins, but only ServerTick may read the resolved block tags.
-    if discover_rules("essence_vessel_colors.json") is .Some(files) {
-        if load_vessel_colors(files.colors.view_of()) is .Some(colors) { sl[0u64].cat.vessel_colors = colors }
-    }
     sl[0u64].settings = runtime_settings(config_load())
-    let mods = loaded_mods()
-    refresh_crop_availability(mut sl[0u64].cat, mods)
-    sl[0u64].rb.conversions = load_conversions(sl[0u64].cat, mods)
+    apply_dimension_ores()
+    let selection = no_integrations()
+    if discover_rules() is .Some(files) {
+        if load_vessel_colors(files.colors.view_of()) is .Some(colors) { sl[0u64].cat.vessel_colors = colors }
+        let report = PackReport { warnings: Vec.new<str>(), total: 0u64 }
+        if load_selection(files, mut report) is .Some(initial) {
+            if bind_materials(sl[0u64].cat, files, mut initial, false, mut report) { selection = move initial }
+        }
+    }
+    refresh_crop_availability(mut sl[0u64].cat, selection, true)
+    apply_seed_recipes(mut sl[0u64], selection)
+    if collect_conversions(sl[0u64].cat, selection, conversion_table(), false) is .Some(rows) { sl[0u64].rb.conversions = move rows }
     initialize_default_components(mut sl[0u64].settings)
 
     restore_world(mut sl[0u64])
@@ -61,7 +67,7 @@ pub fn on_world_save() needs { marrow.Core, marrow.WorldRead, marrow.Save } {
     save_if_dirty(mut sl[0u64], .WorldSave)
 }
 
-/// Player join hook (`HOOK_PLAYER_JOIN`): syncs config and the current vessel palette.
+/// Player join hook (`HOOK_PLAYER_JOIN`): syncs config, crop visibility and the current vessel palette.
 pub fn on_player_join() needs { marrow.Core, marrow.Net } {
     let ev: marrow.EventContext = marrow.Core.event_context()
     if ev.player_id == 0u32 { return }
@@ -70,6 +76,8 @@ pub fn on_player_join() needs { marrow.Core, marrow.Net } {
     let sl: [MaLiveState] = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
     invalidate_creative_tab(mut sl[0u64].settings)
     let _ = send_config(sl[0u64], ev.player_id)
+    let visibility = encode_crop_visibility(sl[0u64].cat)
+    let _ = marrow.Net.send_player(ev.player_id, sl[0u64].cat.chan_s2c, visibility.view_of())
     send_vessel_colors(sl[0u64], ev.player_id)
 }
 
@@ -100,7 +108,9 @@ pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     sl[0u64].server_tick += 1u64
     sl[0u64].transport.received_this_tick = 0u32
 
+    let prior_revision = sl[0u64].datapack_revision
     let palette_changed = refresh_datapacks(mut sl[0u64])
+    let visibility = if prior_revision != sl[0u64].datapack_revision { encode_crop_visibility(sl[0u64].cat) } else { Vec.new<u8>() }
 
     // Retry deferred default item components and persisted pending item drops.
     retry_default_components(mut sl[0u64].settings, sl[0u64].server_tick)
@@ -119,6 +129,7 @@ pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     while pi < count {
         if pids[pi] != 0u32 {
             if sl[0u64].settings.broadcast { let _ = send_config(sl[0u64], pids[pi]) }
+            if !visibility.is_empty() { let _ = marrow.Net.send_player(pids[pi], sl[0u64].cat.chan_s2c, visibility.view_of()) }
             if palette_changed { send_vessel_colors(sl[0u64], pids[pi]) }
             tick_player_augments(mut sl[0u64], pids[pi])
         }

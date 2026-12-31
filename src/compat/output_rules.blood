@@ -1,5 +1,11 @@
 namespace mysticalagriculture
 
+priv struct OutputFile {
+    rules: Vec<OutputRule>
+    providers: Vec<str>
+    has_providers: bool
+}
+
 priv struct OutputRule {
     tag: u64
     item: u64
@@ -8,10 +14,12 @@ priv struct OutputRule {
 
 // Parse a complete file before considering any entry. Duplicate keys, typos
 // and unknown versions must not silently publish a partial override.
-priv fn read_output_rules(raw: [u8]) -> Option<Vec<OutputRule>> {
+priv fn read_output_rules(raw: [u8]) -> Option<OutputFile> {
     if !pack_object(raw) { return .None }
     let root = std.json.Cursor.new(raw)
     let rules = Vec.new<OutputRule>()
+    let providers = Vec.new<str>()
+    let has_providers = false
     let seen = Set.new<u64>()
     let versioned = false
     let has_preferences = false
@@ -20,6 +28,18 @@ priv fn read_output_rules(raw: [u8]) -> Option<Vec<OutputRule>> {
             if field.key_eq("version") {
                 if versioned || field.value.as_u64()? != 1u64 { return .None }
                 versioned = true
+                continue
+            }
+            if field.key_eq("providers") {
+                if has_providers || field.value.kind()? != .Array { return .None }
+                has_providers = true
+                let list = field.value
+                let unique = Set.new<str>()
+                while list.next_elem()? is .Some(entry) {
+                    let name = entry.as_str()?
+                    if !valid_key_part(name, false) || name == "." || name == ".." || !unique.insert(name.clone()) { return .None }
+                    providers.push(move name)
+                }
                 continue
             }
             if !field.key_eq("prefer") || has_preferences || field.value.kind()? != .Object { return .None }
@@ -36,52 +56,127 @@ priv fn read_output_rules(raw: [u8]) -> Option<Vec<OutputRule>> {
             }
         }
     } catch { std.json.Bad { .. } => return .None }
-    if !versioned || !has_preferences { return .None }
-    .Some(move rules)
+    if !versioned || (!has_preferences && !has_providers) { return .None }
+    .Some(OutputFile { rules, providers, has_providers })
 }
 
-priv fn load_output_rules(files: [PackEntry], conversions: [EssenceConversion], mut report: PackReport) -> Option<Map<u64, u64>> needs { marrow.Data } {
+priv struct OutputPolicy {
+    exact: Map<u64, u64>
+    providers: Vec<str>
+}
+
+// Resource IDs are sorted by the host. Within one stack, higher layers win
+// per tag. A provider array (even []) replaces the entire lower list.
+priv fn read_output_policy(files: [PackEntry], tags: Map<u64, str>, mut report: PackReport) -> Option<OutputPolicy> needs { marrow.Data } {
     let raw = Vec.new<u8>()
-    let outputs = Map.new<u64, u64>()
-    if files.is_empty() { return .Some(move outputs) }
-    let supported = Set.new<u64>()
-    let i = 0u64
-    while i < conversions.len() {
-        let result = conversions[i].result
-        if result.kind == ING_TAG { let _ = supported.insert(result.hash) }
-        i += 1u64
-    }
+    let policy = OutputPolicy { exact: Map.new<u64, u64>(), providers: Vec.new<str>() }
     let owners = Map.new<u64, str>()
-    i = 0u64
-    while i < files.len() {
-        let file: view PackEntry = files[i]
-        i += 1u64
-        let .Some(n) = read_rule(file, mut raw) else { return .None }
-        let .Some(rules) = read_output_rules(raw.view_of()[0u64..n]) else {
-            pack_warning(mut report, file.id, "invalid output file; use version 1 and a prefer object of unique tag IDs to item IDs")
-            continue
-        }
-        let j = 0u64
-        while j < rules.len() {
-            let rule: view OutputRule = rules[j]
-            j += 1u64
-            if !supported.contains(rule.tag) {
-                pack_warning(mut report, file.id, "${rule.label}: no active essence conversion produces this tag")
-                continue
+    let provider_owner = ""
+    for file in files {
+        let depth = file.layer_index + 1u32
+        while depth > 0u32 {
+            depth -= 1u32
+            let .Some(n) = read_rule_layer(file.id, depth, mut raw) else { return .None }
+            let .Some(layer) = read_output_rules(raw.view_of()[0u64..n]) else {
+                pack_warning(mut report, file.id, "invalid output layer ${depth}; use version 1 with prefer and/or providers")
+                break
             }
-            if owners.lookup(rule.tag) is .Some(owner) {
-                pack_warning(mut report, file.id, "${rule.label}: already set by ${owner}; override that file instead")
-                continue
+            if layer.has_providers && provider_owner != file.id {
+                if provider_owner.is_empty() {
+                    provider_owner = file.id.clone()
+                    for id in layer.providers { policy.providers.push(id.clone()) }
+                } else {
+                    pack_warning(mut report, file.id, "providers already set by ${provider_owner}; override that file instead")
+                }
             }
-            owners.insert(rule.tag, file.id.clone())
-            let tag = empty_recipe_tag()
-            if !matches_item_tag(mut tag, rule.tag, rule.item) {
-                if tag.key == 0u64 { return .None }
-                pack_warning(mut report, file.id, "${rule.label}: item absent from tag; using the server default")
-                continue
+            for rule in layer.rules {
+                if owners.lookup(rule.tag) is .Some(owner) {
+                    if owner != file.id { pack_warning(mut report, file.id, "${rule.label}: already set by ${owner}; override that file instead") }
+                    continue
+                }
+                owners.insert(rule.tag, file.id.clone())
+                if !tags.contains(rule.tag) {
+                    pack_warning(mut report, file.id, "${rule.label}: no active recipe produces this tag")
+                    continue
+                }
+                let tag = empty_recipe_tag()
+                if !matches_item_tag(mut tag, rule.tag, rule.item) {
+                    if tag.key == 0u64 { return .None }
+                    pack_warning(mut report, file.id, "${rule.label}: unavailable; trying provider priority")
+                    continue
+                }
+                policy.exact.insert(rule.tag, rule.item)
             }
-            outputs.insert(rule.tag, rule.item)
         }
     }
-    .Some(move outputs)
+    .Some(move policy)
+}
+
+// Keep only names needed for ranking and diagnostics, not the whole registry.
+priv fn output_item_names(wanted: Set<u64>) -> Option<Map<u64, str>> needs { marrow.Data } {
+    let names = Map.new<u64, str>()
+    let .Some(raw) = registry_bytes("item") else { return .None }
+    let start = 0u64
+    for i in 0u64..raw.len() + 1u64 {
+        if i < raw.len() && raw[i] != 10u8 { continue }
+        let bytes = raw.view_of()[start..i]
+        let key = std.hash.xxh64(bytes, 0u64)
+        if wanted.contains(key) {
+            let .Ok { value } = try std.text.from_utf8_slice(bytes) else { return .None }
+            names.insert(key, move value)
+            if names.len() == wanted.len() { break }
+        }
+        start = i + 1u64
+    }
+    .Some(move names)
+}
+
+priv fn ranked_output(members: [u64], names: Map<u64, str>, providers: [str]) -> Option<u64> {
+    for provider in providers {
+        let prefix = "${provider}:"
+        let choice = 0u64
+        for item in members {
+            let .Some(id) = names.get_view(item) else { return .None }
+            if !id.starts_with(prefix) { continue }
+            // Two different items from the top provider need an exact choice.
+            if choice != 0u64 && choice != item { return .None }
+            choice = item
+        }
+        if choice != 0u64 { return .Some(choice) }
+    }
+    .None
+}
+
+priv fn load_output_rules(files: [PackEntry], tags: Map<u64, str>, mut report: PackReport) -> Option<Map<u64, u64>> needs { marrow.Data } {
+    let .Some(policy) = read_output_policy(files, tags, mut report) else { return .None }
+    let pending = Map.new<u64, Vec<u64>>()
+    let wanted = Set.new<u64>()
+    for (key, _) in tags.entries() {
+        if policy.exact.contains(key) { continue }
+        let first = [0u64; 2]
+        let count = marrow.Data.resolved_tag_entries(marrow.TAG_KIND_ITEM, key, mut first)
+        if count < 0i64 { return .None }
+        if count < 2i64 { continue }
+        let members = Vec.filled<u64>(count.to_u64(), 0u64)
+        if marrow.Data.resolved_tag_entries(marrow.TAG_KIND_ITEM, key, mut members.view_of_mut()) != count { return .None }
+        for item in members { let _ = wanted.insert(item) }
+        pending.insert(key, move members)
+    }
+    if !pending.is_empty() {
+        let .Some(names) = output_item_names(wanted) else { return .None }
+        for (key, members) in pending.entries() {
+            if ranked_output(members.view_of(), names, policy.providers.view_of()) is .Some(item) {
+                policy.exact.insert(key, item)
+                continue
+            }
+            let label = tags.lookup(key) ?? "unknown tag"
+            let choices = ""
+            for item in members {
+                if !choices.is_empty() { choices.push(", ") }
+                choices.push(names.lookup(item) ?? "unregistered item")
+            }
+            pack_warning(mut report, "#${label}", "ambiguous output disabled; set prefer to one of: ${choices}")
+        }
+    }
+    .Some(move policy.exact)
 }

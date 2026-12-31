@@ -1,0 +1,196 @@
+namespace mysticalagriculture
+
+priv const BLOODIUM_PACK: str = r#"{"modules":["bloodium","automation","agradditions"],"tiers":{"netherite":7}}"#
+
+test "Bloodium is explicit and reprices seeds without changing gear or the original progression" {
+    assert parse_selection(r#"{"modules":["bloodium"]}"#).is_none()
+    assert parse_selection(r#"{"modules":["agradditions"],"tiers":{"iron":7}}"#).is_none()
+    assert parse_selection(r#"{"modules":["agradditions","bloodium"],"tiers":{"iron":8}}"#).is_none()
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let ingot = mc_hash("netherite_ingot")
+    let seed = ma_hash("netherite_seeds")
+    let bloodium = ma_hash("bloodium_essence")
+    let supremium = ma_hash("supremium_essence")
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        marrow.Save.cfg_set("ma.seedCraftingRecipes", "true")
+        on_world_load()
+        on_server_tick()
+        assert seed_grid(sim, ingot, supremium, false) == seed
+        assert seed_grid(sim, ingot, bloodium, false) == 0u64
+        select_integrations(sim, BLOODIUM_PACK, 2u64)
+        on_server_tick()
+        assert seed_grid(sim, ingot, supremium, false) == 0u64
+        assert seed_grid(sim, ingot, bloodium, false) == seed
+        assert seed_grid(sim, mc_hash("nether_star"), bloodium, false) == 0u64
+        assert tier_essence_hash(TIER_AWAKENED) == ma_hash("awakened_supremium_essence")
+        assert seed_essence(CROP_TIER_INSANIUM).hash == ma_hash("insanium_essence")
+        assert seed_essence(CROP_TIER_BLOODIUM).hash == bloodium
+        select_integrations(sim, "{}", 3u64)
+        on_server_tick()
+        assert seed_grid(sim, ingot, supremium, false) == seed
+        assert seed_grid(sim, ingot, bloodium, false) == 0u64
+    }
+}
+
+test "only the Bloodium Altar transforms the master once and requires every full vessel" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let master = ma_hash("master_infusion_crystal")
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 901u32, "mysticalagriculture:awakening_altar", false, marrow.BLOCK_ENTITY, 10.0f32, [])
+    marrow.sim_register_block_state(sim, 902u32, "mysticalagriculture:bloodium_altar", false, marrow.BLOCK_ENTITY, 10.0f32, [])
+    marrow.sim_set_item_craft_props(sim, master, 0u32, marrow.ItemCraftProps {
+        fuel_burn_ticks: 0u32, fuel_speed_x1000: 0u32, compost_chance_bps: 0u16,
+        craft_remainder_count: 1u16, craft_remainder_meta_id: 0u32, craft_remainder_hash: master,
+        repair_tag_hash: 0u64, repair_count: 0u32,
+    }, [])
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        assert cat_be_kind(sl[0u64].cat, ma_hash("bloodium_altar")) == BE_AWAKENING_ALTAR
+        let altar = at_build_awakening(mut sl[0u64], 7i32, 64i32, 7i32)
+        marrow.WorldWrite.set_block(0i32, 7i32, 64i32, 7i32, 902u32)
+        sl[0u64].world.nodes[altar].slots[0u64] = stack_new(master, 1u32, 0u32)
+        let vessel = 0u64
+        let i = 0u64
+        while i < sl[0u64].world.nodes.len() {
+            let kind = sl[0u64].world.nodes[i].kind
+            if kind == BE_AWAKENING_PEDESTAL { sl[0u64].world.nodes[i].slots[0u64] = stack_new(ma_hash("insanium_essence"), 1u32, 0u32) }
+            if kind == BE_ESSENCE_VESSEL { vessel = i }
+            i += 1u64
+        }
+        tick_altar(mut sl[0u64], altar)
+        assert sl[0u64].world.nodes[altar].preview_hash == 0u64
+        sl[0u64].cat.agradditions_enabled = true
+        sl[0u64].cat.bloodium_enabled = true
+        marrow.WorldWrite.set_block(0i32, 7i32, 64i32, 7i32, 901u32)
+        tick_altar(mut sl[0u64], altar)
+        assert sl[0u64].world.nodes[altar].preview_hash == 0u64
+        assert sl[0u64].world.nodes[altar].slots[0u64].item_hash == master
+        marrow.WorldWrite.set_block(0i32, 7i32, 64i32, 7i32, 902u32)
+        sl[0u64].world.nodes[vessel].slots[0u64].count = 39u32
+        tick_altar(mut sl[0u64], altar)
+        assert sl[0u64].world.nodes[altar].preview_hash == 0u64
+        assert sl[0u64].world.nodes[altar].slots[0u64].item_hash == master
+        sl[0u64].world.nodes[vessel].slots[0u64].count = 40u32
+        sl[0u64].world.nodes[altar].active = true
+        let ticks = 0i32
+        while ticks < ALTAR_CRAFT_TICKS - 1i32 {
+            tick_altar(mut sl[0u64], altar)
+            ticks += 1i32
+        }
+        assert sl[0u64].world.nodes[altar].preview_hash == ma_hash("bloodium_crystal")
+        assert sl[0u64].world.nodes[altar].progress == ALTAR_CRAFT_TICKS - 1i32
+        assert sl[0u64].world.nodes[altar].slots[0u64].item_hash == master
+        assert stack_is_empty(sl[0u64].world.nodes[altar].slots[1u64])
+        tick_altar(mut sl[0u64], altar)
+        assert sl[0u64].world.nodes[altar].slots[1u64] == stack_new(ma_hash("bloodium_crystal"), 1u32, 0u32)
+        i = 0u64
+        while i < sl[0u64].world.nodes.len() {
+            assert stack_is_empty(sl[0u64].world.nodes[i].slots[0u64])
+            i += 1u64
+        }
+        let ordinary = at_build_awakening(mut sl[0u64], 7i32, 64i32, 7i32)
+        tick_altar(mut sl[0u64], ordinary)
+        assert sl[0u64].world.nodes[ordinary].preview_hash == 0u64
+        assert sl[0u64].world.nodes[ordinary].progress == 0i32
+        marrow.WorldWrite.set_block(0i32, 7i32, 64i32, 7i32, 901u32)
+        tick_altar(mut sl[0u64], ordinary)
+        assert sl[0u64].world.nodes[ordinary].preview_hash == ma_hash("awakened_supremium_block")
+    }
+}
+
+test "Bloodium is output only and disabled or underpowered crystals cannot spend Infuser inputs" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cat = MaCatalog.new()
+    let n = new_infuser()
+    let rates = machine_rates(BE_INFUSER, TIER_AWAKENED)
+    let crystal = stack_new(cat.h_bloodium_crystal, 1u32, 0u32)
+    cat.automation_enabled = true
+    cat.agradditions_enabled = true
+    assert !select_infuser_target(cat, mut n, 7u64)
+    cat.bloodium_enabled = true
+    assert select_infuser_target(cat, mut n, 7u64)
+    assert !select_infuser_target(cat, mut n, 8u64)
+    assert infuser_input_slot(cat, ma_hash("bloodium_essence")).is_none()
+    assert infuser_input_slot(cat, ma_hash("insanium_essence")) == .Some(6u64)
+    assert infuser_input_slot(cat, ma_hash("awakened_supremium_essence")).is_none()
+    n.energy = rates.cost
+    n.slots[6u64] = stack_new(ma_hash("insanium_essence"), 4u32, 0u32)
+    provide { marrow.SimHost(sim) } {
+        n.slots[0u64] = stack_new(cat.h_master_crystal, 1u32, 0u32)
+        assert !tick_infuser(cat, mut n, rates, 1000u32)
+        n.slots[0u64] = crystal
+        cat.bloodium_enabled = false
+        assert !tick_infuser(cat, mut n, rates, 1000u32)
+        assert n.slots[6u64].count == 4u32 && n.energy == rates.cost
+        cat.bloodium_enabled = true
+        cat.tiered_crystals = true
+        assert tick_infuser(cat, mut n, rates, 1000u32)
+        assert n.slots[8u64] == stack_new(ma_hash("bloodium_essence"), 1u32, 0u32)
+        assert stack_is_empty(n.slots[6u64]) && n.slots[0u64] == crystal && n.energy == 0i32
+    }
+    let packet = [0u8; 9]
+    assert encode_c2s(.Click { screen_id: SCREEN_INFUSER, vslot: 15i32, act: ACT_PICKUP_ALL, arg: 0u8 }, mut packet) == 9u64
+    assert decode_c2s(packet).is_some()
+}
+
+priv fn submit_bloodium_grid(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, packed: bool, core: MaStack) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let recipe = if packed { ma_hash("bloodium_block_combine") } else { ma_hash("bloodium_essence") }
+    let material = if packed { ma_hash("insanium_block") } else { ma_hash("insanium_essence") }
+    let edge = stack_to_handle(stack_new(material, 1u32, 0u32))
+    let slots = Vec.filled<marrow.StackHandle>(9u64, marrow.stack_handle_empty())
+    for i in [1u64, 3u64, 5u64, 7u64] { slots[i] = edge }
+    slots[4u64] = stack_to_handle(core)
+    marrow.sim_set_craft_input(sim, .Some(marrow.CraftInput { recipe_hash: recipe, width: 3u8, height: 3u8, slots }))
+    on_craft_eval()
+}
+
+test "loose and packed Bloodium require the awakened crystal and return it intact" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let crystal = stack_new(ma_hash("bloodium_crystal"), 1u32, 0u32)
+    let master = stack_new(ma_hash("master_infusion_crystal"), 1u32, 0u32)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        submit_bloodium_grid(sim, false, crystal)
+        assert marrow.sim_take_craft_output(sim).is_none()
+        select_integrations(sim, BLOODIUM_PACK, 2u64)
+        on_server_tick()
+        for packed in [false, true] {
+            submit_bloodium_grid(sim, packed, master)
+            assert marrow.sim_take_craft_output(sim).is_none()
+            submit_bloodium_grid(sim, packed, crystal)
+            let .Some(out) = marrow.sim_take_craft_output(sim) else { assert false; return }
+            let expected = if packed { ma_hash("bloodium_block") } else { ma_hash("bloodium_essence") }
+            assert stack_from_handle(out.result) == stack_new(expected, 1u32, 0u32)
+            assert stack_from_handle(out.remainders[4u64]) == crystal
+        }
+        select_integrations(sim, r#"{"modules":["agradditions"]}"#, 3u64)
+        on_server_tick()
+        submit_bloodium_grid(sim, true, crystal)
+        assert marrow.sim_take_craft_output(sim).is_none()
+    }
+}
+
+test "Bloodium soil is distinct from both Insanium and Awakened soil" {
+    let cat = MaCatalog.new()
+    let cfg = MaConfig.default()
+    let soil = crop_soil(cat, ma_hash("bloodium_farmland"))
+    assert crop_effective_farmland(CROP_TIER_BLOODIUM, soil)
+    assert !crop_effective_farmland(CROP_TIER_INSANIUM, soil)
+    assert !crop_effective_farmland(CROP_TIER_BLOODIUM, default_soil(SOIL_INSANIUM))
+    assert material_crop_tier(soil.tier) == CROP_TIER_BLOODIUM
+    assert tier_essence_hash(soil.tier) == ma_hash("bloodium_essence")
+    let (amount, _, _) = roll_crop_drops(true, TIER_INFERIUM, soil, cfg, 9999u32, 0u32, 0u32)
+    assert amount == 4u32
+    let (_, seeds, _) = roll_crop_drops(false, CROP_TIER_BLOODIUM, soil, cfg, 0u32, 0u32, 0u32)
+    assert seeds == 1u32
+}

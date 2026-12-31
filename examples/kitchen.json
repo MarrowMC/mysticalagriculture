@@ -1,5 +1,6 @@
 {
   "mod": "orchard",
+  "integrations": {"crops": ["tin"]},
   "plants": {
     "shrub": {"seed": "orchard:kernel", "property": "stage", "max_age": 3}
   },

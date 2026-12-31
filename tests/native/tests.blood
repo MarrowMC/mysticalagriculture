@@ -12,8 +12,8 @@ test "mcnt_view_exact_table_counts" {
         assert false
         return
     }
-    assert v.count(content.TBL_BLOCK) == 210u32
-    assert v.count(content.TBL_ITEM) == 593u32
+    assert v.count(content.TBL_BLOCK) == 242u32
+    assert v.count(content.TBL_ITEM) == 667u32
     assert v.count(content.TBL_ENCHANTMENT) == 2u32
     assert v.count(content.TBL_CREATIVE_TAB) == 1u32
     assert content.find_index(raw.view_of(), content.TBL_BLOCK, ma_hash("infusion_altar")).is_some()
@@ -21,12 +21,12 @@ test "mcnt_view_exact_table_counts" {
     assert content.find_index(raw.view_of(), content.TBL_ITEM, ma_hash("flight_augment")).is_some()
     assert content.find_index(raw.view_of(), content.TBL_ITEM, ma_hash("awakened_supremium_spear")).is_some()
 
-    // 6 Infused Farmland static BlockTintSource entries.
-    assert v.block_tint_count() == 6u32
+    // 8 Infused Farmland static BlockTintSource entries.
+    assert v.block_tint_count() == 8u32
     let saw_inf_tint: bool = false
     let saw_awk_tint: bool = false
     let ti: u32 = 0u32
-    while ti < 6u32 {
+    while ti < v.block_tint_count() {
         let .Some(td) = v.block_tint_at(raw.view_of(), ti) else { assert false; return }
         assert td.tint_kind == content.BLOCK_TINT_CONSTANT && td.tint_index == 0u8
         if td.block_hash == ma_hash("inferium_farmland") && td.tint_argb == 0xFF748E00u32 { saw_inf_tint = true }
@@ -35,15 +35,15 @@ test "mcnt_view_exact_table_counts" {
     }
     assert saw_inf_tint && saw_awk_tint
 
-    // 42 MIT2 v2 entries: (shovel, axe, hoe, bow, crossbow, shears, fishing_rod) x 6 tiers.
-    assert v.item_ext2_count() == 42u32
+    // 48 MIT2 v2 entries: (shovel, axe, hoe, bow, crossbow, shears, fishing_rod, paxel) x 6 tiers.
+    assert v.item_ext2_count() == 48u32
     let saw_bow: bool = false
     let saw_xbow: bool = false
     let saw_rod: bool = false
     let saw_shears: bool = false
     let saw_axe: bool = false
     let ei: u32 = 0u32
-    while ei < 42u32 {
+    while ei < v.item_ext2_count() {
         let .Some(ed) = v.item_ext2_at(raw.view_of(), ei) else { assert false; return }
         if ed.item_hash == ma_hash("awakened_supremium_bow") {
             assert ed.item_base == content.ITEM_BASE_BOW && ed.draw_speed_mult == 2.10f32 && ed.bonus_damage == 4.0f32
@@ -90,31 +90,31 @@ test "mcnt_view_exact_table_counts" {
 
 test "catalog counts and recipe book completeness" {
     let cat: MaCatalog = MaCatalog.new()
-    assert cat.crops.len() == 136u64
+    assert cat.crops.len() == 142u64
     assert cat.augments.len() == 55u64
     assert cat.souls.len() == 23u64
-    assert cat.tinkerables.len() == 102u64
+    assert cat.tinkerables.len() == 108u64
     assert cat.watering_cans.len() == 7u64
     assert cat.harvest_tools.len() == 26u64
 
     let core_cnt: u32 = 0u32
     let i: u64 = 0u64
     while i < cat.crops.len() {
-        if cat.crops[i].core_vanilla { core_cnt += 1u32 }
+        if cat.crops[i].rule.source is .Base { core_cnt += 1u32 }
         i += 1u64
     }
     assert core_cnt == 53u32
 
     let rb: MaRecipeBook = build_recipe_book(cat.crops.view_of())
-    assert rb.infusion.len() == 192u64
-    assert rb.awakening.len() == 19u64
+    assert rb.infusion.len() == 198u64
+    assert rb.awakening.len() == 21u64
     assert rb.enchanter.len() == 43u64
-    assert rb.reprocessor.len() == 136u64
-    assert rb.soul_extraction.len() == 39u64
+    assert rb.reprocessor.len() == 142u64
+    assert rb.soul_extraction.len() == 36u64 // Pack-bound soul recipes are added on selection.
     assert rb.spawner.len() == 22u64
     assert rb.ore_infusion.len() == 39u64
-    assert rb.shaped_custom.len() == 94u64
-    assert rb.farmland_till.len() == 7u64
+    assert rb.shaped_custom.len() == 98u64
+    assert rb.farmland_till.len() == 9u64
     assert rb.spawn_pool.len() == 30u64
 }
 

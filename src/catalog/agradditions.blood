@@ -1,0 +1,21 @@
+namespace mysticalagriculture
+
+priv fn agradditions_materials() -> [str; 4] {
+    ["withering_soul", "dragon_scale", "nether_star_shard", "dragon_egg_chunk"]
+}
+
+priv fn crux_crop(id: str, material: IngSpec, move source: CropSource) -> CropSpec {
+    define_crop(MA_NS, id, CropDefinition {
+        tier: CROP_TIER_INSANIUM, material, source, agradditions: true,
+        crux: "mysticalagriculture:${id}_crux",
+    })
+}
+
+priv fn append_crux_crops(mut crops: Vec<CropSpec>) {
+    crops.push(crux_crop("nether_star", ing_item(mc_hash("nether_star")), .Shared))
+    crops.push(crux_crop("dragon_egg", ing_item(ma_hash("dragon_scale")), .Shared))
+    crops.push(crux_crop("gaia_spirit", ing_tag(0u64), .Material))
+    crops.push(crux_crop("awakened_draconium", ing_tag(0u64), .Material))
+    crops.push(crux_crop("neutronium", ing_tag(0u64), .Material))
+    crops.push(crux_crop("nitro_crystal", ing_tag(0u64), .Material))
+}

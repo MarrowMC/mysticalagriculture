@@ -1,5 +1,6 @@
 {
-  "type": "minecraft:crafting_shaped",
+  "type": "marrow:custom_crafting",
+  "id": "mysticalagriculture:master_infusion_crystal",
   "pattern": [
     "%#%",
     "#X#",
@@ -7,8 +8,8 @@
   ],
   "key": {
     "#": "mysticalagriculture:prosperity_shard",
-    "%": "mysticalagriculture:supremium_essence",
-    "X": "mysticalagriculture:supremium_gemstone"
+    "%": "mysticalagriculture:insanium_essence",
+    "X": "mysticalagriculture:supremium_crystal"
   },
   "result": {
     "id": "mysticalagriculture:master_infusion_crystal"

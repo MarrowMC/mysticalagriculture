@@ -107,7 +107,7 @@ pub fn decode_c2s(src: [u8]) -> Option<MaC2s> {
         let vslot: i32 = wire.get_i32_le(src, 3u64)
         let act: u8 = src[7u64]
         let arg: u8 = src[8u64]
-        if sid < SCREEN_TINKERING || sid > SCREEN_ORE_INFUSER { return .None }
+        if sid != SCREEN_INFUSER && (sid < SCREEN_TINKERING || sid > SCREEN_ORE_INFUSER) { return .None }
         if act == ACT_NONE || act > ACT_PICKUP_MATCHING { return .None }
         if act == ACT_HOTBAR_SWAP && arg > 8u8 { return .None }
         if act == ACT_DROP && arg > 1u8 { return .None }

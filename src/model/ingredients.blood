@@ -1,0 +1,47 @@
+namespace mysticalagriculture
+
+/// Empty ingredient slot.
+pub const ING_EMPTY: u8 = 0u8
+/// Exact item ID hash match.
+pub const ING_ITEM: u8 = 1u8
+/// Item registry tag match.
+pub const ING_TAG: u8 = 2u8
+/// Full Soul Jar matching `aux` (`soul_idx`).
+pub const ING_SOUL_JAR: u8 = 3u8
+/// Full Experience Capsule (`1200` XP).
+pub const ING_XP_CAP: u8 = 4u8
+
+/// Compact recipe ingredient predicate.
+@derive(Copy, Eq)
+pub struct IngSpec {
+    /// Discriminant (`ING_*`).
+    pub kind: u8
+    /// Soul type index for `ING_SOUL_JAR`, else `0`.
+    pub aux: u8
+    /// Primary item or tag hash.
+    pub hash: u64
+}
+
+/// Returns an empty `IngSpec`.
+@budget(max_heap_allocs: 0)
+pub fn ing_empty() -> IngSpec {
+    IngSpec { kind: ING_EMPTY, aux: 0u8, hash: 0u64 }
+}
+/// Builds an exact item-ID ingredient predicate.
+pub fn ing_item(h: u64) -> IngSpec {
+    IngSpec { kind: ING_ITEM, aux: 0u8, hash: h }
+}
+/// Builds an item-tag ingredient predicate.
+pub fn ing_tag(h: u64) -> IngSpec {
+    IngSpec { kind: ING_TAG, aux: 0u8, hash: h }
+}
+/// Builds a full-soul-jar ingredient predicate.
+@budget(max_heap_allocs: 0)
+pub fn ing_soul_jar(soul_idx: u8) -> IngSpec {
+    IngSpec { kind: ING_SOUL_JAR, aux: soul_idx, hash: 0u64 }
+}
+/// Builds a full-experience-capsule ingredient predicate.
+@budget(max_heap_allocs: 0)
+pub fn ing_xp_cap() -> IngSpec {
+    IngSpec { kind: ING_XP_CAP, aux: 0u8, hash: 0u64 }
+}

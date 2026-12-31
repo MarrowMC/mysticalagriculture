@@ -1,0 +1,7 @@
+{
+  "mod": "endgame",
+  "integrations": {
+    "modules": ["agradditions", "automation"],
+    "crops": ["nether_star", "dragon_egg"]
+  }
+}

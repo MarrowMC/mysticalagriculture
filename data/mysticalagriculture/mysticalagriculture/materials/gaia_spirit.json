@@ -1,0 +1,14 @@
+{
+  "tag": "c:gaia_spirits",
+  "recipes": [
+    {
+      "shape": "full",
+      "count": 3
+    }
+  ],
+  "crux": {
+    "top": "c:storage_blocks/terrasteel",
+    "side": "c:ingots/gaia",
+    "bottom": "c:ingots/gaia"
+  }
+}

@@ -1,5 +1,17 @@
 # Marrow integration notes
 
+## Open: item visibility in registry-based browsers
+
+The server sends the current crop selection to clients on join and reload. Creative search reflects that selection. A registry-based ingredient browser can still show a disabled item: the 26.4.1 host’s `Mc264VanillaCatalog.java` builds its item list from `BuiltInRegistries.ITEM`, skipping air but not items omitted from Creative tabs. Recipe filtering alone cannot hide an ingredient entry.
+
+To reproduce the distinction, leave osmium unselected. Compare Creative search with the exported item catalog for `mysticalagriculture:osmium_seeds`. Then enable a valid osmium binding, reload, and repeat. The registered ID must survive both states. A browser needs a visibility signal that tracks runtime selection separately from registration; removing items from the registry would break saves.
+
+## Open: facing on command-placed machines
+
+In the [Harvester scenario](../tests/e2e/07_harvester_pause.json) on the 26.4.1 preview, a south-facing Harvester created by `/setblock` already had a north-facing node on first interaction. The interaction event reported state ID 141 (north fallback), while `WorldRead.get_block` at the same position reported 39279 (south). IDs are build-specific. The first running-state write turned the block north and the Harvester scanned the wrong field.
+
+The port now takes the orientation from the matching live block on running transitions. Upstream should verify whether placement and interaction events can both supply a fully resolved state ID. Keep the south-facing block assertion and pause/resume checks even if that changes.
+
 ## Fusion discovery
 
 [Marrow PR #4069](https://github.com/MarrowMC/marrow/pull/4069) proposes an upstream fix. The mod does not need a patched CLI.

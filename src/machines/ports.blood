@@ -12,6 +12,10 @@ pub fn node_side_insert_allowed(cat: MaCatalog, n: MaNode, face: u8, slot: u64, 
     if n.kind == BE_ENCHANTER || n.kind == BE_TINKERING_TABLE { return false }
     if !be_is_powered(n.kind) { return node_can_insert_gui(cat, n, slot, item_hash, is_fuel) }
     if face == 0u8 { return false }
+    if n.kind == BE_INFUSER {
+        if (face == 1u8) == (slot == machine_fuel_slot(n.kind)) { return false }
+        return node_can_insert_gui(cat, n, slot, item_hash, is_fuel)
+    }
     if face == 1u8 {
         if n.kind == BE_ORE_INFUSER { return slot == 1u64 }
         if n.kind == BE_SOUL_EXTRACTOR && item_hash == cat.h_soul_jar { return false }
@@ -68,6 +72,7 @@ pub fn node_side_extract_allowed(kind: u8, face: u8, slot: u64) -> bool {
 /// A player can remove a partial jar manually; automation must wait for a full jar.
 pub fn machine_extract(cat: MaCatalog, mut n: MaNode, face: u8, item: u64, meta: u32, amount: u32, simulate: bool) -> u32 needs { marrow.WorldRead } {
     if face > 5u8 || amount == 0u32 { return 0u32 }
+    if n.kind == BE_INFUSER && !cat.automation_enabled { return 0u32 }
     if be_is_powered(n.kind) {
         let slot = machine_fuel_slot(n.kind)
         let fuel = n.slots[slot]
@@ -113,13 +118,14 @@ pub fn node_port_extract_item(mut n: MaNode, face: u8, want_hash: u64, want_meta
 
 priv fn register_node_ports(pos: PosKey, kind: u8) needs { marrow.WorldWrite } {
     if kind == BE_NONE || kind == BE_TINKERING_TABLE { return }
+    let capacity = upgrade_fuel_cap(BASE_FUEL_CAP, TIER_AWAKENED).to_i64()
     let f: u8 = 0u8
     while f < 6u8 {
         if marrow.WorldWrite.port_register(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ITEM, marrow.PORT_ACCESS_BOTH, 64i64) {
             let _: bool = marrow.WorldWrite.port_set_flags(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ITEM, marrow.PORT_FLAG_DYNAMIC)
         }
         if be_is_powered(kind) {
-            if marrow.WorldWrite.port_register(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_ACCESS_INSERT, (BASE_FUEL_CAP * 7i32).to_i64()) {
+            if marrow.WorldWrite.port_register(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_ACCESS_INSERT, capacity) {
                 let _: bool = marrow.WorldWrite.port_set_flags(pos.dim, pos.x, pos.y, pos.z, f, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_FLAG_DYNAMIC)
             }
         }
@@ -181,6 +187,10 @@ pub fn on_port_io() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, ma
     let .Some(ni) = world_find_node(sl[0u64].world, pos) else { return }
     let n: MaNode = sl[0u64].world.nodes[ni]
     let empty_slots: [marrow.PortSlotView; 0] = []
+    if n.kind == BE_INFUSER && !sl[0u64].cat.automation_enabled {
+        let _ = marrow.WorldWrite.port_io_reply(0i64, empty_slots)
+        return
+    }
 
     if req.domain == marrow.PORT_DOMAIN_ENERGY {
         if !be_is_powered(n.kind) { return }

@@ -1,0 +1,21 @@
+{
+  "tag": "c:agglomeratios/mystical_flower",
+  "recipes": [
+    { "shape": "pattern", "pattern": ["EE ", "  E"], "output": "c:mystical_flowers/black", "count": 6 },
+    { "shape": "pattern", "pattern": [" E ", "E E"], "output": "c:mystical_flowers/blue", "count": 6 },
+    { "shape": "pattern", "pattern": [" E", "E ", " E"], "output": "c:mystical_flowers/brown", "count": 6 },
+    { "shape": "pattern", "pattern": ["E E", " E "], "output": "c:mystical_flowers/cyan", "count": 6 },
+    { "shape": "pattern", "pattern": ["  E", " E ", "E  "], "output": "c:mystical_flowers/gray", "count": 6 },
+    { "shape": "pattern", "pattern": ["  E", "EE "], "output": "c:mystical_flowers/green", "count": 6 },
+    { "shape": "pattern", "pattern": ["EE ", "   ", "  E"], "output": "c:mystical_flowers/light_blue", "count": 6 },
+    { "shape": "pattern", "pattern": ["E ", "E ", " E"], "output": "c:mystical_flowers/light_gray", "count": 6 },
+    { "shape": "pattern", "pattern": ["  E", "  E", "E  "], "output": "c:mystical_flowers/lime", "count": 6 },
+    { "shape": "pattern", "pattern": [" E ", "  E", "E  "], "output": "c:mystical_flowers/magenta", "count": 6 },
+    { "shape": "pattern", "pattern": ["  E", "   ", "EE "], "output": "c:mystical_flowers/orange", "count": 6 },
+    { "shape": "pattern", "pattern": ["E  ", " E ", "  E"], "output": "c:mystical_flowers/pink", "count": 6 },
+    { "shape": "pattern", "pattern": [" E", " E", "E "], "output": "c:mystical_flowers/purple", "count": 6 },
+    { "shape": "pattern", "pattern": [" E", "E ", "E "], "output": "c:mystical_flowers/red", "count": 6 },
+    { "shape": "row", "output": "c:mystical_flowers/white", "count": 6 },
+    { "shape": "pattern", "pattern": ["  E", "E  ", " E "], "output": "c:mystical_flowers/yellow", "count": 6 }
+  ]
+}

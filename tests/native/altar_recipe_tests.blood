@@ -24,6 +24,7 @@ priv fn seed_grid(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, materia
 test "common crop needs its own item tag, not a particular provider" {
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
+    select_integrations(sim, r#"{"crops":["tin"]}"#, 1u64)
     let tin: u64 = content.id_hash("example", "tin_ingot")
     let tier: u64 = ma_hash("tertium_essence")
     provide { marrow.SimHost(sim) } {
@@ -307,7 +308,7 @@ test "tag outputs honor the server resolution and never invent an absent provide
         defer marrow.state_release<MaStateAnchor>(move lease)
         let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
         let cat: view MaCatalog = sl[0u64].cat
-        assert first_tag_item(key) == .Some(tin)
+        assert tag_output(key, 0u64) == .Some(tin)
         assert !ing_matches(cat, ing_tag(key), stack_new(old, 1u32, 0u32))
         assert !ing_matches(cat, ing_tag(key), stack_new(content.id_hash("absent", "tin"), 1u32, 0u32))
     }
@@ -328,12 +329,12 @@ test "crystal recipes respect empty and unavailable server tags instead of baked
         assert !ing_matches(cat, ingredient, basic)
         marrow.sim_set_resolved_tags_available(sim, false)
         assert !ing_matches(cat, ingredient, master)
-        assert first_tag_item(ingredient.hash).is_none()
+        assert tag_output(ingredient.hash, 0u64).is_none()
         marrow.sim_set_resolved_tags_available(sim, true)
         assert ing_matches(cat, ingredient, master)
         marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, name, [])
         assert !ing_matches(cat, ingredient, master)
-        assert first_tag_item(ingredient.hash).is_none()
+        assert tag_output(ingredient.hash, 0u64).is_none()
     }
 }
 

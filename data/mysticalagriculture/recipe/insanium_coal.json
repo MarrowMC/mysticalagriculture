@@ -1,0 +1,11 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "minecraft:coal",
+    "mysticalagriculture:insanium_essence",
+    "mysticalagriculture:insanium_essence"
+  ],
+  "result": {
+    "id": "mysticalagriculture:insanium_coal"
+  }
+}

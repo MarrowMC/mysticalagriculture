@@ -1,5 +1,8 @@
 {
   "mod": "farmersdelight",
+  "integrations": {
+    "crops": ["tin"]
+  },
   "plants": {
     "cabbages": {
       "property": "age",

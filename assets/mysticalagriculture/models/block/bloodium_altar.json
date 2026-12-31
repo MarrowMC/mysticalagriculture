@@ -1,0 +1,7 @@
+{
+  "parent": "mysticalagriculture:block/awakening_altar",
+  "textures": {
+    "3": "mysticalagriculture:block/bloodium_block",
+    "particle": "mysticalagriculture:block/bloodium_block"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "ABC",
+    " S ",
+    " S "
+  ],
+  "key": {
+    "A": "mysticalagriculture:tertium_axe",
+    "B": "mysticalagriculture:tertium_pickaxe",
+    "C": "mysticalagriculture:tertium_shovel",
+    "S": "#c:rods/wooden"
+  },
+  "result": {
+    "id": "mysticalagriculture:tertium_paxel"
+  }
+}

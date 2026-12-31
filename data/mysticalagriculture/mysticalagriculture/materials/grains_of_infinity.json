@@ -1,0 +1,9 @@
+{
+  "tag": "c:grains_of_infinity",
+  "recipes": [
+    {
+      "shape": "row",
+      "count": 8
+    }
+  ]
+}

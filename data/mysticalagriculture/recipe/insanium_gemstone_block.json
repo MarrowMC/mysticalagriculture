@@ -1,0 +1,14 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "###",
+    "###",
+    "###"
+  ],
+  "key": {
+    "#": "mysticalagriculture:insanium_gemstone"
+  },
+  "result": {
+    "id": "mysticalagriculture:insanium_gemstone_block"
+  }
+}

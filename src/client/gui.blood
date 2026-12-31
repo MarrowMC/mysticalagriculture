@@ -203,13 +203,13 @@ priv fn g_spawner_preview(rb: MaRecipeBook, input: MaStack, lx: f32, ty: f32, mx
     "${name} (${whole}.${frac / 10u32}${frac % 10u32}%)"
 }
 
-/// Renders one of the 8 Mystical Agriculture container screens.
+/// Renders a native Mystical Agriculture container screen.
 pub fn render_node_screen(
     cat: MaCatalog,
     rb: MaRecipeBook,
     cfg: MaConfig,
     n: MaNode,
-    ench_preview: MaStack,
+    preview: MaStack,
     pinv: [MaStack; 36],
     carried: MaStack,
     mx: f32,
@@ -273,9 +273,9 @@ pub fn render_node_screen(
         g_slot(th, "ma_en_0", n.slots[0u64], 0i32, lx + 16.0f32, ty + 40.0f32, mx, my, mut act, mut hovered)
         g_slot(th, "ma_en_1", n.slots[1u64], 1i32, lx + 38.0f32, ty + 40.0f32, mx, my, mut act, mut hovered)
         g_slot(th, "ma_en_2", n.slots[2u64], 2i32, lx + 78.0f32, ty + 40.0f32, mx, my, mut act, mut hovered)
-        let p: f32 = if stack_is_empty(ench_preview) { 0.0f32 } else { 1.0f32 }
+        let p: f32 = if stack_is_empty(preview) { 0.0f32 } else { 1.0f32 }
         kit_vanilla.mc_progress_arrow_sdk("ma_en_arr", p, lx + 104.0f32, ty + 41.0f32)
-        g_slot(th, "ma_en_out", ench_preview, VSLOT_ENCH_OUT, lx + 138.0f32, ty + 40.0f32, mx, my, mut act, mut hovered)
+        g_slot(th, "ma_en_out", preview, VSLOT_ENCH_OUT, lx + 138.0f32, ty + 40.0f32, mx, my, mut act, mut hovered)
     } else if be_is_powered(n.kind) {
         // CSlot coordinates refer to the item, one pixel inside its 18px frame.
         g_draw_energy(cat, n, lx, ty, mx, my, mut energy_tip)
@@ -288,7 +288,26 @@ pub fn render_node_screen(
         g_draw_flame(lx + 31.0f32, ty + 39.0f32, g_ratio(n.fuel_left, n.fuel_item_value))
         let show_fuel = n.fuel_left > 0i32 || n.kind == BE_HARVESTER || n.kind == BE_SOUL_EXTRACTOR
         fuel_tip = show_fuel && g_in_rect(mx, my, lx + 31.0f32, ty + 40.0f32, 14.0f32, 13.0f32)
-        if n.kind == BE_HARVESTER {
+        if n.kind == BE_INFUSER {
+            // Six input slots (Inferium–Insanium) and six output buttons
+            // (Prudentium–Bloodium). No physical slot or packet IDs move.
+            let ceiling = active_crop_tier(cat).to_u64()
+            let tier = 1u64
+            while tier < CROP_TIER_BLOODIUM.to_u64() {
+                let x = lx + 54.0f32 + (tier - 1u64).to_f32() * 19.0f32
+                let target = tier + 1u64
+                let item = infuser_essence(cat, target)
+                if target <= ceiling || preview.item_hash == item {
+                    if item == preview.item_hash { g_fill(x - 1.0f32, ty + 26.0f32, 20.0f32, 20.0f32, 0x288639FFu32) }
+                    g_slot(th, "ma_target_${target}", stack_new(item, 1u32, 0u32), VSLOT_INFUSER_BASE + target.to_i32(), x, ty + 27.0f32, mx, my, mut act, mut hovered)
+                }
+                g_slot(th, "ma_tier_${tier}", n.slots[tier], tier.to_i32(), x, ty + 48.0f32, mx, my, mut act, mut hovered)
+                tier += 1u64
+            }
+            g_slot(th, "ma_crystal", n.slots[0u64], 0i32, lx + 76.0f32, ty + 75.0f32, mx, my, mut act, mut hovered)
+            kit_vanilla.mc_progress_arrow_sdk("ma_m_arr", g_ratio(n.progress, processing_time(cat, n)), lx + 100.0f32, ty + 75.0f32)
+            g_slot(th, "ma_m_out", n.slots[8u64], 8i32, lx + 131.0f32, ty + 75.0f32, mx, my, mut act, mut hovered)
+        } else if n.kind == BE_HARVESTER {
             let i: u64 = 0u64
             while i < 15u64 {
                 let x = lx + 79.0f32 + (i % 5u64).to_f32() * 18.0f32

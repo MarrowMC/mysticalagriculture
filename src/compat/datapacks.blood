@@ -34,8 +34,9 @@ priv fn report_seed_conflicts(cat: MaCatalog, mut report: PackReport) {
     let i = 0u64
     while i < cat.crops.len() {
         let crop: view CropSpec = cat.crops[i]
-        if crop.enabled && !crop.is_mob && crop.id != "inferium" {
-            let key = "${crop.tier_val}:${crop.mat_kind}:${crop.mat_hash}"
+        let material = crop.rule.material
+        if crop.enabled && material.kind != ING_SOUL_JAR && !starter_crop(crop) {
+            let key = "${crop.tier_val}:${material.kind}:${material.hash}"
             if first.lookup(key) is .Some(winner) {
                 if i >= start {
                     let prior: view CropSpec = cat.crops[winner]
@@ -49,11 +50,11 @@ priv fn report_seed_conflicts(cat: MaCatalog, mut report: PackReport) {
     }
 }
 
-priv fn log_pack_report(st: MaLiveState, revision: u64, preferences: u64, report: PackReport) needs { marrow.Core } {
+priv fn log_pack_report(st: MaLiveState, revision: u64, preferences: u64, ore_groups: u64, report: PackReport) needs { marrow.Core } {
     let added = st.cat.crops.len() - st.cat.crop_index.builtin_count
     let plants = st.cat.plants.len()
-    if added + plants + preferences + report.total > 0u64 {
-        marrow.Core.log(.Info, "Pack revision ${revision}: ${added} addon crops, ${plants} plants, ${preferences} output preferences, ${report.total} warnings (showing up to 12)")
+    if added + plants + preferences + ore_groups + report.total > 0u64 {
+        marrow.Core.log(.Info, "Pack revision ${revision}: ${added} addon crops, ${plants} plants, ${preferences} output preferences, ${ore_groups} ore overrides, ${report.total} warnings (showing up to 12)")
         let i = 0u64
         while i < report.warnings.len() {
             marrow.Core.log(.Warn, report.warnings[i])
@@ -62,19 +63,55 @@ priv fn log_pack_report(st: MaLiveState, revision: u64, preferences: u64, report
     }
 }
 
+priv fn apply_seed_recipes(mut st: MaLiveState, selection: CropSelection) {
+    refresh_seed_recipes(st.cat, mut st.rb)
+    refresh_crux_recipes(st.cat, mut st.rb, selection)
+    refresh_mob_bindings(mut st.cat, mut st.rb, selection)
+}
+
 // Returns whether connected clients need a new vessel palette.
-priv fn refresh_datapacks(mut st: MaLiveState) -> bool needs { marrow.Core, marrow.Data, marrow.WorldRead } {
+priv fn refresh_datapacks(mut st: MaLiveState) -> bool needs { marrow.Core, marrow.Data, marrow.WorldRead, marrow.WorldWrite } {
     let revision = marrow.Data.data_revision()
     if st.datapack_revision == .Some(revision) { return false }
     let .Some(effective) = block_tag_members(ma_hash("always_effective_farmland")) else { return false }
     let .Some(sickle) = block_tag_members(ma_hash("mineable/sickle")) else { return false }
     let .Some(crops) = block_tag_members(mc_hash("crops")) else { return false }
-    let .Some(files) = discover_rules(".json") else { return false }
+    let .Some(files) = discover_rules() else { return false }
     let .Some(colors) = load_vessel_colors(files.colors.view_of()) else { return false }
     let report = PackReport { warnings: Vec.new<str>(), total: 0u64 }
-    let .Some(extra) = load_farming_pack(files, mut report) else { return false }
-    let .Some(outputs) = load_output_rules(files.outputs.view_of(), st.rb.conversions.view_of(), mut report) else { return false }
+    let .Some(selection) = load_selection(files, mut report) else { return false }
+    if !bind_materials(st.cat, files, mut selection, true, mut report) { return false }
+    let .Some(extra) = load_farming_pack(files, mut report, crop_tier_limit(selection.agradditions, selection.bloodium)) else { return false }
+    let custom_names = Map.new<u64, str>()
+    let .Some(ores) = load_ore_rules(files.ores.view_of(), st.cat, extra.crops.view_of(), mut custom_names, mut report) else { return false }
+    let .Some(conversions) = load_conversions(st.cat, mut selection, mut report) else { return false }
+    let tags = Map.new<u64, str>()
+    for row in conversions {
+        if row.result.kind == ING_TAG { tags.insert(row.result.hash, row.tag_name.clone()) }
+    }
+    let ore_groups = ores.replaced.len()
+    let infusions = build_ore_infusions(move ores)
+    for row in infusions.rows {
+        if row.result.kind != ING_TAG { continue }
+        if cat_find_crop_by_essence(st.cat, row.essence) is .Some(ci) {
+            let crop: view CropSpec = st.cat.crops[ci]
+            if !crop_selected(crop, selection) { continue }
+            tags.insert(row.result.hash, custom_names.lookup(row.result.hash) ?? "c:ores/${crop.id}")
+        } else if custom_names.lookup(row.result.hash) is .Some(name) {
+            tags.insert(row.result.hash, move name)
+        }
+    }
+    let .Some(outputs) = load_output_rules(files.outputs.view_of(), tags, mut report) else { return false }
     if revision != marrow.Data.data_revision() { return false }
+    refresh_crop_availability(mut st.cat, selection, false)
+    apply_seed_recipes(mut st, selection)
+    invalidate_creative_tab(mut st.settings)
+    for index in 0u64..infusions.rows.len() {
+        let result = infusions.rows[index].result
+        if result.kind == ING_TAG { infusions.rows[index].preferred = outputs.lookup(result.hash) ?? 0u64 }
+    }
+    st.rb.ore_infusion = move infusions
+    st.rb.conversions = move conversions
     replace_addon_crops(mut st.cat, mut st.rb, mut extra.crops)
     st.cat.plants = move extra.plants
     let i = 0u64
@@ -89,8 +126,9 @@ priv fn refresh_datapacks(mut st: MaLiveState) -> bool needs { marrow.Core, marr
     st.cat.growth_blocks = move crops
     let changed = colors != st.cat.vessel_colors
     st.cat.vessel_colors = colors
+    report_selection(st.cat, files, selection, mut report)
     report_seed_conflicts(st.cat, mut report)
-    log_pack_report(st, revision, outputs.len(), report)
+    log_pack_report(st, revision, outputs.len(), ore_groups, report)
     changed
 }
 
@@ -102,5 +140,8 @@ priv fn reset_datapacks(mut st: MaLiveState) {
     st.cat.growth_blocks.clear()
     st.cat.plants.clear()
     st.rb.conversions.clear()
+    clear_mob_bindings(mut st.cat, mut st.rb)
+    st.rb.ore_infusion = build_ore_infusions(no_ore_overrides())
+
     st.cat.vessel_colors = DEFAULT_VESSEL_COLORS
 }

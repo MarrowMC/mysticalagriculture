@@ -1,0 +1,15 @@
+{
+  "tag": "c:ingots/draconium_awakened",
+  "recipes": [
+    {
+      "shape": "full",
+      "output": "c:nuggets/draconium_awakened",
+      "count": 3
+    }
+  ],
+  "crux": {
+    "top": "c:dragon_hearts",
+    "side": "c:storage_blocks/draconium_awakened",
+    "bottom": "c:storage_blocks/draconium_awakened"
+  }
+}

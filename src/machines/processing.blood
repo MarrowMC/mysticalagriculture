@@ -1,24 +1,21 @@
 namespace mysticalagriculture
 
-// Tag lookup returns the total size even when only the first member is requested.
 // Never manufacture a particular provider's ore from a common material tag.
 priv fn ore_output(cat: MaCatalog, r: OreInfusionRecipe) -> Option<u64> needs { marrow.WorldRead, marrow.Data } {
     let .Some(idx) = cat_find_crop_by_essence(cat, r.essence) else { return .None }
     let crop: view CropSpec = cat.crops[idx]
     if !crop.enabled { return .None }
     if r.result.kind == ING_TAG {
-        return first_tag_item(r.result.hash)
+        return tag_output(r.result.hash, r.preferred)
     }
-    if !crop.core_vanilla && marrow.WorldRead.item_to_block(r.result.hash).is_none() { return .None }
+    if !(crop.rule.source is .Base) && marrow.WorldRead.item_to_block(r.result.hash).is_none() { return .None }
     .Some(r.result.hash)
 }
 
 priv fn ore_infuser_is_input(cat: MaCatalog, rb: MaRecipeBook, item_hash: u64) -> bool needs { marrow.WorldRead, marrow.Data } {
-    let i: u64 = 0u64
-    while i < rb.ore_infusion.len() {
-        let r = rb.ore_infusion[i]
-        if (item_hash == r.base || item_hash == r.essence) && ore_output(cat, r).is_some() { return true }
-        i += 1u64
+    let .Some(candidates) = rb.ore_infusion.inputs.get_view(item_hash) else { return false }
+    for index in candidates {
+        if ore_output(cat, rb.ore_infusion.rows[index]).is_some() { return true }
     }
     false
 }
@@ -31,11 +28,16 @@ priv fn matches_machine_input(cat: MaCatalog, rb: MaRecipeBook, kind: u8, input:
         BE_SOUL_EXTRACTOR => match_soul_extraction(cat, rb, input).is_some(),
         BE_SPAWNER => match_spawner(cat, rb, input).is_some(),
         BE_ORE_INFUSER => ore_infuser_is_input(cat, rb, input.item_hash),
+        BE_INFUSER => cat.automation_enabled && infuser_input_slot(cat, input.item_hash).is_some(),
         _ => false,
     }
 }
 
 pub fn machine_accepts_input(cat: MaCatalog, rb: MaRecipeBook, kind: u8, face: u8, input: MaStack, fuel: bool) -> bool needs { marrow.WorldRead, marrow.Data } {
+    if kind == BE_INFUSER {
+        if face == 1u8 { return matches_machine_input(cat, rb, kind, input) }
+        return cat.automation_enabled && face >= 2u8 && face <= 5u8 && fuel
+    }
     if kind == BE_ORE_INFUSER {
         if face >= 2u8 && fuel { return true }
     } else if face != 1u8 || (kind != BE_REPROCESSOR && kind != BE_SOUL_EXTRACTOR && kind != BE_SPAWNER) {
@@ -156,22 +158,16 @@ priv fn processing_job(mut batch: ProcessingTick, cat: MaCatalog, rb: MaRecipeBo
     if n.kind != BE_ORE_INFUSER { return .None }
     let other = n.slots[1u64]
     if stack_is_empty(other) { return .None }
-    let i: u64 = 0u64
-    while i < rb.ore_infusion.len() {
-        let r = rb.ore_infusion[i]
-        let normal = input.item_hash == r.base && other.item_hash == r.essence && other.count >= r.cost
-        let swapped = other.item_hash == r.base && input.item_hash == r.essence && input.count >= r.cost
-        if normal || swapped {
-            let .Some(result) = ore_output(cat, r) else { return .None }
-            return .Some(ProcessingJob {
-                output: stack_new(result, 1u32, 0u32),
-                take_first: if swapped { r.cost } else { 1u32 },
-                take_second: if swapped { 1u32 } else { r.cost }, ticks,
-            })
-        }
-        i += 1u64
-    }
-    .None
+    let .Some(r) = find_ore_recipe(rb.ore_infusion, input.item_hash, other.item_hash) else { return .None }
+    let swapped = input.item_hash == r.essence
+    let available = if swapped { input.count } else { other.count }
+    if available < r.cost { return .None }
+    let .Some(result) = ore_output(cat, r) else { return .None }
+    .Some(ProcessingJob {
+        output: stack_new(result, 1u32, 0u32),
+        take_first: if swapped { r.cost } else { 1u32 },
+        take_second: if swapped { 1u32 } else { r.cost }, ticks,
+    })
 }
 
 /// Advance one paid tick. Output congestion pauses a job; missing ingredients reset it.

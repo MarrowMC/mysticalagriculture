@@ -7,7 +7,7 @@ priv fn set_named_block(pos: PosKey, name: str) -> bool needs { marrow.WorldRead
 }
 
 priv fn crop_state(spec: CropSpec, age: i32) -> Option<u32> needs { marrow.WorldRead } {
-    let stage = std.num.clamp(age, 0i32, 7i32)
+    let stage = std.num.clamp(age, 0i32, CROP_MATURE_AGE)
     marrow.WorldRead.block_state_id("${spec.key}_crop[age=${stage}]")
 }
 
@@ -40,7 +40,8 @@ priv fn crop_soil(cat: MaCatalog, hash: u64) -> CropSoil {
 
 @budget(max_heap_allocs: 0)
 priv fn crop_effective_farmland(crop_tier_val: u8, soil: CropSoil) -> bool {
-    soil.always_effective || (soil.tier != 0u8 && soil.tier == crop_tier_val)
+    let required = crop_material(crop_tier_val)
+    soil.always_effective || (soil.tier != 0u8 && soil.tier == required)
 }
 
 /// Maps a soil `moisture` value (`-1` when the state has no `moisture` property) to its vanilla
@@ -63,16 +64,16 @@ pub fn crop_growth_denom(center_soil: u8, adj_soil_sum: u32, same_ew: bool, same
     (numerator / units) + 1u32
 }
 
-priv fn crop_farmland_allows(crop_id: str, crop_tier_val: u8, soil: CropSoil, requires_effective: bool) -> bool {
-    !requires_effective || crop_id == "inferium" || crop_effective_farmland(crop_tier_val, soil)
-}
-
 pub fn crop_can_grow(cat: MaCatalog, cfg: MaConfig, crop_idx: u64, pos: PosKey) -> bool needs { marrow.WorldRead } {
-    if !cfg.requires_effective_farmland { return true }
     let crop: view CropSpec = cat.crops[crop_idx]
-    if crop.id == "inferium" { return true }
+    if !crop.enabled { return false }
+    if crop.crux_hash != 0u64 {
+        let base = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y - 2i32, pos.z)
+        if state_block_hash(base) != crop.crux_hash { return false }
+    }
+    if !cfg.requires_effective_farmland || starter_crop(crop) { return true }
     let below = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y - 1i32, pos.z)
-    crop_farmland_allows(crop.id, crop.tier_val, crop_soil(cat, state_block_hash(below)), cfg.requires_effective_farmland)
+    crop_effective_farmland(crop.tier_val, crop_soil(cat, state_block_hash(below)))
 }
 
 // The mirror lays out X, then Z, then Y: soil occupies 0..9 and plants 9..18.
@@ -132,7 +133,7 @@ pub fn try_random_tick_ma_crop(
     sid: u32,
 ) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
     let age: i32 = state_int_prop(sid, "age")
-    if age < 0i32 || age >= 7i32 { return false }
+    if age < 0i32 || age >= CROP_MATURE_AGE { return false }
     if !crop_can_grow(cat, cfg, crop_idx, pos) { return false }
     let (bl, sl) = marrow.WorldRead.light_at(pos.dim, pos.x, pos.y, pos.z)
     let light: u8 = if bl > sl { bl } else { sl }

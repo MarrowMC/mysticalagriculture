@@ -46,6 +46,8 @@ pub const SCREEN_SPAWNER: u16 = 3907u16
 pub const SCREEN_ORE_INFUSER: u16 = 3908u16
 /// Native configuration screen ID.
 pub const SCREEN_CONFIG: u16 = 3909u16
+/// Automatic essence Infuser; existing screen IDs stay stable.
+pub const SCREEN_INFUSER: u16 = 3910u16
 
 /// Network channel names.
 pub const MA_CHAN_C2S: str = "mysticalagriculture:c2s"
@@ -72,11 +74,67 @@ pub const MAX_PENDING_DROPS_BYTES: u64 = 8_388_608u64
 pub const EXP_CAPSULE_MAX: i32 = 1200i32
 /// Maximum essence count stored in one Essence Vessel.
 pub const ESSENCE_VESSEL_CAP: u32 = 40u32
+/// Four matching inputs flank the crystal for every essence upgrade.
+priv const ESSENCE_UPGRADE_COST: u32 = 4u32
 /// Maximum ingredient stack size in Enchanter slots 0 and 1.
 pub const ENCHANTER_SLOT_CAP: u32 = 512u32
 /// Solid fuel tick-to-FE multiplier (matches upstream `FUEL_TICK_MULTIPLIER`).
 pub const FUEL_TICK_MULT: i32 = 20i32
-/// Base FE capacity of all 6 powered machines.
+/// Elemental crop tier ordinal (uses Inferium for soil and seed recipes).
+pub const TIER_ELEMENTAL: u8 = 0u8
+/// Inferium tier ordinal (shared by crops, gear, machines and soil).
+pub const TIER_INFERIUM: u8 = 1u8
+/// Prudentium tier ordinal (shared by crops, gear, machines and soil).
+pub const TIER_PRUDENTIUM: u8 = 2u8
+/// Tertium tier ordinal (shared by crops, gear, machines and soil).
+pub const TIER_TERTIUM: u8 = 3u8
+/// Imperium tier ordinal (shared by crops, gear, machines and soil).
+pub const TIER_IMPERIUM: u8 = 4u8
+/// Supremium tier ordinal (shared by crops, gear, machines and soil).
+pub const TIER_SUPREMIUM: u8 = 5u8
+/// Awakened Supremium gear and soil ordinal (crop progression skips this branch).
+pub const TIER_AWAKENED: u8 = 6u8
+/// Insanium crop progression tier ordinal.
+pub const CROP_TIER_INSANIUM: u8 = 6u8
+/// Bloodium crop progression tier ordinal.
+pub const CROP_TIER_BLOODIUM: u8 = 7u8
+/// Insanium material and farmland ordinal (kept distinct from `TIER_AWAKENED`).
+pub const SOIL_INSANIUM: u8 = 7u8
+/// Bloodium material and farmland ordinal.
+pub const SOIL_BLOODIUM: u8 = 8u8
+
+priv fn crop_tier_limit(agradditions: bool, bloodium: bool) -> u8 {
+    if !agradditions { TIER_SUPREMIUM } else if bloodium { CROP_TIER_BLOODIUM } else { CROP_TIER_INSANIUM }
+}
+
+// Crop tier and material ordinal are separate: the sixth material is still
+// Awakened Supremium in saves, equipment recipes and the farmland registry.
+priv fn crop_material(tier: u8) -> u8 {
+    match tier {
+        CROP_TIER_INSANIUM => SOIL_INSANIUM,
+        CROP_TIER_BLOODIUM => SOIL_BLOODIUM,
+        _ => tier,
+    }
+}
+
+priv fn material_crop_tier(material: u8) -> u8 {
+    match material {
+        SOIL_INSANIUM => CROP_TIER_INSANIUM,
+        SOIL_BLOODIUM => CROP_TIER_BLOODIUM,
+        TIER_AWAKENED => TIER_SUPREMIUM,
+        _ => material,
+    }
+}
+
+/// Uses in ascending input-tier order. Zero means unlimited for that tier.
+pub const DEFAULT_CRYSTAL_LIMITS: [u32; 5] = [256u32, 512u32, 1024u32, 2048u32, 4096u32]
+
+/// Default Wither drop chance for Withering Soul, in basis points (35%).
+pub const DEFAULT_WITHERING_SOUL_BPS: u32 = 3500u32
+/// Default Ender Dragon drop count for Dragon Scales.
+pub const DEFAULT_DRAGON_SCALES: u32 = 8u32
+
+/// Base FE capacity of powered machines.
 pub const BASE_FUEL_CAP: i32 = 80000i32
 /// Infusion and Awakening altar craft duration in ticks.
 pub const ALTAR_CRAFT_TICKS: i32 = 100i32
@@ -122,7 +180,7 @@ pub const ATYPE_LEGGINGS: u32 = 1u32 << 18u32
 /// Boots augment category.
 pub const ATYPE_BOOTS: u32 = 1u32 << 19u32
 
-/// Block entity kind discriminants (13 upstream block entities).
+/// Persisted block entity kinds. Append new IDs, never repurpose one.
 pub const BE_NONE: u8 = 0u8
 /// Infusion Pedestal (1 slot, cap 1).
 pub const BE_INFUSION_PEDESTAL: u8 = 1u8
@@ -150,6 +208,8 @@ pub const BE_HARVESTER: u8 = 11u8
 pub const BE_SPAWNER: u8 = 12u8
 /// Ore Infuser (4 slots: 0..1 in, 2 fuel, 3 out + upgrade).
 pub const BE_ORE_INFUSER: u8 = 13u8
+/// Automatic essence Infuser (crystal, six inputs, fuel and output).
+pub const BE_INFUSER: u8 = 14u8
 
 /// Maximum inventory slots stored inline on a `MaNode` (Harvester uses 16).
 pub const NODE_MAX_SLOTS: u64 = 16u64
@@ -181,15 +241,17 @@ priv fn compound_ma_hash(prefix: str, suffix: str) -> u64 {
     hash.finish()
 }
 
-/// Returns the essence item hash for tier value `1..=6` (6 = awakened supremium).
+/// Gear/soil essence; seed recipes map the crop tier through crop_material first.
 pub fn tier_essence_hash(tier_val: u8) -> u64 {
     match tier_val {
-        1u8 => ma_hash("inferium_essence"),
-        2u8 => ma_hash("prudentium_essence"),
-        3u8 => ma_hash("tertium_essence"),
-        4u8 => ma_hash("imperium_essence"),
-        5u8 => ma_hash("supremium_essence"),
-        6u8 => ma_hash("awakened_supremium_essence"),
+        TIER_INFERIUM => ma_hash("inferium_essence"),
+        TIER_PRUDENTIUM => ma_hash("prudentium_essence"),
+        TIER_TERTIUM => ma_hash("tertium_essence"),
+        TIER_IMPERIUM => ma_hash("imperium_essence"),
+        TIER_SUPREMIUM => ma_hash("supremium_essence"),
+        TIER_AWAKENED => ma_hash("awakened_supremium_essence"),
+        SOIL_INSANIUM => ma_hash("insanium_essence"),
+        SOIL_BLOODIUM => ma_hash("bloodium_essence"),
         _ => ma_hash("inferium_essence"),
     }
 }
@@ -198,24 +260,28 @@ pub fn tier_essence_hash(tier_val: u8) -> u64 {
 @budget(max_heap_allocs: 0)
 pub fn tier_color_code(tier_val: u8) -> str {
     match tier_val {
-        1u8 => "§e",
-        2u8 => "§a",
-        3u8 => "§6",
-        4u8 => "§b",
+        TIER_INFERIUM => "§e",
+        TIER_PRUDENTIUM => "§a",
+        TIER_TERTIUM => "§6",
+        TIER_IMPERIUM => "§b",
+        CROP_TIER_INSANIUM => "§5",
+        CROP_TIER_BLOODIUM => "§4",
         _ => "§c",
     }
 }
 
-/// Returns the tier name prefix (`"inferium"`..`"awakened_supremium"`).
+/// Material prefix used by block and item registrations.
 @budget(max_heap_allocs: 0)
 pub fn tier_prefix(idx: u8) -> str {
     match idx {
-        1u8 => "inferium",
-        2u8 => "prudentium",
-        3u8 => "tertium",
-        4u8 => "imperium",
-        5u8 => "supremium",
-        6u8 => "awakened_supremium",
+        TIER_INFERIUM => "inferium",
+        TIER_PRUDENTIUM => "prudentium",
+        TIER_TERTIUM => "tertium",
+        TIER_IMPERIUM => "imperium",
+        TIER_SUPREMIUM => "supremium",
+        TIER_AWAKENED => "awakened_supremium",
+        SOIL_INSANIUM => "insanium",
+        SOIL_BLOODIUM => "bloodium",
         _ => "inferium",
     }
 }
@@ -232,6 +298,7 @@ pub fn be_screen_id(kind: u8) -> u16 {
         BE_HARVESTER => SCREEN_HARVESTER,
         BE_SPAWNER => SCREEN_SPAWNER,
         BE_ORE_INFUSER => SCREEN_ORE_INFUSER,
+        BE_INFUSER => SCREEN_INFUSER,
         _ => SCREEN_NONE,
     }
 }
@@ -253,14 +320,15 @@ pub fn be_slot_count(kind: u8) -> u64 {
         BE_HARVESTER => NODE_MAX_SLOTS,
         BE_SPAWNER => 2u64,
         BE_ORE_INFUSER => 4u64,
+        BE_INFUSER => 9u64,
         _ => 0u64,
     }
 }
 
-/// Returns `true` when `kind` is one of the 6 FE-powered, upgradeable machines.
+/// Returns `true` when `kind` is one of the FE-powered, upgradeable machines.
 @budget(max_heap_allocs: 0)
 pub fn be_is_powered(kind: u8) -> bool {
-    kind >= BE_FURNACE && kind <= BE_ORE_INFUSER
+    kind >= BE_FURNACE && kind <= BE_INFUSER
 }
 
 /// Returns the block path string for a powered machine `kind` (for `running` blockstate sync).
@@ -273,6 +341,7 @@ pub fn be_block_path(kind: u8) -> str {
         BE_HARVESTER => "harvester",
         BE_SPAWNER => "soulium_spawner",
         BE_ORE_INFUSER => "ore_infuser",
+        BE_INFUSER => "infuser",
         _ => "",
     }
 }

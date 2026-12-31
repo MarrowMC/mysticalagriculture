@@ -1,10 +1,6 @@
 {
   "replace": false,
   "values": [
-    "mysticalagriculture:watering_can",
-    {
-      "id": "pickletweaks:watering_can",
-      "required": false
-    }
+    "mysticalagriculture:watering_can"
   ]
 }

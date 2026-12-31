@@ -3,50 +3,6 @@ namespace mysticalagriculture
 // Static recipe tables migrated from Mystical Agriculture
 // Smelting and fuel are live host lookups, not copies of vanilla tables.
 
-/// Empty ingredient slot.
-pub const ING_EMPTY: u8 = 0u8
-/// Exact item ID hash match.
-pub const ING_ITEM: u8 = 1u8
-/// Item registry tag match.
-pub const ING_TAG: u8 = 2u8
-/// Full Soul Jar matching `aux` (`soul_idx`).
-pub const ING_SOUL_JAR: u8 = 3u8
-/// Full Experience Capsule (`1200` XP).
-pub const ING_XP_CAP: u8 = 4u8
-
-/// Compact recipe ingredient predicate.
-@derive(Copy, Eq)
-pub struct IngSpec {
-    /// Discriminant (`ING_*`).
-    pub kind: u8
-    /// Soul type index for `ING_SOUL_JAR`, else `0`.
-    pub aux: u8
-    /// Primary item or tag hash.
-    pub hash: u64
-}
-
-/// Returns an empty `IngSpec`.
-@budget(max_heap_allocs: 0)
-pub fn ing_empty() -> IngSpec {
-    IngSpec { kind: ING_EMPTY, aux: 0u8, hash: 0u64 }
-}
-pub fn ing_item(h: u64) -> IngSpec {
-    IngSpec { kind: ING_ITEM, aux: 0u8, hash: h }
-}
-pub fn ing_tag(h: u64) -> IngSpec {
-    IngSpec { kind: ING_TAG, aux: 0u8, hash: h }
-}
-/// Builds a full-soul-jar ingredient predicate.
-@budget(max_heap_allocs: 0)
-pub fn ing_soul_jar(soul_idx: u8) -> IngSpec {
-    IngSpec { kind: ING_SOUL_JAR, aux: soul_idx, hash: 0u64 }
-}
-/// Builds a full-experience-capsule ingredient predicate.
-@budget(max_heap_allocs: 0)
-pub fn ing_xp_cap() -> IngSpec {
-    IngSpec { kind: ING_XP_CAP, aux: 0u8, hash: 0u64 }
-}
-
 /// One Infusion Altar recipe (center input + up to 8 unordered pedestal inputs).
 pub struct InfusionRecipe {
     /// Center altar input.
@@ -67,6 +23,9 @@ pub struct InfusionRecipe {
 
 /// One Awakening Altar recipe (center + 4 pedestals + 4 essence vessels).
 pub struct AwakeningRecipe {
+    pub required_tier: u8 = 0u8
+    /// Consume even an item that normally returns itself, e.g. the Master Crystal.
+    pub consume_center: bool = false
     /// Center altar input.
     pub input: IngSpec
     /// 4 cardinal pedestal ingredients.
@@ -147,19 +106,9 @@ pub struct SpawnerRecipe {
     pub total_weight: u32
 }
 
-/// One Ore Infuser recipe (2 sized ingredients -> ore block).
-@derive(Copy, Eq)
-pub struct OreInfusionRecipe {
-    pub base: u64
-    pub essence: u64
-    pub cost: u32
-    /// Exactly one item or tag. Tag outputs resolve against the mounted pack.
-    pub result: IngSpec
-}
-
-
 /// One shaped custom crafting recipe (crystal combine or component/damage transfer).
 pub struct ShapedCustomRecipe {
+    pub required_tier: u8 = 0u8
     /// Canonical recipe ID hash matching `marrow:custom_crafting` `id`.
     pub id_hash: u64
     /// Pattern width (`1..=3`).
@@ -181,6 +130,7 @@ pub struct ShapedCustomRecipe {
 /// One shapeless `farmland_till` recipe (hoe + dirt + optional essence).
 @derive(Copy, Eq)
 pub struct FarmlandTillSpec {
+    pub required_tier: u8 = 0u8
     /// Canonical recipe ID hash.
     pub id_hash: u64
     /// Optional essence item hash (`0` for plain `minecraft:farmland`).
@@ -198,15 +148,26 @@ pub struct EssenceConversion {
     pub extra: IngSpec
     pub result: IngSpec
     pub count: u32
+    /// Preserve the resource ID for diagnostics; matching uses result.hash.
+    pub tag_name: str = ""
     /// A pack may prefer a member of an output tag, never change the tag itself.
     pub preferred: u64
+}
+
+@derive(Copy, Eq)
+priv struct CruxRecipe {
+    seed: u64
+    top: IngSpec
+    side: IngSpec
+    bottom: IngSpec
 }
 
 /// Complete compiled recipe book stored on the heap inside `MaLiveState`.
 pub struct MaRecipeBook {
     /// Static altar recipes followed by seed recipes in crop registry order.
     pub infusion: Vec<InfusionRecipe>
-    /// Awakening Altar recipes (19).
+    cruxes: Vec<CruxRecipe>
+    /// Awakening Altar recipes.
     pub awakening: Vec<AwakeningRecipe>
     /// Enchanter recipes (43).
     pub enchanter: Vec<EnchanterRecipe>
@@ -218,12 +179,12 @@ pub struct MaRecipeBook {
     pub spawn_pool: Vec<SpawnWeight>
     /// Soulium Spawner recipes (22).
     pub spawner: Vec<SpawnerRecipe>
-    /// Ore Infuser recipes (18 vanilla + 3 fixed-id modded; 18 tag results).
-    pub ore_infusion: Vec<OreInfusionRecipe>
-    /// Shaped custom crafting recipes (8 crystal + 86 transfer = 94).
+    /// Compiled Ore Infuser inputs and per-crop replacements.
+    pub ore_infusion: OreInfusions
+    /// Shaped custom crafting recipes with crystal wear or component transfer.
     pub shaped_custom: Vec<ShapedCustomRecipe>
     /// Optional mod and common-tag conversions loaded for the current world.
     pub conversions: Vec<EssenceConversion>
-    /// Shapeless farmland-till recipes (7).
+    /// Shapeless farmland-till recipes.
     pub farmland_till: Vec<FarmlandTillSpec>
 }

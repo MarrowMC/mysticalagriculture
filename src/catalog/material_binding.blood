@@ -1,0 +1,28 @@
+namespace mysticalagriculture
+
+// Resolved keys, not provider names or the current first tag member. The
+// crafting callback rechecks membership against the live server snapshot.
+priv struct MaterialBinding {
+    tag: u64
+    outputs: Vec<MaterialOutput>
+    crux: Option<CruxTags>
+    mob: Option<MobBinding> = .None
+}
+
+@derive(Copy)
+priv struct MobBinding {
+    entity: u64
+    extraction: IngSpec
+}
+
+@derive(Copy)
+priv struct CruxTags { top: u64, side: u64, bottom: u64 }
+
+priv struct MaterialOutput {
+    pattern: str
+    width: u8
+    center: IngSpec
+    tag: u64
+    tag_name: str
+    count: u32
+}

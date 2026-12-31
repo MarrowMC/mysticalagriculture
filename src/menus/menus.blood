@@ -14,7 +14,9 @@ pub fn menu_node(st: MaLiveState, i: u64) -> Option<u64> needs { marrow.WorldRea
     let distance = dx * dx + dy * dy + dz * dz
     if !std.f64.is_finite(distance) || distance > MAX_REACH_SQ { return .None }
     let .Some(ni) = world_find_node(st.world, pos) else { return .None }
-    if be_screen_id(st.world.nodes[ni].kind) != st.menus[i].screen { return .None }
+    let kind = st.world.nodes[ni].kind
+    if kind == BE_INFUSER && !st.cat.automation_enabled { return .None }
+    if be_screen_id(kind) != st.menus[i].screen { return .None }
     .Some(ni)
 }
 
@@ -75,7 +77,9 @@ pub fn sync_menus(mut st: MaLiveState) needs { marrow.WorldRead, marrow.WorldWri
         }
         menu_sync_inventory(mut menu, st.server_tick, false)
         let node = st.world.nodes[ni]
-        if node.kind == BE_ENCHANTER && node != menu.sent.node {
+        if node.kind == BE_INFUSER {
+            menu.preview = stack_new(infuser_essence(st.cat, infuser_target(node)), 1u32, 0u32)
+        } else if node.kind == BE_ENCHANTER && node != menu.sent.node {
             menu_refresh_preview(st, mut menu, node)
         }
         let next = MenuView {

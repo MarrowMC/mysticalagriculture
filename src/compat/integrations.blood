@@ -1,0 +1,89 @@
+namespace mysticalagriculture
+
+// Only the pack-wide selection file can activate bundled integrations. The
+// winning resource replaces the complete list, including when it is empty.
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct IntegrationFile {
+    @std.Json(omit_empty) crops: Vec<str>
+    @std.Json(omit_empty) conversions: Vec<str>
+    @std.Json(omit_empty) modules: Vec<str>
+    @std.Json(omit_empty) tiers: Map<str, u8>
+    @std.Json(omit_empty) crystal_uses: Map<str, u32>
+    fertilizable_tier_six: bool = false
+    fertilizable_tier_seven: bool = false
+    withering_soul_chance_bps: u32 = DEFAULT_WITHERING_SOUL_BPS
+    dragon_scales: u32 = DEFAULT_DRAGON_SCALES
+}
+
+priv fn parse_selection(raw: [u8]) -> Option<CropSelection> {
+    let .Ok { value: text } = try std.text.from_utf8_slice(raw) else { return .None }
+    let .Ok { value: input } = try std.json.decode<IntegrationFile>(text) else { return .None }
+    let selection = no_integrations()
+    for name in input.modules {
+        if name == "agradditions" && !selection.agradditions { selection.agradditions = true }
+        else if name == "bloodium" && !selection.bloodium { selection.bloodium = true }
+        else if name == "automation" && !selection.automation { selection.automation = true }
+        else if name == "tiered_crystals" && !selection.tiered_crystals { selection.tiered_crystals = true }
+        else { return .None }
+    }
+    if selection.bloodium && !selection.agradditions { return .None }
+    let ceiling = crop_tier_limit(selection.agradditions, selection.bloodium)
+    for (name, limit) in input.crystal_uses.entries() {
+        let tier = TIER_INFERIUM
+        while tier <= TIER_SUPREMIUM && tier_prefix(tier) != name { tier += 1u8 }
+        if tier > TIER_SUPREMIUM || limit > 2147483647u32 { return .None }
+        selection.crystal_limits[tier.to_u64() - 1u64] = limit
+    }
+    if input.withering_soul_chance_bps > 10000u32 || input.dragon_scales > 64u32 { return .None }
+    selection.withering_soul_chance_bps = input.withering_soul_chance_bps
+    selection.dragon_scales = input.dragon_scales
+    selection.fertilizable_tier_six = input.fertilizable_tier_six
+    selection.fertilizable_tier_seven = input.fertilizable_tier_seven
+    for (id, tier) in input.tiers.entries() {
+        if !valid_key_part(id, false) || id == "inferium" || tier < TIER_INFERIUM || tier > ceiling { return .None }
+    }
+    selection.tiers = move input.tiers
+    for id in input.crops {
+        if !valid_key_part(id, false) || !selection.crops.insert(id.clone()) { return .None }
+    }
+    let seen = Set.new<u64>()
+    for id in input.conversions {
+        let .Some(key) = resource_key(id) else { return .None }
+        if key == mc_hash("air") || !seen.insert(key) { return .None }
+    }
+    selection.conversions = move input.conversions
+    .Some(move selection)
+}
+
+priv fn load_selection(files: PackFiles, mut report: PackReport) -> Option<CropSelection> needs { marrow.Data } {
+    let .Some(file) = files.selection else { return .Some(no_integrations()) }
+    let raw = Vec.new<u8>()
+    let .Some(n) = read_rule(file, mut raw) else { return .None }
+    if parse_selection(raw.view_of()[0u64..n]) is .Some(selection) { return .Some(move selection) }
+    pack_warning(mut report, file.id, "invalid integration selection, modules or progression options; no integrations enabled")
+    .Some(no_integrations())
+}
+
+// Explain selectors that had no effect without consulting the registry again.
+priv fn report_selection(cat: MaCatalog, files: PackFiles, selection: CropSelection, mut report: PackReport) {
+    let .Some(file) = files.selection else { return }
+    for (name, _) in selection.tiers.entries() {
+        if cat_find_crop_by_seed(cat, ma_hash("${name}_seeds")).is_none() { pack_warning(mut report, file.id, "unknown tier override: ${name}") }
+    }
+    for name in selection.crops.items() {
+        let .Some(idx) = cat_find_crop_by_seed(cat, ma_hash("${name}_seeds")) else {
+            pack_warning(mut report, file.id, "unknown crop: ${name}; use a bundled crop name")
+            continue
+        }
+        let crop: view CropSpec = cat.crops[idx]
+        if crop.rule.agradditions && !selection.agradditions {
+            pack_warning(mut report, file.id, "skipped ${name}: enable the agradditions module")
+        } else if !crop.enabled && crop.rule.source is .Mob {
+            pack_warning(mut report, file.id, "skipped ${name}: check materials/${name}.json, its entity and output tags")
+        } else if !crop.enabled {
+            pack_warning(mut report, file.id, "skipped ${name}: check materials/${name}.json and its input and output tags")
+        } else if crop.rule.source is .Base {
+            pack_warning(mut report, file.id, "${name} is already a base crop")
+        }
+    }
+}

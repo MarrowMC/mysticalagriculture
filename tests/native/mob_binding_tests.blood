@@ -1,0 +1,144 @@
+namespace mysticalagriculture
+
+priv const BLIZZ_RULE: str = "mysticalagriculture:mysticalagriculture/materials/blizz.json"
+priv const FROST_RULE: str = r#"{"tag":"c:rods/frost","entity":"winter:spirit","extraction":"winter:shard","recipes":[{"count":6}]}"#
+
+priv fn check_frost_route(entity: u64, shard: u64) needs { marrow.Core, marrow.WorldRead, marrow.Data } {
+    let .Some(lease) = claim_live_state() else { assert false; return }
+    defer marrow.state_release<MaStateAnchor>(move lease)
+    let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+    check_frost_mappings(sl[0u64].cat, sl[0u64].rb, entity, shard)
+}
+
+priv fn check_frost_mappings(cat: MaCatalog, book: MaRecipeBook, entity: u64, shard: u64) needs { marrow.WorldRead, marrow.Data } {
+    let .Some(ci) = cat_find_crop_by_seed(cat, ma_hash("blizz_seeds")) else { assert false; return }
+    assert cat.crops[ci].rule.material == ing_soul_jar(SOUL_BLIZZ)
+    assert cat.crops[ci].enabled == (entity != 0u64)
+    assert cat.souls[SOUL_BLIZZ.to_u64()].enabled == (entity != 0u64)
+    assert cat.souls[SOUL_BLIZZ.to_u64()].req_milli == 6000u32
+    assert cat_find_soul_for_entity(cat, mc_hash("pig")) == .Some(SOUL_PIG)
+    for key in [full_hash("winter:spirit"), full_hash("storm:wisp")] {
+        let found = cat_find_soul_for_entity(cat, key)
+        if key == entity { assert found == .Some(SOUL_BLIZZ) } else { assert found.is_none() }
+    }
+    for key in [full_hash("winter:shard"), full_hash("storm:dust")] {
+        let recipe = match_soul_extraction(cat, book, stack_new(key, 1u32, 0u32))
+        if key == shard {
+            let .Some(row) = recipe else { assert false; return }
+            assert row.soul_idx == SOUL_BLIZZ && row.souls_milli == 500u32
+        } else { assert recipe.is_none() }
+    }
+}
+
+test "mob bindings require opt-in and replace capture, extraction and tag outputs on reload" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let domain = marrow.DATA_DOMAIN_SERVER
+    let rod = full_hash("winter:rod")
+    let essence = ma_hash("blizz_essence")
+    let dust = full_hash("storm:dust")
+    marrow.sim_set_registry_ids(sim, mc_hash("entity_type"), ["winter:spirit", "storm:wisp"])
+    marrow.sim_set_registry_ids(sim, mc_hash("item"), ["winter:shard"])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:rods/frost", [rod])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:dusts/storm", [dust])
+    marrow.sim_push_data_resource(sim, domain, BLIZZ_RULE, FROST_RULE)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        check_frost_route(0u64, 0u64)
+        assert stack_is_empty(convert_ring(sim, essence, 0u64))
+        select_integrations(sim, r#"{"crops":["blizz"]}"#, 2u64)
+        on_server_tick()
+        check_frost_route(full_hash("winter:spirit"), full_hash("winter:shard"))
+        assert convert_ring(sim, essence, 0u64) == stack_new(rod, 6u32, 0u32)
+        marrow.sim_push_data_resource(sim, domain, BLIZZ_RULE, r##"{"tag":"c:dusts/storm","entity":"storm:wisp","extraction":"#c:dusts/storm","recipes":[{"count":2}]}"##)
+        marrow.sim_set_data_revision(sim, 3u64)
+        on_server_tick()
+        check_frost_route(full_hash("storm:wisp"), dust)
+        assert convert_ring(sim, essence, 0u64) == stack_new(dust, 2u32, 0u32)
+        marrow.sim_push_data_resource(sim, domain, BLIZZ_RULE, r#"{"tag":"c:rods/frost","entity":"storm:wisp","recipes":[{"count":6}]}"#)
+        marrow.sim_set_data_revision(sim, 4u64)
+        on_server_tick()
+        check_frost_route(full_hash("storm:wisp"), 0u64)
+        select_integrations(sim, r#"{"crops":[]}"#, 5u64)
+        on_server_tick()
+        check_frost_route(0u64, 0u64)
+        assert stack_is_empty(convert_ring(sim, essence, 0u64))
+    }
+}
+
+priv fn check_three_souls(cat: MaCatalog) {
+    assert cat_find_soul_for_entity(cat, full_hash("winter:spirit")) == .Some(SOUL_BLIZZ)
+    assert cat_find_soul_for_entity(cat, full_hash("storm:wisp")) == .Some(SOUL_BLITZ)
+    assert cat_find_soul_for_entity(cat, full_hash("rock:beast")) == .Some(SOUL_BASALZ)
+    for idx in [SOUL_BLIZZ, SOUL_BLITZ, SOUL_BASALZ] {
+        let soul: view SoulTypeSpec = cat.souls[idx.to_u64()]
+        assert soul.enabled && soul.req_milli == 6000u32
+        let .Some(ci) = cat_find_crop_by_seed(cat, compound_ma_hash(soul.id, "seeds")) else { assert false; return }
+        assert cat.crops[ci].enabled && cat.crops[ci].rule.material == ing_soul_jar(idx)
+    }
+}
+
+test "all three mob slots retain their soul indices and capacities with independent entity ids" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let domain = marrow.DATA_DOMAIN_SERVER
+    marrow.sim_set_registry_ids(sim, mc_hash("entity_type"), ["winter:spirit", "storm:wisp", "rock:beast"])
+    marrow.sim_set_registry_ids(sim, mc_hash("item"), ["winter:shard"])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:rods/frost", [full_hash("winter:rod")])
+    marrow.sim_push_data_resource(sim, domain, BLIZZ_RULE, FROST_RULE)
+    marrow.sim_push_data_resource(sim, domain, "mysticalagriculture:mysticalagriculture/materials/blitz.json", r#"{"tag":"c:rods/frost","entity":"storm:wisp","recipes":[{"count":6}]}"#)
+    marrow.sim_push_data_resource(sim, domain, "mysticalagriculture:mysticalagriculture/materials/basalz.json", r#"{"tag":"c:rods/frost","entity":"rock:beast","recipes":[{"count":6}]}"#)
+    select_integrations(sim, r#"{"crops":["blizz","blitz","basalz"]}"#, 1u64)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        marrow.sim_set_resolved_tags_available(sim, false)
+        on_world_load()
+        marrow.sim_set_resolved_tags_available(sim, true)
+        on_server_tick()
+        let .Some(lease) = claim_live_state() else { assert false; return }
+        defer marrow.state_release<MaStateAnchor>(move lease)
+        let sl = std.Box.view_of_mut<MaLiveState>(mut lease.value.inner)
+        check_three_souls(sl[0u64].cat)
+    }
+}
+
+test "mob material rules reject mismatched fields and absent registry entries" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let domain = marrow.DATA_DOMAIN_SERVER
+    marrow.sim_set_registry_ids(sim, mc_hash("entity_type"), ["winter:spirit"])
+    marrow.sim_set_registry_ids(sim, mc_hash("item"), ["winter:shard"])
+    marrow.sim_set_resolved_tag(sim, marrow.TAG_KIND_ITEM, "c:rods/frost", [full_hash("winter:rod")])
+    marrow.sim_push_data_resource(sim, domain, OSMIUM_RULE, FROST_RULE)
+    marrow.sim_push_data_resource(sim, domain, BLIZZ_RULE, FROST_RULE)
+    select_integrations(sim, r#"{"crops":["blizz","osmium"]}"#, 1u64)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+        on_server_tick()
+        assert stack_is_empty(convert_ring(sim, ma_hash("osmium_essence"), 0u64))
+        check_frost_route(full_hash("winter:spirit"), full_hash("winter:shard"))
+        let revision = 1u64
+        for rule in [r#"{"tag":"c:rods/frost","recipes":[{"count":6}]}"#,
+                     r#"{"tag":"c:rods/frost","entity":"winter:absent","recipes":[{"count":6}]}"#,
+                     r#"{"tag":"c:rods/frost","entity":"winter:spirit","extraction":"winter:missing","recipes":[{"count":6}]}"#,
+                     r##"{"tag":"c:rods/frost","entity":"winter:spirit","extraction":"#c:missing","recipes":[{"count":6}]}"##] {
+            revision += 1u64
+            marrow.sim_push_data_resource(sim, domain, BLIZZ_RULE, rule)
+            marrow.sim_set_data_revision(sim, revision)
+            on_server_tick()
+            check_frost_route(0u64, 0u64)
+        }
+    }
+    for raw in [r#"{"tag":"c:x","recipes":[],"extraction":"winter:shard"}"#,
+                r#"{"tag":"c:x","recipes":[],"entity":""}"#,
+                r#"{"tag":"c:x","recipes":[],"entity":false}"#,
+                r##"{"tag":"c:x","recipes":[],"entity":"#winter:spirit"}"##,
+                r#"{"tag":"c:x","recipes":[],"entity":"winter:spirit","extraction":null}"#,
+                r#"{"tag":"c:x","recipes":[],"entity":"winter:spirit","extraction":"minecraft:air"}"#,
+                r#"{"tag":"c:x","recipes":[],"entity":"winter:spirit","crux":{"top":"c:x","side":"c:x","bottom":"c:x"}}"#] {
+        assert parse_material(raw).is_none()
+    }
+}

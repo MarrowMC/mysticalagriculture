@@ -11,6 +11,8 @@
     {
       "id": "#minecraft:supports_crops",
       "required": false
-    }
+    },
+    "mysticalagriculture:insanium_farmland",
+    "mysticalagriculture:bloodium_farmland"
   ]
 }

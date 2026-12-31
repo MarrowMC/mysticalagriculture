@@ -26,6 +26,7 @@ pub fn node_slot_limit(kind: u8, slot: u64, item_max: u32) -> u32 {
         BE_ENCHANTER => if slot < 2u64 { slot_limit_scaled(ENCHANTER_SLOT_CAP, im) } else { im },
         BE_SOUL_EXTRACTOR => if slot == 2u64 { 1u32 } else { im },
         BE_SPAWNER => if slot == 0u64 { slot_limit_scaled(SPAWNER_INPUT_CAP, im) } else { im },
+        BE_INFUSER => if slot == 0u64 { 1u32 } else if slot <= 6u64 { slot_limit_scaled(512u32, im) } else { im },
         _ => im,
     }
 }

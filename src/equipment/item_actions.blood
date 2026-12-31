@@ -72,7 +72,7 @@ priv fn use_held_item(mut st: MaLiveState, ev: marrow.EventContext) needs { marr
         return
     }
     let tier = cat_essence_tier(st.cat, held.item_hash)
-    if tier >= 1u8 && tier <= 5u8 && st.settings.active.essence_farmland_conversion {
+    if tier != 0u8 && tier != TIER_AWAKENED && st.settings.active.essence_farmland_conversion {
         convert_farmland(mut st, action, pos, tier)
         return
     }
@@ -169,7 +169,7 @@ priv fn scythe_harvest(mut st: MaLiveState, action: ItemUse, pos: PosKey) -> boo
     let sid = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z)
     let block = state_block_hash(sid)
     if cat_find_crop_by_block(st.cat, block) is .Some(crop) {
-        if state_int_prop(sid, "age") < 7i32 { return false }
+        if !st.cat.crops[crop].enabled || state_int_prop(sid, "age") < CROP_MATURE_AGE { return false }
         let drops = replanted_crop_drops(mut st, pos, crop)
         let i = 0u64
         while i < drops.len() {
