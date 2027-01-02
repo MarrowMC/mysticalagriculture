@@ -1,0 +1,21 @@
+{
+  "type": "mysticalagriculture:ore_infusion",
+  "duration_ticks": 200,
+  "energy_per_tick": 20,
+  "inputs": [
+    {
+      "item": "minecraft:stone",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:iridium_essence",
+      "count": 8
+    }
+  ],
+  "outputs": [
+    {
+      "tag": "c:ores/iridium",
+      "count": 1
+    }
+  ]
+}

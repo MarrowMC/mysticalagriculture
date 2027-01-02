@@ -1,0 +1,48 @@
+{
+  "type": "mysticalagriculture:infusion",
+  "duration_ticks": 100,
+  "inputs": [
+    {
+      "item": "mysticalagriculture:strength_ii_augment",
+      "count": 1
+    },
+    {
+      "item": "minecraft:quartz_block",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:supremium_essence",
+      "count": 1
+    },
+    {
+      "item": "minecraft:diamond_sword",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:supremium_essence",
+      "count": 1
+    },
+    {
+      "item": "minecraft:quartz_block",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:supremium_essence",
+      "count": 1
+    },
+    {
+      "item": "minecraft:diamond_sword",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:supremium_essence",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:strength_iii_augment",
+      "count": 1
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "type": "mysticalagriculture:awakening",
+  "duration_ticks": 100,
+  "inputs": [
+    {
+      "item": "mysticalagriculture:supremium_block",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:cognizant_dust",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:cognizant_dust",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:cognizant_dust",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:cognizant_dust",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:air_essence",
+      "count": 10
+    },
+    {
+      "item": "mysticalagriculture:earth_essence",
+      "count": 10
+    },
+    {
+      "item": "mysticalagriculture:water_essence",
+      "count": 10
+    },
+    {
+      "item": "mysticalagriculture:fire_essence",
+      "count": 10
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:awakened_supremium_block",
+      "count": 1
+    }
+  ]
+}

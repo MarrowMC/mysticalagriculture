@@ -1,4 +1,16 @@
 {
   "type": "marrow:custom_crafting",
-  "id": "mysticalagriculture:tertium_farmland_till"
+  "id": "mysticalagriculture:tertium_farmland_till",
+  "category": "misc",
+  "pattern": [
+    "HDE"
+  ],
+  "key": {
+    "H": "#minecraft:hoes",
+    "D": "minecraft:dirt",
+    "E": "mysticalagriculture:tertium_essence"
+  },
+  "result": {
+    "id": "mysticalagriculture:tertium_farmland"
+  }
 }

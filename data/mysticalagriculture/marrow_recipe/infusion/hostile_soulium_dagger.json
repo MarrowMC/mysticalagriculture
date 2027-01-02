@@ -1,0 +1,61 @@
+{
+  "type": "mysticalagriculture:infusion",
+  "duration_ticks": 100,
+  "transfer_components": true,
+  "inputs": [
+    {
+      "item": "mysticalagriculture:soulium_dagger",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:soulium_ingot",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:soul_jar",
+      "count": 1,
+      "components": {
+        "mysticalagriculture:soul_type": "mysticalagriculture:zombie"
+      }
+    },
+    {
+      "item": "mysticalagriculture:soulium_gemstone",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:soul_jar",
+      "count": 1,
+      "components": {
+        "mysticalagriculture:soul_type": "mysticalagriculture:skeleton"
+      }
+    },
+    {
+      "item": "mysticalagriculture:soulium_ingot",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:soul_jar",
+      "count": 1,
+      "components": {
+        "mysticalagriculture:soul_type": "mysticalagriculture:creeper"
+      }
+    },
+    {
+      "item": "mysticalagriculture:soulium_gemstone",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:soul_jar",
+      "count": 1,
+      "components": {
+        "mysticalagriculture:soul_type": "mysticalagriculture:spider"
+      }
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:hostile_soulium_dagger",
+      "count": 1
+    }
+  ]
+}

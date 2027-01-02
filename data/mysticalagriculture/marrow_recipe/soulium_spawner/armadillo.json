@@ -1,0 +1,23 @@
+{
+  "type": "mysticalagriculture:soulium_spawner",
+  "duration_ticks": 200,
+  "energy_per_tick": 20,
+  "entities": [
+    {
+      "entity": "minecraft:armadillo",
+      "weight": 1
+    }
+  ],
+  "inputs": [
+    {
+      "item": "mysticalagriculture:armadillo_essence",
+      "count": 12
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:armadillo_spawn_egg",
+      "count": 1
+    }
+  ]
+}

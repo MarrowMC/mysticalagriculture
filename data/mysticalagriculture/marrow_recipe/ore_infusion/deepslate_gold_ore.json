@@ -1,0 +1,21 @@
+{
+  "type": "mysticalagriculture:ore_infusion",
+  "duration_ticks": 200,
+  "energy_per_tick": 20,
+  "inputs": [
+    {
+      "item": "minecraft:deepslate",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:gold_essence",
+      "count": 6
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:deepslate_gold_ore",
+      "count": 1
+    }
+  ]
+}

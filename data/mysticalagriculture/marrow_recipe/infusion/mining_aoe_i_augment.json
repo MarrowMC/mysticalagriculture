@@ -1,0 +1,48 @@
+{
+  "type": "mysticalagriculture:infusion",
+  "duration_ticks": 100,
+  "inputs": [
+    {
+      "item": "mysticalagriculture:blank_augment",
+      "count": 1
+    },
+    {
+      "item": "minecraft:iron_pickaxe",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:prudentium_essence",
+      "count": 1
+    },
+    {
+      "item": "minecraft:iron_pickaxe",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:prudentium_essence",
+      "count": 1
+    },
+    {
+      "item": "minecraft:iron_pickaxe",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:prudentium_essence",
+      "count": 1
+    },
+    {
+      "item": "minecraft:iron_pickaxe",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:prudentium_essence",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:mining_aoe_i_augment",
+      "count": 1
+    }
+  ]
+}

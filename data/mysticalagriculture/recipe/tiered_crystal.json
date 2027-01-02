@@ -1,4 +1,18 @@
 {
   "type": "marrow:custom_crafting",
-  "id": "mysticalagriculture:tiered_crystal"
+  "id": "mysticalagriculture:tiered_crystal",
+  "category": "misc",
+  "pattern": [
+    "EPE",
+    "PGP",
+    "EPE"
+  ],
+  "key": {
+    "E": "mysticalagriculture:inferium_essence",
+    "P": "mysticalagriculture:prosperity_shard",
+    "G": "mysticalagriculture:inferium_gemstone"
+  },
+  "result": {
+    "id": "mysticalagriculture:inferium_crystal"
+  }
 }

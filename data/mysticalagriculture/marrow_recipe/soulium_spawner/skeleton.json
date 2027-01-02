@@ -1,0 +1,42 @@
+{
+  "type": "mysticalagriculture:soulium_spawner",
+  "duration_ticks": 200,
+  "energy_per_tick": 20,
+  "entities": [
+    {
+      "entity": "minecraft:skeleton",
+      "weight": 18
+    },
+    {
+      "entity": "minecraft:bogged",
+      "weight": 1
+    },
+    {
+      "entity": "minecraft:parched",
+      "weight": 1
+    }
+  ],
+  "inputs": [
+    {
+      "item": "mysticalagriculture:skeleton_essence",
+      "count": 16
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:skeleton_spawn_egg",
+      "count": 1,
+      "chance_bps": 9000
+    },
+    {
+      "item": "minecraft:bogged_spawn_egg",
+      "count": 1,
+      "chance_bps": 500
+    },
+    {
+      "item": "minecraft:parched_spawn_egg",
+      "count": 1,
+      "chance_bps": 500
+    }
+  ]
+}

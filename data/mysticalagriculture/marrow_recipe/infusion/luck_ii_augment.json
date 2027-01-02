@@ -1,0 +1,48 @@
+{
+  "type": "mysticalagriculture:infusion",
+  "duration_ticks": 100,
+  "inputs": [
+    {
+      "item": "mysticalagriculture:luck_i_augment",
+      "count": 1
+    },
+    {
+      "item": "minecraft:gold_ingot",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:tertium_essence",
+      "count": 1
+    },
+    {
+      "item": "minecraft:gold_ingot",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:tertium_essence",
+      "count": 1
+    },
+    {
+      "item": "minecraft:gold_ingot",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:tertium_essence",
+      "count": 1
+    },
+    {
+      "item": "minecraft:gold_ingot",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:tertium_essence",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:luck_ii_augment",
+      "count": 1
+    }
+  ]
+}

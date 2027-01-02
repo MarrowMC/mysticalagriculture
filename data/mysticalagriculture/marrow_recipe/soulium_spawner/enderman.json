@@ -1,0 +1,23 @@
+{
+  "type": "mysticalagriculture:soulium_spawner",
+  "duration_ticks": 200,
+  "energy_per_tick": 20,
+  "entities": [
+    {
+      "entity": "minecraft:enderman",
+      "weight": 1
+    }
+  ],
+  "inputs": [
+    {
+      "item": "mysticalagriculture:enderman_essence",
+      "count": 24
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:enderman_spawn_egg",
+      "count": 1
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "id": "mysticalagriculture:awakening",
+  "title_key": "category.mysticalagriculture.awakening",
+  "title": "Awakening Altar",
+  "icon": "mysticalagriculture:awakening_altar",
+  "workstations": [
+    "mysticalagriculture:awakening_altar",
+    "mysticalagriculture:awakening_pedestal",
+    "mysticalagriculture:essence_vessel"
+  ],
+  "layout": "processing",
+  "sort_order": 20
+}

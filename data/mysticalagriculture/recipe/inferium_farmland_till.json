@@ -1,4 +1,16 @@
 {
   "type": "marrow:custom_crafting",
-  "id": "mysticalagriculture:inferium_farmland_till"
+  "id": "mysticalagriculture:inferium_farmland_till",
+  "category": "misc",
+  "pattern": [
+    "HDE"
+  ],
+  "key": {
+    "H": "#minecraft:hoes",
+    "D": "minecraft:dirt",
+    "E": "mysticalagriculture:inferium_essence"
+  },
+  "result": {
+    "id": "mysticalagriculture:inferium_farmland"
+  }
 }

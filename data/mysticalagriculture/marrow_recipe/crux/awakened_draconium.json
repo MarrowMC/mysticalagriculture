@@ -1,0 +1,26 @@
+{
+  "type": "mysticalagriculture:crux",
+  "inputs": [
+    {
+      "item": "mysticalagriculture:awakened_draconium_seeds",
+      "count": 1,
+      "catalyst": true
+    },
+    {
+      "item": "mysticalagriculture:insanium_farmland",
+      "count": 1,
+      "catalyst": true
+    },
+    {
+      "item": "mysticalagriculture:awakened_draconium_crux",
+      "count": 1,
+      "catalyst": true
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:awakened_draconium_essence",
+      "count": 1
+    }
+  ]
+}

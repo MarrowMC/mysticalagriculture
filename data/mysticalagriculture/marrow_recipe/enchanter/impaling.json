@@ -1,0 +1,30 @@
+{
+  "type": "mysticalagriculture:enchanter",
+  "enchantment": "minecraft:impaling",
+  "max_level": 5,
+  "inputs": [
+    {
+      "item": "minecraft:iron_ingot",
+      "count": 12
+    },
+    {
+      "item": "mysticalagriculture:experience_essence",
+      "count": 64
+    },
+    {
+      "item": "minecraft:book",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:enchanted_book",
+      "count": 1,
+      "components": {
+        "minecraft:stored_enchantments": {
+          "minecraft:impaling": 1
+        }
+      }
+    }
+  ]
+}

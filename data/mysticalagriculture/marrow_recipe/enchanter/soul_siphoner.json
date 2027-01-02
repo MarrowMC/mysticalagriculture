@@ -1,0 +1,30 @@
+{
+  "type": "mysticalagriculture:enchanter",
+  "enchantment": "mysticalagriculture:soul_siphoner",
+  "max_level": 5,
+  "inputs": [
+    {
+      "item": "mysticalagriculture:soulium_dust",
+      "count": 8
+    },
+    {
+      "item": "mysticalagriculture:experience_essence",
+      "count": 64
+    },
+    {
+      "item": "minecraft:book",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:enchanted_book",
+      "count": 1,
+      "components": {
+        "minecraft:stored_enchantments": {
+          "mysticalagriculture:soul_siphoner": 1
+        }
+      }
+    }
+  ]
+}

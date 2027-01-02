@@ -1,0 +1,60 @@
+{
+  "type": "mysticalagriculture:infusion",
+  "duration_ticks": 100,
+  "inputs": [
+    {
+      "item": "mysticalagriculture:soulium_seed_base",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:soul_jar",
+      "count": 1,
+      "components": {
+        "mysticalagriculture:soul_type": "mysticalagriculture:armadillo"
+      }
+    },
+    {
+      "item": "mysticalagriculture:prudentium_essence",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:soul_jar",
+      "count": 1,
+      "components": {
+        "mysticalagriculture:soul_type": "mysticalagriculture:armadillo"
+      }
+    },
+    {
+      "item": "mysticalagriculture:prudentium_essence",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:soul_jar",
+      "count": 1,
+      "components": {
+        "mysticalagriculture:soul_type": "mysticalagriculture:armadillo"
+      }
+    },
+    {
+      "item": "mysticalagriculture:prudentium_essence",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:soul_jar",
+      "count": 1,
+      "components": {
+        "mysticalagriculture:soul_type": "mysticalagriculture:armadillo"
+      }
+    },
+    {
+      "item": "mysticalagriculture:prudentium_essence",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:armadillo_seeds",
+      "count": 1
+    }
+  ]
+}

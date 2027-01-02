@@ -1,0 +1,26 @@
+{
+  "type": "mysticalagriculture:crux",
+  "inputs": [
+    {
+      "item": "mysticalagriculture:nitro_crystal_seeds",
+      "count": 1,
+      "catalyst": true
+    },
+    {
+      "item": "mysticalagriculture:insanium_farmland",
+      "count": 1,
+      "catalyst": true
+    },
+    {
+      "item": "mysticalagriculture:nitro_crystal_crux",
+      "count": 1,
+      "catalyst": true
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:nitro_crystal_essence",
+      "count": 1
+    }
+  ]
+}

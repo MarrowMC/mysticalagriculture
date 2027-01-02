@@ -1,4 +1,14 @@
 {
   "type": "marrow:custom_crafting",
-  "id": "mysticalagriculture:soul_jar_empty"
+  "id": "mysticalagriculture:soul_jar_empty",
+  "category": "misc",
+  "pattern": [
+    "J"
+  ],
+  "key": {
+    "J": "mysticalagriculture:soul_jar"
+  },
+  "result": {
+    "id": "mysticalagriculture:soul_jar"
+  }
 }

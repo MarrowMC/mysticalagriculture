@@ -1,0 +1,48 @@
+{
+  "type": "mysticalagriculture:infusion",
+  "duration_ticks": 100,
+  "inputs": [
+    {
+      "item": "mysticalagriculture:prosperity_seed_base",
+      "count": 1
+    },
+    {
+      "tag": "c:ingots/draconium_awakened",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:insanium_essence",
+      "count": 1
+    },
+    {
+      "tag": "c:ingots/draconium_awakened",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:insanium_essence",
+      "count": 1
+    },
+    {
+      "tag": "c:ingots/draconium_awakened",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:insanium_essence",
+      "count": 1
+    },
+    {
+      "tag": "c:ingots/draconium_awakened",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:insanium_essence",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:awakened_draconium_seeds",
+      "count": 1
+    }
+  ]
+}

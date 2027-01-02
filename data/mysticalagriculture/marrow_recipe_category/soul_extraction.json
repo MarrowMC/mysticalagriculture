@@ -1,0 +1,12 @@
+{
+  "id": "mysticalagriculture:soul_extraction",
+  "title_key": "category.mysticalagriculture.soul_extraction",
+  "title": "Soul Extractor",
+  "icon": "mysticalagriculture:soul_extractor",
+  "workstations": [
+    "mysticalagriculture:soul_extractor"
+  ],
+  "layout": "processing",
+  "sort_order": 50,
+  "energy_unit": "FE"
+}

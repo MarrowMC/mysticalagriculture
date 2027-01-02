@@ -1,0 +1,17 @@
+{
+  "type": "mysticalagriculture:reprocessor",
+  "duration_ticks": 200,
+  "energy_per_tick": 20,
+  "inputs": [
+    {
+      "item": "mysticalagriculture:awakened_draconium_seeds",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:awakened_draconium_essence",
+      "count": 2
+    }
+  ]
+}

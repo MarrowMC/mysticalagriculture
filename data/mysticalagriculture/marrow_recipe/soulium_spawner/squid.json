@@ -1,0 +1,33 @@
+{
+  "type": "mysticalagriculture:soulium_spawner",
+  "duration_ticks": 200,
+  "energy_per_tick": 20,
+  "entities": [
+    {
+      "entity": "minecraft:squid",
+      "weight": 9
+    },
+    {
+      "entity": "minecraft:glow_squid",
+      "weight": 1
+    }
+  ],
+  "inputs": [
+    {
+      "item": "mysticalagriculture:squid_essence",
+      "count": 12
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:squid_spawn_egg",
+      "count": 1,
+      "chance_bps": 9000
+    },
+    {
+      "item": "minecraft:glow_squid_spawn_egg",
+      "count": 1,
+      "chance_bps": 1000
+    }
+  ]
+}

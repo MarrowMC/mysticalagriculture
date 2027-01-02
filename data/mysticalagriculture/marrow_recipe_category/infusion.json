@@ -1,0 +1,12 @@
+{
+  "id": "mysticalagriculture:infusion",
+  "title_key": "category.mysticalagriculture.infusion",
+  "title": "Infusion Altar",
+  "icon": "mysticalagriculture:infusion_altar",
+  "workstations": [
+    "mysticalagriculture:infusion_altar",
+    "mysticalagriculture:infusion_pedestal"
+  ],
+  "layout": "processing",
+  "sort_order": 10
+}

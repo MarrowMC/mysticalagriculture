@@ -1,0 +1,26 @@
+{
+  "type": "mysticalagriculture:crux",
+  "inputs": [
+    {
+      "item": "mysticalagriculture:neutronium_seeds",
+      "count": 1,
+      "catalyst": true
+    },
+    {
+      "item": "mysticalagriculture:insanium_farmland",
+      "count": 1,
+      "catalyst": true
+    },
+    {
+      "item": "mysticalagriculture:neutronium_crux",
+      "count": 1,
+      "catalyst": true
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:neutronium_essence",
+      "count": 1
+    }
+  ]
+}

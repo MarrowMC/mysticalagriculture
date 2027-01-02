@@ -6,7 +6,7 @@ Mod {
     version: "0.0.4"
     description: "Grow resources with essence crops, tiered farmland, altars and upgradeable machines. Unofficial Marrow port of BlakeBr0/MysticalAgriculture."
     side: .Both
-    sdk: "^0.3.26"
+    sdk: "^0.3.33"
     mc: ["26.4.1"]
     license: "MIT"
     icon: "assets/mysticalagriculture/icon.png"

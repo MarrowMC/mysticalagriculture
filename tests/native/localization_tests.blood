@@ -114,7 +114,7 @@ priv layer MixedMenuUi: marrow.Ui needs { marrow.Ui } {
         assert content == "猫!"
         7.0f32
     }
-    fn sprite(key: u64, src: marrow.Rect, dst: marrow.Rect, tint: u32) -> bool {
+    fn sprite(key: u64, src: marrow.Rect, dst: marrow.Rect, tint: u32, _transform: u8) -> bool {
         assert key == full_hash("mysticalagriculture:textures/gui/sprites/menu_glyphs.png")
         assert tint == 0xFFFFFFFFu32 && dst.y == 6.0f32
         assert dst.x == 13.0f32 || dst.x == 22.0f32 || dst.x == 38.0f32

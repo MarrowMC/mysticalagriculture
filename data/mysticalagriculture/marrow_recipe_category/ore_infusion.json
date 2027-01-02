@@ -1,0 +1,12 @@
+{
+  "id": "mysticalagriculture:ore_infusion",
+  "title_key": "category.mysticalagriculture.ore_infusion",
+  "title": "Ore Infuser",
+  "icon": "mysticalagriculture:ore_infuser",
+  "workstations": [
+    "mysticalagriculture:ore_infuser"
+  ],
+  "layout": "processing",
+  "sort_order": 70,
+  "energy_unit": "FE"
+}

@@ -1,0 +1,17 @@
+{
+  "type": "mysticalagriculture:reprocessor",
+  "duration_ticks": 200,
+  "energy_per_tick": 20,
+  "inputs": [
+    {
+      "item": "mysticalagriculture:compressed_iron_seeds",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:compressed_iron_essence",
+      "count": 2
+    }
+  ]
+}

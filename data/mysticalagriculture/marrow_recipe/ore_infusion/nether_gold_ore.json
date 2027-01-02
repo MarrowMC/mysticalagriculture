@@ -1,0 +1,21 @@
+{
+  "type": "mysticalagriculture:ore_infusion",
+  "duration_ticks": 200,
+  "energy_per_tick": 20,
+  "inputs": [
+    {
+      "item": "minecraft:netherrack",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:gold_essence",
+      "count": 4
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:nether_gold_ore",
+      "count": 1
+    }
+  ]
+}
