@@ -1,0 +1,21 @@
+{
+  "type": "mysticalagriculture:ore_infusion",
+  "duration_ticks": 200,
+  "energy_per_tick": 20,
+  "inputs": [
+    {
+      "item": "minecraft:stone",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:aluminum_essence",
+      "count": 3
+    }
+  ],
+  "outputs": [
+    {
+      "tag": "c:ores/aluminum",
+      "count": 1
+    }
+  ]
+}

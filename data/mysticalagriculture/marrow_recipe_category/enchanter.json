@@ -1,0 +1,11 @@
+{
+  "id": "mysticalagriculture:enchanter",
+  "title_key": "category.mysticalagriculture.enchanter",
+  "title": "Enchanter",
+  "icon": "mysticalagriculture:enchanter",
+  "workstations": [
+    "mysticalagriculture:enchanter"
+  ],
+  "layout": "processing",
+  "sort_order": 30
+}

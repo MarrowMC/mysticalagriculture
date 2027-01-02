@@ -1,4 +1,16 @@
 {
   "type": "marrow:custom_crafting",
-  "id": "mysticalagriculture:prudentium_farmland_till"
+  "id": "mysticalagriculture:prudentium_farmland_till",
+  "category": "misc",
+  "pattern": [
+    "HDE"
+  ],
+  "key": {
+    "H": "#minecraft:hoes",
+    "D": "minecraft:dirt",
+    "E": "mysticalagriculture:prudentium_essence"
+  },
+  "result": {
+    "id": "mysticalagriculture:prudentium_farmland"
+  }
 }

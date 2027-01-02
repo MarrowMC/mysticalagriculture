@@ -1,0 +1,42 @@
+{
+  "type": "mysticalagriculture:soulium_spawner",
+  "duration_ticks": 200,
+  "energy_per_tick": 20,
+  "entities": [
+    {
+      "entity": "minecraft:zombie",
+      "weight": 18
+    },
+    {
+      "entity": "minecraft:zombie_villager",
+      "weight": 1
+    },
+    {
+      "entity": "minecraft:husk",
+      "weight": 1
+    }
+  ],
+  "inputs": [
+    {
+      "item": "mysticalagriculture:zombie_essence",
+      "count": 16
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:zombie_spawn_egg",
+      "count": 1,
+      "chance_bps": 9000
+    },
+    {
+      "item": "minecraft:zombie_villager_spawn_egg",
+      "count": 1,
+      "chance_bps": 500
+    },
+    {
+      "item": "minecraft:husk_spawn_egg",
+      "count": 1,
+      "chance_bps": 500
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "type": "mysticalagriculture:soulium_spawner",
+  "duration_ticks": 200,
+  "energy_per_tick": 20,
+  "entities": [
+    {
+      "entity": "minecraft:guardian",
+      "weight": 1
+    }
+  ],
+  "inputs": [
+    {
+      "item": "mysticalagriculture:prismarine_essence",
+      "count": 16
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:guardian_spawn_egg",
+      "count": 1
+    }
+  ]
+}

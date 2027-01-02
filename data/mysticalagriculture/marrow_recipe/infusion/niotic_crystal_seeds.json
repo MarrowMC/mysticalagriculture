@@ -1,0 +1,48 @@
+{
+  "type": "mysticalagriculture:infusion",
+  "duration_ticks": 100,
+  "inputs": [
+    {
+      "item": "mysticalagriculture:prosperity_seed_base",
+      "count": 1
+    },
+    {
+      "tag": "c:gems/niotic_crystal",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:supremium_essence",
+      "count": 1
+    },
+    {
+      "tag": "c:gems/niotic_crystal",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:supremium_essence",
+      "count": 1
+    },
+    {
+      "tag": "c:gems/niotic_crystal",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:supremium_essence",
+      "count": 1
+    },
+    {
+      "tag": "c:gems/niotic_crystal",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:supremium_essence",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:niotic_crystal_seeds",
+      "count": 1
+    }
+  ]
+}

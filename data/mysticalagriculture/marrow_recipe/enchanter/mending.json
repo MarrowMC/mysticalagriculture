@@ -1,0 +1,30 @@
+{
+  "type": "mysticalagriculture:enchanter",
+  "enchantment": "minecraft:mending",
+  "max_level": 1,
+  "inputs": [
+    {
+      "item": "minecraft:wither_skeleton_skull",
+      "count": 3
+    },
+    {
+      "item": "mysticalagriculture:experience_essence",
+      "count": 256
+    },
+    {
+      "item": "minecraft:book",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:enchanted_book",
+      "count": 1,
+      "components": {
+        "minecraft:stored_enchantments": {
+          "minecraft:mending": 1
+        }
+      }
+    }
+  ]
+}

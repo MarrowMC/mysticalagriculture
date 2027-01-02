@@ -1,0 +1,30 @@
+{
+  "type": "mysticalagriculture:enchanter",
+  "enchantment": "minecraft:channeling",
+  "max_level": 1,
+  "inputs": [
+    {
+      "item": "minecraft:lightning_rod",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:experience_essence",
+      "count": 64
+    },
+    {
+      "item": "minecraft:book",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:enchanted_book",
+      "count": 1,
+      "components": {
+        "minecraft:stored_enchantments": {
+          "minecraft:channeling": 1
+        }
+      }
+    }
+  ]
+}

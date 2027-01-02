@@ -1,0 +1,49 @@
+{
+  "type": "mysticalagriculture:awakening",
+  "duration_ticks": 100,
+  "inputs": [
+    {
+      "item": "mysticalagriculture:supremium_scythe",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:awakened_supremium_gemstone",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:awakened_supremium_ingot",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:awakened_supremium_gemstone",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:awakened_supremium_ingot",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:air_essence",
+      "count": 40
+    },
+    {
+      "item": "mysticalagriculture:earth_essence",
+      "count": 40
+    },
+    {
+      "item": "mysticalagriculture:water_essence",
+      "count": 40
+    },
+    {
+      "item": "mysticalagriculture:fire_essence",
+      "count": 40
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:awakened_supremium_scythe",
+      "count": 1
+    }
+  ],
+  "transfer_components": true
+}

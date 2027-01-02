@@ -1,0 +1,30 @@
+{
+  "type": "mysticalagriculture:enchanter",
+  "enchantment": "minecraft:lunge",
+  "max_level": 3,
+  "inputs": [
+    {
+      "item": "minecraft:firework_rocket",
+      "count": 32
+    },
+    {
+      "item": "mysticalagriculture:experience_essence",
+      "count": 64
+    },
+    {
+      "item": "minecraft:book",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:enchanted_book",
+      "count": 1,
+      "components": {
+        "minecraft:stored_enchantments": {
+          "minecraft:lunge": 1
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "type": "mysticalagriculture:infusion",
+  "duration_ticks": 100,
+  "transfer_components": true,
+  "inputs": [
+    {
+      "item": "mysticalagriculture:soulium_dagger",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:soulium_ingot",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:soul_jar",
+      "count": 1,
+      "components": {
+        "mysticalagriculture:soul_type": "mysticalagriculture:pig"
+      }
+    },
+    {
+      "item": "mysticalagriculture:soulium_gemstone",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:soul_jar",
+      "count": 1,
+      "components": {
+        "mysticalagriculture:soul_type": "mysticalagriculture:chicken"
+      }
+    },
+    {
+      "item": "mysticalagriculture:soulium_ingot",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:soul_jar",
+      "count": 1,
+      "components": {
+        "mysticalagriculture:soul_type": "mysticalagriculture:cow"
+      }
+    },
+    {
+      "item": "mysticalagriculture:soulium_gemstone",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:soul_jar",
+      "count": 1,
+      "components": {
+        "mysticalagriculture:soul_type": "mysticalagriculture:sheep"
+      }
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:passive_soulium_dagger",
+      "count": 1
+    }
+  ]
+}

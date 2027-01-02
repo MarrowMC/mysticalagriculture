@@ -1,0 +1,30 @@
+{
+  "type": "mysticalagriculture:enchanter",
+  "enchantment": "minecraft:quick_charge",
+  "max_level": 3,
+  "inputs": [
+    {
+      "item": "minecraft:sugar",
+      "count": 16
+    },
+    {
+      "item": "mysticalagriculture:experience_essence",
+      "count": 64
+    },
+    {
+      "item": "minecraft:book",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:enchanted_book",
+      "count": 1,
+      "components": {
+        "minecraft:stored_enchantments": {
+          "minecraft:quick_charge": 1
+        }
+      }
+    }
+  ]
+}

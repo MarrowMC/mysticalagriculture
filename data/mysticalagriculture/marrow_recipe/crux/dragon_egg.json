@@ -1,0 +1,26 @@
+{
+  "type": "mysticalagriculture:crux",
+  "inputs": [
+    {
+      "item": "mysticalagriculture:dragon_egg_seeds",
+      "count": 1,
+      "catalyst": true
+    },
+    {
+      "item": "mysticalagriculture:insanium_farmland",
+      "count": 1,
+      "catalyst": true
+    },
+    {
+      "item": "mysticalagriculture:dragon_egg_crux",
+      "count": 1,
+      "catalyst": true
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:dragon_egg_essence",
+      "count": 1
+    }
+  ]
+}

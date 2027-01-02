@@ -1,0 +1,30 @@
+{
+  "type": "mysticalagriculture:enchanter",
+  "enchantment": "minecraft:wind_burst",
+  "max_level": 3,
+  "inputs": [
+    {
+      "item": "minecraft:wind_charge",
+      "count": 20
+    },
+    {
+      "item": "mysticalagriculture:experience_essence",
+      "count": 64
+    },
+    {
+      "item": "minecraft:book",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:enchanted_book",
+      "count": 1,
+      "components": {
+        "minecraft:stored_enchantments": {
+          "minecraft:wind_burst": 1
+        }
+      }
+    }
+  ]
+}

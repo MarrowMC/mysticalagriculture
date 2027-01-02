@@ -1182,5 +1182,13 @@
   "item.mysticalagriculture.prudentium_crystal": "Prudentium Crystal",
   "item.mysticalagriculture.tertium_crystal": "Tertium Crystal",
   "item.mysticalagriculture.imperium_crystal": "Imperium Crystal",
-  "item.mysticalagriculture.supremium_crystal": "Supremium Crystal"
+  "item.mysticalagriculture.supremium_crystal": "Supremium Crystal",
+  "category.mysticalagriculture.infusion": "Infusion Altar",
+  "category.mysticalagriculture.awakening": "Awakening Altar",
+  "category.mysticalagriculture.enchanter": "Enchanter",
+  "category.mysticalagriculture.reprocessor": "Seed Reprocessor",
+  "category.mysticalagriculture.soul_extraction": "Soul Extractor",
+  "category.mysticalagriculture.soulium_spawner": "Soulium Spawner",
+  "category.mysticalagriculture.ore_infusion": "Ore Infuser",
+  "category.mysticalagriculture.crux": "Crux"
 }

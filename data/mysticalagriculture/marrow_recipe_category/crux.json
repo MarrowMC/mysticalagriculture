@@ -1,0 +1,13 @@
+{
+  "id": "mysticalagriculture:crux",
+  "title_key": "category.mysticalagriculture.crux",
+  "title": "Crux",
+  "icon": "mysticalagriculture:nether_star_crux",
+  "workstations": [
+    "mysticalagriculture:nether_star_crux",
+    "mysticalagriculture:dragon_egg_crux",
+    "mysticalagriculture:insanium_farmland"
+  ],
+  "layout": "world_interaction",
+  "sort_order": 80
+}

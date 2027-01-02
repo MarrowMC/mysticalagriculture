@@ -1,0 +1,30 @@
+{
+  "type": "mysticalagriculture:enchanter",
+  "enchantment": "minecraft:silk_touch",
+  "max_level": 1,
+  "inputs": [
+    {
+      "item": "minecraft:slime_ball",
+      "count": 32
+    },
+    {
+      "item": "mysticalagriculture:experience_essence",
+      "count": 128
+    },
+    {
+      "item": "minecraft:book",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:enchanted_book",
+      "count": 1,
+      "components": {
+        "minecraft:stored_enchantments": {
+          "minecraft:silk_touch": 1
+        }
+      }
+    }
+  ]
+}

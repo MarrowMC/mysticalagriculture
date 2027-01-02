@@ -1,0 +1,26 @@
+{
+  "type": "mysticalagriculture:crux",
+  "inputs": [
+    {
+      "item": "mysticalagriculture:nether_star_seeds",
+      "count": 1,
+      "catalyst": true
+    },
+    {
+      "item": "mysticalagriculture:insanium_farmland",
+      "count": 1,
+      "catalyst": true
+    },
+    {
+      "item": "mysticalagriculture:nether_star_crux",
+      "count": 1,
+      "catalyst": true
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:nether_star_essence",
+      "count": 1
+    }
+  ]
+}

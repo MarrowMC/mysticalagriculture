@@ -1,0 +1,27 @@
+{
+  "type": "mysticalagriculture:soul_extraction",
+  "duration_ticks": 100,
+  "energy_per_tick": 40,
+  "soul_type": "mysticalagriculture:enderman",
+  "souls_milli": 500,
+  "inputs": [
+    {
+      "item": "minecraft:ender_pearl",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:soul_jar",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:soul_jar",
+      "count": 1,
+      "components": {
+        "mysticalagriculture:soul_type": "mysticalagriculture:enderman",
+        "mysticalagriculture:souls_milli": 500
+      }
+    }
+  ]
+}

@@ -1,4 +1,15 @@
 {
   "type": "marrow:custom_crafting",
-  "id": "mysticalagriculture:farmland_till"
+  "id": "mysticalagriculture:farmland_till",
+  "category": "misc",
+  "pattern": [
+    "HD"
+  ],
+  "key": {
+    "H": "#minecraft:hoes",
+    "D": "minecraft:dirt"
+  },
+  "result": {
+    "id": "minecraft:farmland"
+  }
 }

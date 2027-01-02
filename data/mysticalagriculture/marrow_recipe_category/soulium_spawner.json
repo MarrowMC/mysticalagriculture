@@ -1,0 +1,12 @@
+{
+  "id": "mysticalagriculture:soulium_spawner",
+  "title_key": "category.mysticalagriculture.soulium_spawner",
+  "title": "Soulium Spawner",
+  "icon": "mysticalagriculture:soulium_spawner",
+  "workstations": [
+    "mysticalagriculture:soulium_spawner"
+  ],
+  "layout": "processing",
+  "sort_order": 60,
+  "energy_unit": "FE"
+}

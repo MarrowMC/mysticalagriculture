@@ -1,0 +1,48 @@
+{
+  "type": "mysticalagriculture:infusion",
+  "duration_ticks": 100,
+  "inputs": [
+    {
+      "item": "mysticalagriculture:prosperity_seed_base",
+      "count": 1
+    },
+    {
+      "tag": "c:ingots/pulsating_alloy",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:imperium_essence",
+      "count": 1
+    },
+    {
+      "tag": "c:ingots/pulsating_alloy",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:imperium_essence",
+      "count": 1
+    },
+    {
+      "tag": "c:ingots/pulsating_alloy",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:imperium_essence",
+      "count": 1
+    },
+    {
+      "tag": "c:ingots/pulsating_alloy",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:imperium_essence",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:pulsating_alloy_seeds",
+      "count": 1
+    }
+  ]
+}

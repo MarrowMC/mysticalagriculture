@@ -1,0 +1,48 @@
+{
+  "type": "mysticalagriculture:awakening",
+  "duration_ticks": 100,
+  "inputs": [
+    {
+      "item": "mysticalagriculture:master_infusion_crystal",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:insanium_essence",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:insanium_essence",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:insanium_essence",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:insanium_essence",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:air_essence",
+      "count": 40
+    },
+    {
+      "item": "mysticalagriculture:earth_essence",
+      "count": 40
+    },
+    {
+      "item": "mysticalagriculture:water_essence",
+      "count": 40
+    },
+    {
+      "item": "mysticalagriculture:fire_essence",
+      "count": 40
+    }
+  ],
+  "outputs": [
+    {
+      "item": "mysticalagriculture:bloodium_crystal",
+      "count": 1
+    }
+  ]
+}

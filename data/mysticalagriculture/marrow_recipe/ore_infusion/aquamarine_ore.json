@@ -1,0 +1,21 @@
+{
+  "type": "mysticalagriculture:ore_infusion",
+  "duration_ticks": 200,
+  "energy_per_tick": 20,
+  "inputs": [
+    {
+      "item": "minecraft:sand",
+      "count": 1
+    },
+    {
+      "item": "mysticalagriculture:aquamarine_essence",
+      "count": 4
+    }
+  ],
+  "outputs": [
+    {
+      "tag": "c:ores/aquamarine",
+      "count": 1
+    }
+  ]
+}

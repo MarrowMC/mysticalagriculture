@@ -1,0 +1,12 @@
+{
+  "id": "mysticalagriculture:reprocessor",
+  "title_key": "category.mysticalagriculture.reprocessor",
+  "title": "Seed Reprocessor",
+  "icon": "mysticalagriculture:seed_reprocessor",
+  "workstations": [
+    "mysticalagriculture:seed_reprocessor"
+  ],
+  "layout": "processing",
+  "sort_order": 40,
+  "energy_unit": "FE"
+}

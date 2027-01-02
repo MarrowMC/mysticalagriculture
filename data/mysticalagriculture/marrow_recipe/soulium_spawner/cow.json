@@ -1,0 +1,23 @@
+{
+  "type": "mysticalagriculture:soulium_spawner",
+  "duration_ticks": 200,
+  "energy_per_tick": 20,
+  "entities": [
+    {
+      "entity": "minecraft:cow",
+      "weight": 1
+    }
+  ],
+  "inputs": [
+    {
+      "item": "mysticalagriculture:cow_essence",
+      "count": 12
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:cow_spawn_egg",
+      "count": 1
+    }
+  ]
+}
